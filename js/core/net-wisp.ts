@@ -39,6 +39,13 @@ export interface WispBackendOptions {
 	 */
 	headers?: Record<string, string>;
 	/**
+	 * WebSocket subprotocols to offer, e.g. a fixed name and a credential
+	 * (`["app.v1", "app.token.<t>"]`). Unlike headers, browsers send them, so
+	 * a server can authenticate the connection without a secret in the URL.
+	 * The server must echo one of them and still speak Wisp v1.
+	 */
+	protocols?: string[];
+	/**
 	 * Resolve names yourself (e.g. over DNS-over-HTTPS), with the contract of
 	 * NetBackend.lookup, instead of getting fake addresses: the guest sees
 	 * real addresses and unknown names, and connect() sends the address to
@@ -106,8 +113,12 @@ interface Stream {
 export function wispBackend(url: string | readonly string[], opts: WispBackendOptions = {}): WispBackend {
 	const urls = typeof url === "string" ? [url] : [...url];
 	const log = opts.log ?? (() => {});
-	// Node's WebSocket takes { protocols, headers } as its second argument.
-	const wsInit = opts.headers && !isBrowser() ? ({ headers: opts.headers } as unknown as string[]) : undefined;
+	// Node's WebSocket takes { protocols, headers } as its second argument;
+	// browsers take only the protocols.
+	const protocols = opts.protocols?.length ? opts.protocols : undefined;
+	const wsInit = opts.headers && !isBrowser()
+		? ({ headers: opts.headers, protocols } as unknown as string[])
+		: protocols;
 	let ws: WebSocket | null = null, ready: Promise<WebSocket> | null = null, failedAt = -Infinity, warned = false;
 	let initialCredit = 0;
 	let nextId = 1;

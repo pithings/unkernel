@@ -1078,3 +1078,22 @@ test("exit node: a RemoteTunnel claims 0.0.0.0/0, routes it only while the exit 
 	assert.equal(rt.routesIPv4(ip4("93.184.215.14")), false);
 	assert.equal(rt.exitDNS, null);
 });
+
+test("Wisp subprotocols: none by default, `protocols` offered in order, with or without headers", async () => {
+	const offered: Array<string | undefined> = [];
+	const srv = createHttpServer();
+	srv.on("upgrade", (req, socket) => { offered.push(req.headers["sec-websocket-protocol"]); socket.destroy(); });
+	await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+	const url = `ws://127.0.0.1:${(srv.address() as AddressInfo).port}/`;
+	const protocols = ["app.v1", "app.token.abc"];
+	try {
+		for (const b of [wispBackend(url), wispBackend(url, { protocols }), wispBackend(url, { protocols, headers: { Origin: "http://127.0.0.1:8080" } })]) {
+			await assert.rejects(b.lookup("example.com").then(() => collect(b, "198.18.0.1", 80).closed.then((e) => { throw e; })));
+			b.close();
+		}
+		assert.deepEqual(offered, [undefined, "app.v1, app.token.abc", "app.v1, app.token.abc"]);
+	} finally {
+		srv.closeAllConnections();
+		srv.close();
+	}
+});
