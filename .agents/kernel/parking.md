@@ -33,7 +33,19 @@ kernel (SMP, below).
   poll and futex timeouts); the few that do not restart after SIGSTOP and
   SIGCONT either (epoll_wait, sigtimedwait, sockets with a timeout) return
   EINTR once per cycle. Parked tasks sleep in `TASK_IDLE`, so signals (even
-  SIGKILL) and tty wakeups wait for the resume.
+  SIGKILL) and tty wakeups wait for the resume. A task the cgroup v2
+  freezer holds sleeps in its trap inside `get_signal()` and never reaches
+  that point: while `kw_park_users_pending()` (linux/kw_park.h) it leaves
+  the trap with no signal (kernel/signal.c, patch `signal: let a task in
+  the cgroup freezer's trap leave it for a park cycle`) and parks, and
+  `kw_park_user()` sets `TIF_SIGPENDING` again, so it traps again on its
+  way out (after the cycle, a park called off, or a restore). A cycle
+  that fails sets it again too, as `cgroup_freeze_task()` does, for a
+  frozen task that left its trap but had not parked yet
+  (`kw_park_abort()`), which would otherwise run on in user mode. It stays
+  counted frozen while parked (`cgroup.events` keeps `frozen 1`). Without
+  this a frozen cgroup (Android freezes every cached app) made every cycle
+  fail with -EBUSY naming one of its tasks.
 - **Kernel threads**: kwparkd wakes those sleeping in `TASK_INTERRUPTIBLE`
   or `TASK_IDLE` (never plain D-state sleeps: `kthread()`'s wait for its
   first wakeup has no loop). Each loop has a `kw_park_point(fn, arg)` where

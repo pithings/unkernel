@@ -3694,6 +3694,124 @@ static void park_checks(void)
 	munmap((void *)shared, 4096);
 }
 
+/* Busy until killed, adding to *n (a frozen task's count stays still). */
+static void freeze_counter(const char *name, volatile unsigned long *n)
+{
+	prctl(PR_SET_NAME, name);
+	for (;;)
+		(*n)++;
+}
+
+/* Wait until cgroup.events in @dir says "frozen 1" (up to 5 s). */
+static int freeze_wait(const char *dir)
+{
+	char path[128];
+	int i;
+
+	snprintf(path, sizeof(path), "%s/cgroup.events", dir);
+	for (i = 0; i < 500; i++) {
+		if (file_has(path, "frozen 1"))
+			return 0;
+		usleep(10000);
+	}
+	return -1;
+}
+
+/* Write @val to the file @name in the cgroup @dir. */
+static int cg_write(const char *dir, const char *name, const char *val)
+{
+	char path[128];
+	int fd, ok;
+
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	fd = open(path, O_WRONLY);
+	ok = fd >= 0 && write(fd, val, strlen(val)) == (ssize_t)strlen(val);
+	if (fd >= 0)
+		close(fd);
+	return ok ? 0 : -1;
+}
+
+/*
+ * The cgroup v2 freezer across park cycles (park.c, kernel/signal.c): a
+ * frozen task leaves its trap to park and must trap again however the
+ * cycle ends. Two frozen children count in a busy loop; their counts must
+ * stay still across a cycle that completes and across one that fails
+ * because a stopped child cannot park (-EBUSY after 2 s), and the cgroup
+ * stays frozen.
+ */
+static void park_freeze_check(void)
+{
+	const char *root = "/tmp/kwtest-cg", *dir = "/tmp/kwtest-cg/frozen";
+	struct park_info done = { 0 }, failed = { 0 };
+	volatile unsigned long *n;
+	unsigned long n0 = 0, n1[2] = { 0 }, n2[2] = { 0 };
+	int ok = 0, stopped = 0, frozen = 0, status, i;
+	pid_t pid[3] = { -1, -1, -1 };
+	char buf[16];
+
+	mkdir(root, 0755);
+	if (mount("none", root, "cgroup2", 0, NULL) || mkdir(dir, 0755)) {
+		CHECK(0, "park: frozen cgroup: no cgroup2 (%s)", strerror(errno));
+		return;
+	}
+	n = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	n[0] = n[1] = 0;
+	pid[0] = fork();
+	if (pid[0] == 0)
+		freeze_counter("kwfrz-done", &n[0]);
+	snprintf(buf, sizeof(buf), "%d", pid[0]);
+	if (cg_write(dir, "cgroup.procs", buf) || cg_write(dir, "cgroup.freeze", "1") || freeze_wait(dir))
+		goto out;
+
+	/* A cycle that completes. */
+	n0 = n[0];
+	park_cycle(&done);
+	usleep(200000);
+	n1[0] = n[0];
+
+	/* One that fails: a second frozen child, and a stopped one that cannot park. */
+	pid[1] = fork();
+	if (pid[1] == 0)
+		freeze_counter("kwfrz-fail", &n[1]);
+	pid[2] = fork();
+	if (pid[2] == 0) {
+		for (;;)
+			pause();
+	}
+	kill(pid[2], SIGSTOP);
+	stopped = waitpid(pid[2], &status, WUNTRACED) == pid[2] && WIFSTOPPED(status);
+	snprintf(buf, sizeof(buf), "%d", pid[1]);
+	if (cg_write(dir, "cgroup.procs", buf) || freeze_wait(dir))
+		goto out;
+	ok = 1;
+	n1[1] = n[1];
+	park_cycle(&failed);
+	/* A frozen task that left its trap and missed the park would run meanwhile. */
+	sleep(1);
+	n2[0] = n[0];
+	n2[1] = n[1];
+	frozen = file_has("/tmp/kwtest-cg/frozen/cgroup.events", "frozen 1");
+out:
+	for (i = 0; i < 3; i++) {
+		if (pid[i] > 0) {
+			kill(pid[i], SIGKILL);
+			waitpid(pid[i], &status, 0);
+		}
+	}
+	rmdir(dir);
+	umount(root);
+	if (!ok)
+		CHECK(0, "park: frozen cgroup: could not freeze the children");
+	else
+		CHECK(!done.result && failed.result == -EBUSY && stopped && frozen && n1[0] == n0 &&
+		      n2[0] == n1[0] && n2[1] == n1[1],
+		      "park: frozen cgroup: a cycle that completes (result %d) and one that fails (result %d, "
+		      "blocker %s): frozen counts moved by %lu, %lu and %lu (want 0), cgroup %s",
+		      done.result, failed.result, failed.blocker, n1[0] - n0, n2[0] - n1[0], n2[1] - n1[1],
+		      frozen ? "frozen" : "NOT frozen");
+	munmap((void *)n, 4096);
+}
+
 /*
  * SMP (more than one CPU online): threads on several CPUs hammer shared
  * counters through atomic adds and compare-and-swap loops (both LDXR/STXR
@@ -5198,6 +5316,7 @@ int main(int argc, char **argv)
 	shm_checks();
 	fb_checks();
 	park_checks();
+	park_freeze_check();
 	smp_checks();
 	lse_smp_checks();
 	excl_smp_checks();

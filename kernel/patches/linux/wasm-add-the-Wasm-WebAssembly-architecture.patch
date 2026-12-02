@@ -173,7 +173,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/barrier.h          |   44 +
  arch/wasm/include/asm/cache.h            |   12 +
  arch/wasm/include/asm/cacheflush.h       |   22 +
- arch/wasm/include/asm/cmpxchg.h          |  111 +++
+ arch/wasm/include/asm/cmpxchg.h          |  111 ++
  arch/wasm/include/asm/current.h          |   29 +
  arch/wasm/include/asm/delay.h            |   30 +
  arch/wasm/include/asm/elf.h              |   71 ++
@@ -193,14 +193,14 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/mmu_context.h      |   33 +
  arch/wasm/include/asm/page.h             |   78 ++
  arch/wasm/include/asm/panic.h            |   15 +
- arch/wasm/include/asm/park.h             |   77 ++
+ arch/wasm/include/asm/park.h             |   74 ++
  arch/wasm/include/asm/pgalloc.h          |   42 +
  arch/wasm/include/asm/pgtable.h          |  535 ++++++++++
  arch/wasm/include/asm/processor.h        |   98 ++
  arch/wasm/include/asm/ptrace.h           |   72 ++
  arch/wasm/include/asm/random.h           |    8 +
  arch/wasm/include/asm/seccomp.h          |   17 +
- arch/wasm/include/asm/smp.h              |   57 ++
+ arch/wasm/include/asm/smp.h              |   57 +
  arch/wasm/include/asm/spinlock.h         |   97 ++
  arch/wasm/include/asm/stacktrace.h       |   16 +
  arch/wasm/include/asm/string.h           |   30 +
@@ -223,7 +223,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/uapi/asm/mman.h        |   19 +
  arch/wasm/include/uapi/asm/param.h       |   24 +
  arch/wasm/include/uapi/asm/posix_types.h |   11 +
- arch/wasm/include/uapi/asm/ptrace.h      |  337 +++++++
+ arch/wasm/include/uapi/asm/ptrace.h      |  337 ++++++
  arch/wasm/include/uapi/asm/setup.h       |    8 +
  arch/wasm/include/uapi/asm/sigcontext.h  |  358 +++++++
  arch/wasm/include/uapi/asm/signal.h      |   28 +
@@ -240,8 +240,8 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/irq.c                   |  307 ++++++
  arch/wasm/kernel/irqflags.c              |   10 +
  arch/wasm/kernel/kwemu_stub.c            |   51 +
- arch/wasm/kernel/park.c                  | 1158 ++++++++++++++++++++++
- arch/wasm/kernel/process.c               |  500 ++++++++++
+ arch/wasm/kernel/park.c                  | 1200 ++++++++++++++++++++++
+ arch/wasm/kernel/process.c               |  500 +++++++++
  arch/wasm/kernel/prof.c                  |  314 ++++++
  arch/wasm/kernel/ptrace.c                |  263 +++++
  arch/wasm/kernel/random.c                |   19 +
@@ -253,7 +253,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/sys.c                   |   27 +
  arch/wasm/kernel/syscall_table.c         |   24 +
  arch/wasm/kernel/time.c                  |  124 +++
- arch/wasm/kernel/traps.c                 |  258 +++++
+ arch/wasm/kernel/traps.c                 |  259 +++++
  arch/wasm/kernel/vmlinux.lds.S           |  106 ++
  arch/wasm/kernel/wait.c                  |  268 +++++
  arch/wasm/kernel/wasi.c                  |  382 +++++++
@@ -264,12 +264,12 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/mm/fault.c                     |  348 +++++++
  arch/wasm/mm/init.c                      |   47 +
  arch/wasm/mm/sigpage.c                   |   63 ++
- arch/wasm/mm/tlb.c                       |  391 ++++++++
+ arch/wasm/mm/tlb.c                       |  391 +++++++
  drivers/tty/hvc/Kconfig                  |   18 +
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10441 insertions(+)
+ 106 files changed, 10481 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -2039,7 +2039,7 @@ diff --git a/arch/wasm/include/asm/park.h b/arch/wasm/include/asm/park.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/park.h
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,74 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_PARK_H
@@ -2066,8 +2066,6 @@ new file mode 100644
 +#endif
 +
 +#ifdef CONFIG_KW_PARK
-+/* Set while user tasks are asked to park at the top of user_mode_loop(). */
-+extern int kw_park_users;
 +/* Set once every task but the idle tasks is parked: arch_cpu_idle() finishes. */
 +extern int kw_park_final;
 +
@@ -2096,7 +2094,6 @@ new file mode 100644
 +void kw_park_idle(void);
 +#endif
 +#else
-+static const int kw_park_users;
 +static const int kw_park_final;
 +static inline void kw_park_user(void)
 +{
@@ -5984,7 +5981,7 @@ diff --git a/arch/wasm/kernel/park.c b/arch/wasm/kernel/park.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/park.c
-@@ -0,0 +1,1158 @@
+@@ -0,0 +1,1200 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Parking: bring every task to a point where all of its state is in guest
@@ -6083,6 +6080,7 @@ new file mode 100644
 + */
 +
 +#include <linux/bitmap.h>
++#include <linux/cgroup.h>
 +#include <linux/cpu.h>
 +#include <linux/cpuidle.h>
 +#include <linux/gfp.h>
@@ -6276,7 +6274,17 @@ new file mode 100644
 +
 +void kw_park_user(void)
 +{
++	struct sighand_struct *sighand = current->sighand;
++
 +	local_irq_enable();
++	/*
++	 * A task the cgroup freezer holds left its trap to park here
++	 * (get_signal()): it traps again on its way back to user mode.
++	 */
++	spin_lock_irq(&sighand->siglock);
++	if ((current->jobctl & JOBCTL_TRAP_FREEZE) || cgroup_task_frozen(current))
++		recalc_sigpending();
++	spin_unlock_irq(&sighand->siglock);
 +	kw_park_self(NULL, NULL);
 +	/* Called off (SMP): what arrived meanwhile, as kw_park_resume() does. */
 +	local_irq_disable();
@@ -6428,13 +6436,44 @@ new file mode 100644
 +	return left;
 +}
 +
++/*
++ * A task the cgroup freezer holds left its trap for this cycle with
++ * TIF_SIGPENDING cleared (get_signal()), and only its park sets that again
++ * (kw_park_user()). One that had not parked yet when the cycle failed
++ * would go on in user mode while counted frozen: set it again, as
++ * cgroup_freeze_task() does, so that it traps on its way out (on SMP, one
++ * already in user mode leaves it for the kick).
++ */
++static void kw_park_retrap_frozen(void)
++{
++	struct task_struct *g, *t;
++	unsigned long flags;
++
++	rcu_read_lock();
++	for_each_process_thread(g, t) {
++		if ((t->flags & PF_KTHREAD) ||
++		    READ_ONCE(t->thread.park_state) != KW_PARK_NONE ||
++		    !lock_task_sighand(t, &flags))
++			continue;
++		if ((t->jobctl & JOBCTL_TRAP_FREEZE) || cgroup_task_frozen(t))
++			signal_wake_up(t, false);
++		unlock_task_sighand(t, &flags);
++	}
++	rcu_read_unlock();
++}
++
 +/* The cycle failed: resume everything (kwparkd). */
 +static void kw_park_abort(void)
 +{
 +	WRITE_ONCE(kw_park_users, 0);
 +	WRITE_ONCE(kw_park_kthreads, 0);
-+	/* SMP: pairs with kw_park_self()'s, for a task parking just now. */
++	/*
++	 * SMP: pairs with kw_park_self()'s, for a task parking just now. A
++	 * frozen task's get_signal() reads kw_park_users under its siglock,
++	 * which kw_park_retrap_frozen() takes after this.
++	 */
 +	smp_mb();
++	kw_park_retrap_frozen();
 +	kw_unpark_all();
 +	kw_park_finish(-EBUSY);
 +}
@@ -9157,7 +9196,7 @@ diff --git a/arch/wasm/kernel/traps.c b/arch/wasm/kernel/traps.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/traps.c
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,259 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * User mode: the "return to user" path of every user task is a loop around
@@ -9167,6 +9206,7 @@ new file mode 100644
 +
 +#include <linux/entry-common.h>
 +#include <linux/irq-entry-common.h>
++#include <linux/kw_park.h>
 +#include <linux/nospec.h>
 +#include <linux/ptrace.h>
 +#include <linux/sched.h>
@@ -9317,7 +9357,7 @@ new file mode 100644
 +		 * The exit work is done: the task's whole state is in *regs, and
 +		 * it can park here (park.c) to resume on a fresh stack.
 +		 */
-+		if (unlikely(READ_ONCE(kw_park_users)))
++		if (kw_park_users_pending())
 +			kw_park_user();
 +
 +		/*
