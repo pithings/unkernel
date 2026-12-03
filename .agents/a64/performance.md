@@ -45,10 +45,11 @@ and rejected designs are in kwemu.md.
   one mixed pass over claude, npm and bun. It prints the median first and
   later run per command with the difference to the first bundle; a boot
   takes about a minute. `test/guest/app/cpu.js` is not the `cpu.js` of the
-  numbers above. `,ASLR=0` (or another variable of the guest script) makes
-  a variant of the same bundle. With `--stats` (a stats bundle) the guest
-  powers off at the end and each boot's output, with the counters of the
-  whole boot, goes to `app-bench-NAME-ROUND.log`. Look at the host's load
+  numbers above. `,ASLR=2` (randomization on; the base boots with it
+  off), or another variable of the guest script, makes a variant of the
+  same bundle. With `--stats` (a stats bundle) the guest powers off at
+  the end and each boot's output, with the counters of the whole boot,
+  goes to `app-bench-NAME-ROUND.log`. Look at the host's load
   first (`uptime`): with about six other busy cores the same bundle
   differed from itself by 14-68% per row (2026-11-21), while its counters
   stayed within 3%; on a quiet host rows spread 3-5% (`node cpu.js` first

@@ -476,11 +476,13 @@ lost in cycles more than once. A build against a byte-identical copy of
 itself shows per-row medians of up to ±2% at 8 rounds and -6% to +2.4%
 at 5, and single rounds from -29% to +26%, so a row that moves 1-2% is
 not resolved. Most of that spread is guest address randomisation
-(Numbers, Variance between runs): with `randomize_va_space` 0 the
-hand-back counts of a row are the same in every run (`ASLR=0` in
-`test/work-bench.sh` and `test/app-bench.mjs`), which should make small
-effects measurable; a fixed layout may also sit in the slow mode in every
-run, so look at the hand-back and stop counters of both sides. When
+(Numbers, Variance between runs), and those figures are from boots with
+it on: with `randomize_va_space` 0, the base's default
+(kernel/guest.md), the hand-back counts of a row are the same in every
+run, which makes smaller effects measurable. A fixed layout may also sit
+in the slow mode in every run, so look at the hand-back and stop
+counters of both sides, and confirm a result with randomisation on
+(`ASLR=2` in `test/work-bench.sh` and `test/app-bench.mjs`). When
 instructions fall by several percent on a row the change should not
 touch, suspect the layout of those boots, not the change. Check that two
 bundles that should differ are not byte-identical: `zig build` can
@@ -890,9 +892,10 @@ host with few cores, where background compiles compete with the
 kernel's thread (not measured).
 
 **Variance between runs.** The same bundle runs the same command with
-very different counters from one process to the next, through two
-mechanisms that the guest's address randomisation decides per process
-(with `randomize_va_space` 0 the counts repeat). The counts below are
+very different counters from one process to the next when the guest's
+address randomisation is on (`kw.aslr=1`), through two mechanisms that
+it decides per process (with `randomize_va_space` 0, the default, the
+counts repeat). The counts below are
 from 2026-12-03 with 1024-entry data TLBs; the data-TLB ones are not
 measured again at 16384 entries, where fewer pages share an index:
 

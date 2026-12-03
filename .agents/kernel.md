@@ -413,6 +413,8 @@ MTE, PAC, BTI, GCS or POE.
   1 << 48), so large reservations such as .NET's 256 GiB GC regions range
   and Ladybird's 4 TiB GC cage fit. kwemu has no top-byte-ignore, so tagged pointers fault (SIGSEGV),
   and there is no tagged address ABI (`PR_SET_TAGGED_ADDR_CTRL`).
+  Randomisation is Linux's default (`randomize_va_space` 2); the base's
+  `/init` turns it off unless `kw.aslr=1` (kernel/guest.md).
 - New code: user space makes it visible with DC CVAU and IC IVAU (CTR_EL0
   has IDC = DIC = 0); there is no cache-flush syscall. IC IVAU on one CPU
   is seen by every CPU (smp.md, MM).

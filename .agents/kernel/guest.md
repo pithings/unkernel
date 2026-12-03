@@ -40,6 +40,24 @@ rdinit=/init`, the data disk template, the SMP patch) and copies that to
   with the prompt `base DIR #`, `kwtty serve`, the layer's rc and net),
   with `/data` mounted when there is one; `kw-overlay status NAME` works
   there. Most of `test/api.test.ts` runs on it.
+- Address-space layout randomisation is off: `/init` writes 0 to
+  `kernel.randomize_va_space` before anything else runs, unless
+  `kw.aslr=1` is on the command line (2, Linux's default; the SDK's
+  `aslr` option, the CLI's `--aslr`); another value is ignored with a
+  `kw-aslr:` message. The kernel itself keeps Linux's default, so a boot
+  without this `/init` (`rdinit=/usr/bin/kwtest`, a root of your own) has
+  it on. Why: kwemu finds decoded and compiled code again by address, so
+  a process whose program and libraries map where an earlier one's did
+  reuses its code; and kwemu's direct-mapped data TLB makes a program's
+  speed depend on its layout, which ASLR drew anew every run. Off against
+  on (2026-12-03, one CPU, V8, `test/work-bench.mjs`, 8 paired boots,
+  later runs): main-thread cycles -9% over the 16 rows (sh-procs -37%,
+  cc-build -17%, perl-start -16%, the Perl kernels -2 to -13%; Node, Bun
+  and Claude Code within 2%), the host's other threads (wasm compiles)
+  -24% with them, and the Perl kernels' spread across boots from up to
+  10% to 2-4%. With it off, every process's top stack page and top mmap
+  page (ld.so's) are 128 MiB apart and share a data-TLB set: a fixed cost
+  (about 1M hand-backs per sh-procs run).
 
 ## The kw layer (`guest/base/rootfs/`)
 
