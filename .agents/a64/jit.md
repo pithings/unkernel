@@ -23,12 +23,12 @@ What is translated:
 | `branch.zig` | side exits, terminators, b_f/bl_f, br/blr, goto; the region hooks `selfLoop`, `targets`, `memberTail`, `indirect` |
 | `generic.zig` | frequent `generic` ops inline: FP/general moves, MOVI, DUP, UMOV, INS, vector logic, MRS of FPCR/FPSR/NZCV/DCZID, FCMP, scalar FP arithmetic and conversions with fast paths, loads into XZR |
 | `atomic.zig` | exclusives, LDAR/STLR, LSE LD<op>/SWP/CAS, CLREX, barriers, DC ZVA |
-| `vec.zig` | with SIMD: integer AdvSIMD, AdvSIMD FP fast paths, permutes, LD1/ST1 and V-register pairs, AES, PMULL, SHA1, SHA256, SHA512 |
+| `vec.zig` | with SIMD: integer AdvSIMD, AdvSIMD FP fast paths, permutes, LD1-4/ST1-4 (multiple structures), LD1/ST1 single lane, LD1R, V-register pairs, AES, PMULL, SHA1, SHA256, SHA512 |
 | `emit.zig` | the core's hooks, family dispatch, `generic` calls |
 | `common.zig` | locals, slot access, `Use` helpers |
 | `kindtest.zig`, `tests.zig` | test helpers and the core's tests |
 
-The other `generic` ops (LD2-4/ST2-4, the rest of AdvSIMD
+The other `generic` ops (LD2-4/ST2-4 single lane and replicate, the rest of AdvSIMD
 (also all of it without SIMD), other system ops, exclusive pairs, CASP,
 SHA3, FP off its fast path) are calls of the reference interpreter through the
 kernel's function table (Generic ops, below); a host without the table
@@ -407,10 +407,11 @@ exactly that meaning.
   decode on numbered bytes, so they are the reference's by construction.
   TBL/TBX: `i8x16.swizzle` per table register on the index minus 16 j
   (swizzle gives 0 from 16 on, TBL's rule), TBX a bitselect.
-- **Loads and stores.** LD1/ST1 (1-4 registers, one lane), LD1R,
-  LDP/STP/LDNP/STNP of S, D and Q: one TLB check over the whole access
-  (else handed back), then v128 loads and stores, writeback last. LD2-4/
-  ST2-4 are calls.
+- **Loads and stores.** LD1-4/ST1-4 (multiple structures, 1-4 registers),
+  LD1/ST1 (one lane), LD1R, LDP/STP/LDNP/STNP of S, D and Q: one TLB check
+  over the whole access (else handed back), then v128 loads and stores
+  (with byte shuffles for LD2-4/ST2-4), writeback last. LD2-4/ST2-4 single
+  lane and replicate are calls.
 - **AES.** Table lookups in `jc.AesTab` (cpu-relative, filled from core.aes
   by `jitcore.init`). AESE/AESD do AddRoundKey and leave the state pending
   in a v128 scratch (`vec.Ext`); if the next op is AESMC (AESIMC) of that

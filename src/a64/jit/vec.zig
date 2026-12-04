@@ -102,6 +102,9 @@ pub const Kind = enum(u8) {
     /// post-index by imm, 2: by Xm
     ld1,
     st1,
+    /// LD2-LD4, ST2-ST4 (multiple structures, sh = selem in 2..4); x as for ld1
+    ldn,
+    stn,
     /// LD1, ST1 (single structure: lane `idx[0]` of Vt, 1 << size bytes),
     /// LD1R (Q: both halves); x as for ld1
     ld1s,
@@ -893,14 +896,20 @@ fn ldst(raw: u32) ?V {
     if (bit(raw, 24)) return single(raw);
     const post = bit(raw, 23);
     if (if (post) bit(raw, 21) else bits(raw, 21, 16) != 0) return null;
-    const nregs: u8 = switch (bits(raw, 15, 12)) {
-        0b0111 => 1,
-        0b1010 => 2,
-        0b0110 => 3,
-        0b0010 => 4,
-        else => return null, // LD2-LD4, ST2-ST4: calls
+    const load = bit(raw, 22);
+    const nregs: u8, const interleave: bool = switch (bits(raw, 15, 12)) {
+        0b0111 => .{ 1, false },
+        0b1010 => .{ 2, false },
+        0b0110 => .{ 3, false },
+        0b0010 => .{ 4, false },
+        0b1000 => .{ 2, true },
+        0b0100 => .{ 3, true },
+        0b0000 => .{ 4, true },
+        else => return null,
     };
-    var v = regs3(raw, if (bit(raw, 22)) .ld1 else .st1);
+    var v = regs3(raw, if (interleave) (if (load) .ldn else .stn) else (if (load) .ld1 else .st1));
+    v.size = @intCast(bits(raw, 11, 10));
+    if (interleave and v.size == 3 and !v.q) return null; // LD2-4/ST2-4 .1d is illegal
     v.sh = nregs;
     if (post) {
         if (v.m == 31) {
@@ -1065,11 +1074,11 @@ pub fn usage(v: V) Use {
             if (v.x == 1 or v.x == 3) u = u.with(cm.wr(v.n));
             break :blk u.with(if (v.k == .ldpv) vw(v.d).with(vw(v.m)) else vr(v.d).with(vr(v.m)));
         },
-        .ld1, .st1, .ld1s, .st1s, .ld1r => blk: {
+        .ld1, .st1, .ldn, .stn, .ld1s, .st1s, .ld1r => blk: {
             var u = cm.rd(v.n); // Rn = 31 is SP (slot 31)
             if (v.x != 0) u = u.with(cm.wr(v.n));
             if (v.x == 2) u = u.with(cm.rd(v.m));
-            for (0..v.sh) |j| u = u.with(if (v.k == .ld1 or v.k == .ld1r) vw(v.d + @as(u8, @intCast(j))) else vr(v.d + @as(u8, @intCast(j))));
+            for (0..v.sh) |j| u = u.with(if (v.k == .ld1 or v.k == .ldn or v.k == .ld1r) vw(v.d + @as(u8, @intCast(j))) else vr(v.d + @as(u8, @intCast(j))));
             if (v.k == .ld1s) u = u.with(vr(v.d)).with(vw(v.d));
             break :blk u;
         },
@@ -1411,6 +1420,7 @@ pub fn emit(e: *Emit, v: V, at: At) void {
             cm.setV(e, v.d);
         },
         .ld1, .st1 => ldst1(e, v, at),
+        .ldn, .stn => ldstN(e, v, at),
         .ld1s, .st1s, .ld1r => ldstSingle(e, v, at),
         .ldpv, .stpv => pairEmit(e, v, at),
         .aese, .aesd => {
@@ -2367,6 +2377,169 @@ fn ldst1(e: *Emit, v: V, at: At) void {
     }
 }
 
+// ---- LD2-LD4, ST2-ST4 (multiple structures) -------------------------------------------
+
+fn ldstN(e: *Emit, v: V, at: At) void {
+    const selem: usize = v.sh; // 2..4
+    const per: usize = if (v.q) 16 else 8;
+    const total: usize = per * selem; // 16, 24, 32, 48, 64
+    const chunks: usize = (total + 15) / 16; // 1..4
+    const esz: usize = @as(usize, 1) << v.size;
+    const load = v.k == .ldn;
+    cm.get(e, v.n);
+    e.set(cm.l_va);
+    e.tlbCheck(at.k, at.pc, if (load) jc.tlb_r_off else jc.tlb_w_off, total);
+    if (e.mem32) e.op(W.i64_ext_u);
+    e.set(lu);
+    if (load) {
+        for (0..chunks) |ci| {
+            e.get(lu);
+            e.addr();
+            if (16 * ci + 16 <= total) {
+                e.vop(cm.S.v128_load);
+            } else {
+                e.vop(cm.S.v128_load64_zero);
+            }
+            e.uleb(0);
+            e.uleb(16 * ci);
+            e.set(lq + @as(u32, @intCast(ci)));
+        }
+        for (0..selem) |r| {
+            var src: [16]u8 = @splat(0);
+            for (0..per) |b| {
+                const elem = b / esz;
+                src[b] = @intCast((elem * selem + r) * esz + (b % esz));
+            }
+            if (chunks == 1) {
+                e.get(lq + 0);
+                e.get(lq + 0);
+                shuffle(e, src);
+            } else if (chunks == 2) {
+                e.get(lq + 0);
+                e.get(lq + 1);
+                shuffle(e, src);
+            } else if (chunks == 3) {
+                var idx1: [16]u8 = @splat(0);
+                var idx2: [16]u8 = @splat(0);
+                for (0..per) |b| {
+                    if (src[b] < 32) {
+                        idx1[b] = src[b];
+                        idx2[b] = @intCast(b);
+                    } else {
+                        idx2[b] = 16 + (src[b] - 32);
+                    }
+                }
+                e.get(lq + 0);
+                e.get(lq + 1);
+                shuffle(e, idx1);
+                e.get(lq + 2);
+                shuffle(e, idx2);
+            } else {
+                var idx1: [16]u8 = @splat(0);
+                var idx2: [16]u8 = @splat(0);
+                var idx3: [16]u8 = @splat(0);
+                for (0..per) |b| {
+                    if (src[b] < 32) {
+                        idx1[b] = src[b];
+                        idx3[b] = @intCast(b);
+                    } else {
+                        idx2[b] = src[b] - 32;
+                        idx3[b] = @intCast(16 + b);
+                    }
+                }
+                e.get(lq + 0);
+                e.get(lq + 1);
+                shuffle(e, idx1);
+                e.get(lq + 2);
+                e.get(lq + 3);
+                shuffle(e, idx2);
+                shuffle(e, idx3);
+            }
+            cm.setVq(e, @intCast((v.d + r) & 31), v.q);
+        }
+    } else {
+        for (0..chunks) |ci| {
+            const base_b = 16 * ci;
+            const clen = @min(16, total - base_b);
+            e.get(lu);
+            e.addr();
+            if (selem == 2) {
+                var idx: [16]u8 = @splat(0);
+                for (0..clen) |j| {
+                    const mb = base_b + j;
+                    const ge = mb / esz;
+                    const r = ge % 2;
+                    const rb = (ge / 2) * esz + (mb % esz);
+                    idx[j] = @intCast(r * 16 + rb);
+                }
+                get(e, v.d);
+                get(e, v.d + 1);
+                shuffle(e, idx);
+            } else if (selem == 3) {
+                var idx1: [16]u8 = @splat(0);
+                var idx2: [16]u8 = @splat(0);
+                for (0..clen) |j| {
+                    const mb = base_b + j;
+                    const ge = mb / esz;
+                    const r = ge % 3;
+                    const rb = (ge / 3) * esz + (mb % esz);
+                    if (r < 2) {
+                        idx1[j] = @intCast(r * 16 + rb);
+                        idx2[j] = @intCast(j);
+                    } else {
+                        idx2[j] = @intCast(16 + rb);
+                    }
+                }
+                get(e, v.d);
+                get(e, v.d + 1);
+                shuffle(e, idx1);
+                get(e, v.d + 2);
+                shuffle(e, idx2);
+            } else {
+                var idx1: [16]u8 = @splat(0);
+                var idx2: [16]u8 = @splat(0);
+                var idx3: [16]u8 = @splat(0);
+                for (0..clen) |j| {
+                    const mb = base_b + j;
+                    const ge = mb / esz;
+                    const r = ge % 4;
+                    const rb = (ge / 4) * esz + (mb % esz);
+                    if (r < 2) {
+                        idx1[j] = @intCast(r * 16 + rb);
+                        idx3[j] = @intCast(j);
+                    } else {
+                        idx2[j] = @intCast((r - 2) * 16 + rb);
+                        idx3[j] = @intCast(16 + j);
+                    }
+                }
+                get(e, v.d);
+                get(e, v.d + 1);
+                shuffle(e, idx1);
+                get(e, v.d + 2);
+                get(e, v.d + 3);
+                shuffle(e, idx2);
+                shuffle(e, idx3);
+            }
+            if (clen == 16) {
+                e.vop(cm.S.v128_store);
+                e.uleb(0);
+                e.uleb(16 * ci);
+            } else {
+                e.vop(cm.S.v128_store64_lane);
+                e.uleb(0);
+                e.uleb(16 * ci);
+                e.op(0);
+            }
+        }
+    }
+    if (v.x != 0) {
+        cm.get(e, v.n);
+        if (v.x == 1) e.k64(v.imm) else cm.get(e, v.m);
+        e.op(W.i64_add);
+        cm.set(e, v.n);
+    }
+}
+
 /// LDP/STP of S, D, Q registers: one TLB check over both, loads zero the
 /// rest of each register; the writeback after the accesses (the base is
 /// an X register, the data V registers: no overlap); Rt2 written after Rt.
@@ -3005,7 +3178,7 @@ fn genLd1(r: std.Random, out: []u32, pc: u64) usize {
     const t = vreg(r);
     const q = r.uintLessThan(u32, 2) << 30;
     const l = r.uintLessThan(u32, 2) << 22;
-    const opc = pick(r, u32, &.{ 0b0111, 0b1010, 0b0110, 0b0010, 0b1000 });
+    const opc = pick(r, u32, &.{ 0b0111, 0b1010, 0b0110, 0b0010, 0b1000, 0b0100, 0b0000 });
     const base = pick(r, u32, &.{ 20, 21, 22, 31, 19 });
     const post: u32 = switch (r.uintLessThan(u32, 3)) {
         0 => 0,

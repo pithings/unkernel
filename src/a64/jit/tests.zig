@@ -730,3 +730,48 @@ test "a64 jit: code a module stores into the next module's page runs at once (ch
         try t.expectEqual(@as(u64, if (i < 30) 1 else if (i % 2 == 0) 2 else 7), ms[0].regs.x[0]);
     }
 }
+
+test "a64 jit: LD2-4/ST2-4 24-byte, register wrap past V31, post-index and .1D illegal" {
+    // LD3 {v30.8b, v31.8b, v0.8b}, [x0], #24 (24 bytes, wraps past V31, zeroes high halves)
+    // ST3 {v30.8b, v31.8b, v0.8b}, [x1], x2
+    // LD4 {v30.4s, v31.4s, v0.4s, v1.4s}, [x3], #64 (64 bytes, wraps past V31)
+    // ST4 {v30.4s, v31.4s, v0.4s, v1.4s}, [x4]
+    const ld3_wrap_post: u32 = 0x0cdf_401e; // Q=0 L=1 post=1 Rm=31 opcode=0100 size=00 Rn=0 Rt=30
+    const st3_wrap_reg: u32 = 0x0c82_403e; // Q=0 L=0 post=1 Rm=2  opcode=0100 size=00 Rn=1 Rt=30
+    const ld4_wrap_post: u32 = 0x4cdf_087e; // Q=1 L=1 post=1 Rm=31 opcode=0000 size=10 Rn=3 Rt=30
+    const st4_wrap: u32 = 0x4c00_089e; // Q=1 L=0 post=0 Rm=0  opcode=0000 size=10 Rn=4 Rt=30
+    {
+        var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        var pas: [2]u64 = undefined;
+        for (&ms, 0..) |*m, mi| {
+            const pa = m.frame();
+            pas[mi] = pa;
+            m.map(0x40000, pa, 2 | 4); // R W
+            m.code(0x10000, &.{ ld3_wrap_post, st3_wrap_reg, ld4_wrap_post, st4_wrap, svc });
+            const page = m.bytes(pa);
+            for (0..128) |i| page[i] = @truncate(i * 3 + 7);
+            m.regs.x[0] = 0x40000;
+            m.regs.x[1] = 0x40100;
+            m.regs.x[2] = 24;
+            m.regs.x[3] = 0x40020;
+            m.regs.x[4] = 0x40200;
+            m.regs.v[30] = ~@as(u128, 0);
+            m.regs.v[31] = ~@as(u128, 0);
+            m.regs.v[0] = ~@as(u128, 0);
+            m.regs.v[1] = ~@as(u128, 0);
+        }
+        try t.expectEqual(ms[1].runRef(100), ms[0].run(100));
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+        try t.expect(std.mem.eql(u8, ms[0].bytes(pas[0]), ms[1].bytes(pas[1])));
+    }
+
+    // LD2 {v0.1d, v1.1d}, [x0] (Q=0, size=3) is illegal and must raise EV_ILLEGAL.
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    m.mapData(0x40000, 1);
+    m.regs.x[0] = 0x40000;
+    m.code(0x10000, &.{ 0x0c40_8c00, svc });
+    try t.expectEqual(@as(u32, mach.EV_ILLEGAL), m.run(100));
+}
