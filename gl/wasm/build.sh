@@ -50,7 +50,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 emroot="$vendor/toolchain/emscripten-$EMSCRIPTEN_VERSION"
 src="$vendor/src/virglrenderer-wasm"
 out="$build/gl-wasm"
-jobs="$(nproc)"
+jobs="${JOBS:-$(cpu_count)}"
 
 need() {
 	local t

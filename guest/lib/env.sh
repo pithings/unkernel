@@ -17,7 +17,7 @@
 guest="$root/guest"
 dl="$vendor/downloads"
 if [ -n "${KW_BASE_OUT:-}" ]; then
-	base_out="$(realpath -m "$KW_BASE_OUT")"
+	base_out="$(realpath_m "$KW_BASE_OUT")"
 	base_bundle="$base_out/unkernel.wasm"
 else
 	base_out="$build/initramfs"

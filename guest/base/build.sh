@@ -163,7 +163,34 @@ find "$stage" -type d -exec chmod go+rx {} +
 chmod 700 "$stage/root"
 
 # The base's id (a hash of the tree: names, modes, links, contents).
-id=$(tar -C "$stage" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | sha256sum | cut -c1-16)
+id=$(python3 - "$stage" <<'PY'
+import hashlib, os, stat, struct, sys
+
+root = os.fsencode(sys.argv[1])
+items = [(b".", root)]
+for current, dirs, files in os.walk(root, followlinks=False):
+    for name in dirs + files:
+        path = os.path.join(current, name)
+        items.append((os.path.relpath(path, root), path))
+
+digest = hashlib.sha256()
+for name, path in sorted(items):
+    info = os.lstat(path)
+    digest.update(struct.pack(">Q", len(name)))
+    digest.update(name)
+    digest.update(struct.pack(">I", info.st_mode))
+    if stat.S_ISREG(info.st_mode):
+        digest.update(struct.pack(">Q", info.st_size))
+        with open(path, "rb") as file:
+            for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                digest.update(chunk)
+    elif stat.S_ISLNK(info.st_mode):
+        target = os.fsencode(os.readlink(path))
+        digest.update(struct.pack(">Q", len(target)))
+        digest.update(target)
+print(digest.hexdigest()[:16])
+PY
+)
 echo "base-$id" > "$layer/usr/lib/kw-base"
 echo "base id: base-$id"
 
@@ -188,4 +215,4 @@ else
 	rm "$out/base-image.cpio"
 	cp "$out/base-test.cpio" "$out/base.cpio"
 fi
-echo "initramfs: $out/base.cpio ($(du -k --apparent-size "$out/base.cpio" | cut -f1) KiB, $(gzip -9c "$out/base.cpio" | wc -c | awk '{ printf "%d", $1 / 1024 }') KiB gzipped)"
+echo "initramfs: $out/base.cpio ($(wc -c < "$out/base.cpio" | tr -d '[:space:]' | awk '{ printf "%d", ($1 + 1023) / 1024 }') KiB, $(gzip -9c "$out/base.cpio" | wc -c | awk '{ printf "%d", $1 / 1024 }') KiB gzipped)"

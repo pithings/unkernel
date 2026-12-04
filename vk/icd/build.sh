@@ -65,7 +65,10 @@ progs=()
 for t in "$tests"/vk-*.c; do progs+=("$(basename "$t" .c)"); done
 if [ "$mode" = guest ]; then
 	for p in "${progs[@]}"; do "${cc[@]}" -O2 -I "$work/inc" -c "$tests/$p.c" -o "$work/$p.o"; done
-	nm -u "$work"/vk-*.o | awk '$2 ~ /^vk/ { print $2 }' | sort -u |
+	# These are ELF objects even when the build host is macOS.
+	llvm_nm="$(real_bin llvm-nm)"
+	[ -n "$llvm_nm" ] || { echo "need llvm-nm to inspect guest ELF objects" >&2; exit 1; }
+	"$llvm_nm" -u "$work"/vk-*.o | awk '$2 ~ /^vk/ { print $2 }' | sort -u |
 		sed 's/$/(void) {}/; s/^/void /' >"$work/vulkan.c"
 	"${cc[@]}" -shared -nostdlib -Wl,-soname,libvulkan.so.1 -o "$work/libvulkan.so.1" "$work/vulkan.c"
 	for p in "${progs[@]}"; do "${cc[@]}" -s -o "$out/$p" "$work/$p.o" "$work/libvulkan.so.1"; done

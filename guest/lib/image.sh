@@ -88,14 +88,16 @@ KW_WARM_SCRIPT="${KW_WARM_SCRIPT:-}"
 KW_WARM_EXCLUDE="${KW_WARM_EXCLUDE:-}"
 KW_WARM_FILES="${KW_WARM_FILES:-}"
 
-distro_out="$(realpath -m "${KW_DISTRO_OUT:-$build/distro}")"
+distro_out="$(realpath_m "${KW_DISTRO_OUT:-$build/distro}")"
 
 # distro_report FILE: raw size and what it takes to download compressed.
 distro_report() {
-	local f=$1 gz zs
+	local f=$1 gz zs allocated
 	gz=$(gzip -9n < "$f" | wc -c)
 	zs=$(zstd -19 -T0 -q -c "$f" | wc -c)
-	awk -v n="${f##*/}" -v r="$(stat -c %s "$f")" -v g="$gz" -v z="$zs" -v a="$(du -B1 "$f" | cut -f1)" \
+	allocated=$(du -k "$f" | awk '{print $1}')
+	allocated=$((allocated * 1024))
+	awk -v n="${f##*/}" -v r="$(wc -c < "$f")" -v g="$gz" -v z="$zs" -v a="$allocated" \
 		'BEGIN { printf "  %-14s raw %7.1f MiB (allocated %6.1f), gzip -9 %6.1f MiB, zstd -19 %6.1f MiB\n",
 			n, r / 1048576, a / 1048576, g / 1048576, z / 1048576 }'
 }
@@ -299,7 +301,7 @@ set_end() {
 # 128-byte header).
 distro_hint() {
 	local img=$1 distro=$2 id=$3 bin=$4 list=${5:-} mz=${6:-0} wlist=${7:-} size prefetch=0 background=0 trace cut=0 report
-	size=$(stat -c %s "$img")
+	size=$(wc -c < "$img" | tr -d '[:space:]')
 	if [ "$size" -le "$KW_PREFETCH_WHOLE_MAX" ]; then
 		prefetch=$size
 	elif [ -s "$list" ]; then
@@ -349,19 +351,31 @@ EOF
 
 # distro_ext4 NAME STAGE UUID EPOCH: the ext4 image (see the top).
 distro_ext4() {
-	local name=$1 stage=$2 uuid=$3 epoch=$4 img="$distro_out/$name.ext4.tmp" t inodes blocks
+	local name=$1 stage=$2 uuid=$3 epoch=$4 img="$distro_out/$name.ext4.tmp" t inodes blocks kib
 	export PATH="$PATH:/usr/sbin:/sbin"
 	for t in mke2fs debugfs dumpe2fs e2fsck; do
 		command -v "$t" >/dev/null || { echo "need $t (e2fsprogs >= 1.43 for mke2fs -d)" >&2; exit 1; }
 	done
 	# Inodes: one per entry (hard links share one), some to spare.
-	inodes=$(find "$stage" -printf '%i\n' | sort -u | wc -l)
+	inodes=$(python3 - "$stage" <<'PY'
+import os, sys
+
+seen = set()
+for current, dirs, files in os.walk(sys.argv[1], followlinks=False):
+    for name in ["."] + dirs + files:
+        path = current if name == "." else os.path.join(current, name)
+        info = os.lstat(path)
+        seen.add((info.st_dev, info.st_ino))
+print(len(seen))
+PY
+)
 	inodes=$((inodes + inodes / 50 + 64))
 	# Blocks: a first image with plenty of room tells how many the tree
 	# takes (mke2fs -d leaves all-zero blocks out, so the tree's own size
 	# says little), the second has that many plus $KW_EXT4_SLACK percent;
 	# should it not fit after all, a little more.
-	blocks=$(du -s -B4096 "$stage" | cut -f1)
+	kib=$(du -sk "$stage" | cut -f1)
+	blocks=$(((kib + 3) / 4))
 	blocks=$((blocks + blocks / 4 + inodes / 16 + 4096))
 	distro_mke2fs "$stage" "$img" "$blocks" "$inodes" "$uuid" "$epoch" || exit 1
 	blocks=$(dumpe2fs -h "$img" 2>/dev/null | awk -F: '/^Block count/ { n = $2 } /^Free blocks/ { f = $2 } END { print n - f }')
