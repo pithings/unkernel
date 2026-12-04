@@ -506,9 +506,12 @@ pub fn emit(e: *Emit, f: Fast, at: At) void {
 // product in double); double FMUL, FDIV and FSQRT call the interpreter then
 // (an exact product would need an FMA, which MVP wasm lacks). FMAX, FMIN,
 // FMAXNM and FMINNM are wasm's min/max with FZ = 0 and a result that is not
-// a NaN. FMADD, FMSUB, FNMADD and FNMSUB take the path only with FPSR.IXC
-// set, and operands that are normal numbers or zeros: single in f64 (the
-// product is exact) unless the sum is an f32 tie, double by TwoProd and
+// a NaN. FRINTN, FRINTP, FRINTM and FRINTZ are wasm's nearest, ceil, floor
+// and trunc on an operand that is not a NaN (nor, with FZ set, a denormal):
+// they round in their own mode under any RMode and raise no flag. FMADD,
+// FMSUB, FNMADD and FNMSUB take the path only with FPSR.IXC set, and
+// operands that are normal numbers or zeros: single in f64 (the product is
+// exact) unless the sum is an f32 tie, double by TwoProd and
 // TwoSum over bounded exponents unless the error is near half an ulp or the
 // result a power of two. Conversions to an integer take the path while the
 // truncated value is in range (no IOC), from an integer always (the result
@@ -951,12 +954,12 @@ fn emitRangeRun(e: *Emit, first: Fast, at: At) bool {
 }
 
 /// FADD, FSUB, FMUL, FDIV, FSQRT, FMAX/FMIN(NM), FMADD/FMSUB/FNMADD/FNMSUB,
-/// SCVTF, UCVTF, FCVTZS, FCVTZU, FCVT (see above): one test and branch on
-/// the hot path, the zero and IXC-clear cases behind it. Locals: t0 the
-/// result (raw bits or the integer), t1 "inexact" (0/1), t2 scratch (an f64
-/// or the integer's magnitude), t3 scratch, t4..t6 the operands where a
-/// register has no local of its own, t7 "fast path taken" (FMADD); FMADD
-/// also uses l_u + 0..7.
+/// SCVTF, UCVTF, FCVTZS, FCVTZU, FCVT, FRINTN/P/M/Z (see above): one test
+/// and branch on the hot path, the zero and IXC-clear cases behind it.
+/// Locals: t0 the result (raw bits or the integer), t1 "inexact" (0/1), t2
+/// scratch (an f64 or the integer's magnitude), t3 scratch, t4..t6 the
+/// operands where a register has no local of its own, t7 "fast path taken"
+/// (FMADD); FMADD also uses l_u + 0..7.
 fn fpFast(e: *Emit, f: Fast, at: At) void {
     if (f.kind == .cvtz or f.kind == .cvta) return fpToInt(e, f, at);
     if (f.kind == .fmadd and e.simd and jc.fma_ok) return fmaFused(e, f, at);
