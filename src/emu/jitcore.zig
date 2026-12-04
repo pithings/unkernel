@@ -1277,11 +1277,11 @@ pub fn Jit(comptime I: type) type {
             }
 
             /// Inline data-TLB lookup for an access of `size` bytes at the
-            /// address in local `I.l_va`: leaves the host address on the stack
-            /// (as a memory operand), or hands op k (at pc) back on a miss
-            /// (same test as Cpu.load/storeChk: tag == vpn of the last byte).
-            /// `tlb_off`: tlb_r_off or tlb_w_off.
-            pub fn tlbCheck(e: *Emit, k: usize, pc: u64, tlb_off: u64, size: u64) void {
+            /// address in local `I.l_va`: leaves the 64-bit host address on
+            /// the stack (before `e.addr()`), or hands op k (at pc) back on a
+            /// miss (same test as Cpu.load/storeChk: tag == vpn of the last
+            /// byte). `tlb_off`: tlb_r_off or tlb_w_off.
+            pub fn tlbCheck64(e: *Emit, k: usize, pc: u64, tlb_off: u64, size: u64) void {
                 e.get(l_cpu);
                 e.get(I.l_va);
                 e.k64(8);
@@ -1308,6 +1308,12 @@ pub fn Jit(comptime I: type) type {
                 e.mem(W.i64_load, 3, tlb_off + 8); // add
                 e.get(I.l_va);
                 e.op(W.i64_add);
+            }
+
+            /// Inline data-TLB lookup leaving the host address as a memory
+            /// operand on the stack.
+            pub fn tlbCheck(e: *Emit, k: usize, pc: u64, tlb_off: u64, size: u64) void {
+                e.tlbCheck64(k, pc, tlb_off, size);
                 e.addr();
             }
 
