@@ -2238,6 +2238,8 @@ parts that are easy to get wrong.
 - `headers` are sent with the handshake where the WebSocket takes them
   (Node, Deno, Bun; browsers ignore it). Node's WebSocket sends no Origin
   of its own, and the SDK adds none.
+- `protocols` are offered as WebSocket subprotocols, which browsers send
+  too. The worker's `wisp` spec carries them.
 - The project's Wisp server, `wss://wisp.unkernel.dev:6680/` (port 443
   does not answer), has an allow list of Origins (the page's, and
   `http://localhost` for the dev server) and answers anything else,

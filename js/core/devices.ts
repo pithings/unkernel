@@ -101,6 +101,8 @@ export interface NetSpec extends SpecCommon {
 		| { kind: "direct" }
 		| {
 			kind: "wisp"; servers: string | string[]; headers?: Record<string, string>;
+			/** WebSocket subprotocols to offer, e.g. a credential (net-wisp.ts WispBackendOptions). */
+			protocols?: string[];
 			/** Plain HTTP to these host names is answered with fetch() from these base URLs (net-fetch.ts fetchRoutes()). */
 			routes?: Record<string, string>;
 		};
@@ -185,7 +187,7 @@ export const coreDevices: DeviceRegistry = {
 	},
 	backends: {
 		wisp: (spec: Extract<NetBackendSpec, { kind: "wisp" }>, ctx: DeviceContext) =>
-			wispBackend(spec.servers, { headers: spec.headers, log: ctx.log }),
+			wispBackend(spec.servers, { headers: spec.headers, protocols: spec.protocols, log: ctx.log }),
 	},
 };
 
