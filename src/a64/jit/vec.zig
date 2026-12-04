@@ -1592,6 +1592,38 @@ fn ixcSet(e: *Emit) void {
     e.op(W.i32_and);
 }
 
+/// Push the i32 "FPCR selects RNE with FZ clear and both FPSR.IXC and FPSR.UFC are set".
+fn fastIxcUfc(e: *Emit) void {
+    const fpcr_mask: u64 = @as(u32, @bitCast(fpcr_fast_mask)) | c.FPCR_FZ;
+    const flags: u64 = @as(u64, c.FPSR_IXC | c.FPSR_UFC) << 32;
+    e.get(jc.l_x);
+    e.addr();
+    e.mem(W.i64_load, 2, fpcr_off);
+    e.k64(fpcr_mask | flags);
+    e.op(W.i64_and);
+    e.k64(flags);
+    e.op(W.i64_eq);
+}
+
+/// Push the v128 lane mask "lane of local l is finite (biased exponent < max)".
+fn finiteMask(e: *Emit, l: u32, dbl: bool) void {
+    if (dbl) {
+        e.get(l);
+        e.k32(1);
+        e.vop(cm.S.i64x2_shl);
+        e.k32(53);
+        e.vop(cm.S.i64x2_shr_u);
+        k64x2(e, 2047);
+        e.vop(cm.S.i64x2_lt_s);
+    } else {
+        e.get(l);
+        e.k32(1);
+        e.vop(cm.S.i32x4_shl);
+        k32x4(e, 0xff00_0000);
+        e.vop(cm.S.i32x4_lt_u);
+    }
+}
+
 /// Push the v128 lane mask "lane of local l is a denormal" (S or D lanes).
 fn denormMask(e: *Emit, l: u32, dbl: bool) void {
     if (dbl) {
@@ -1843,7 +1875,16 @@ fn emitFpBin(e: *Emit, v: V, at: At) void {
     e.get(r_loc);
     cm.setVq(e, v.d, v.q);
     e.op(W.@"else");
+    fastIxcUfc(e);
+    finiteMask(e, r_loc, dbl);
+    e.vop(if (dbl) cm.S.i64x2_all_true else cm.S.i32x4_all_true);
+    e.op(W.i32_and);
+    e.open(W.@"if", W.void_t);
+    e.get(r_loc);
+    cm.setVq(e, v.d, v.q);
+    e.op(W.@"else");
     vecFpSlow(e, v, at);
+    e.close();
     e.close();
 }
 
@@ -1869,7 +1910,16 @@ fn emitFpSqrt(e: *Emit, v: V, at: At) void {
     e.get(r_loc);
     cm.setVq(e, v.d, v.q);
     e.op(W.@"else");
+    fastIxcUfc(e);
+    finiteMask(e, r_loc, dbl);
+    e.vop(if (dbl) cm.S.i64x2_all_true else cm.S.i32x4_all_true);
+    e.op(W.i32_and);
+    e.open(W.@"if", W.void_t);
+    e.get(r_loc);
+    cm.setVq(e, v.d, v.q);
+    e.op(W.@"else");
     vecFpSlow(e, v, at);
+    e.close();
     e.close();
 }
 
@@ -1991,6 +2041,54 @@ fn emitMlaPair(e: *Emit, l_a: u32, l_b: u32, l_d: u32, hi: bool, sub: bool, s_lo
     e.vop(v128_or);
 }
 
+/// Subnormal / underflow-safe S-lane FMLA/FMLS path (requires FPCR RNE with
+/// FZ = 0 and FPSR.(IXC|UFC) set): promotes to f64 (exact product), computes
+/// TwoSum(d, p), and accepts whenever exp(s) < 1150 (no f32 overflow/Inf/NaN)
+/// and the f64 sum itself was exact (err == 0), so f32_demote is strictly
+/// single-rounded. Uses scratch locals lq+1 (s), lq+5 (d64), lq+6 (p64), lq+7 (bb).
+fn emitMlaSubPair(e: *Emit, l_a: u32, l_b: u32, l_d: u32, hi: bool, sub: bool, r_loc: u32) void {
+    const l_s = lq + 1;
+    const l_d64 = lq + 5;
+    const l_p64 = lq + 6;
+    const l_bb = lq + 7;
+    pushHalfF64(e, l_d, hi);
+    e.tee(l_d64);
+    pushHalfF64(e, l_a, hi);
+    if (sub) e.vop(cm.S.f64x2_neg);
+    pushHalfF64(e, l_b, hi);
+    e.vop(cm.S.f64x2_mul);
+    e.tee(l_p64);
+    e.vop(cm.S.f64x2_add);
+    e.tee(l_s);
+    e.vop(cm.S.f32x4_demote_f64x2_zero);
+    e.set(r_loc);
+    // TwoSum(d64, p64): bb = s - d64; err = (d64 - (s - bb)) + (p64 - bb)
+    e.get(l_s);
+    e.get(l_d64);
+    e.vop(cm.S.f64x2_sub);
+    e.set(l_bb);
+    e.get(l_d64);
+    e.get(l_s);
+    e.get(l_bb);
+    e.vop(cm.S.f64x2_sub);
+    e.vop(cm.S.f64x2_sub);
+    e.get(l_p64);
+    e.get(l_bb);
+    e.vop(cm.S.f64x2_sub);
+    e.vop(cm.S.f64x2_add);
+    k128(e, 0, 0);
+    e.vop(cm.S.f64x2_eq);
+    // exp(s) < 1150 (finite, no f32 overflow/Inf/NaN)
+    e.get(l_s);
+    e.k32(1);
+    e.vop(cm.S.i64x2_shl);
+    e.k32(53);
+    e.vop(cm.S.i64x2_shr_u);
+    k64x2(e, 1150);
+    e.vop(cm.S.i64x2_lt_s);
+    e.vop(v128_and);
+}
+
 /// FMLA/FMLS where the host's relaxed multiply-adds are fused (jc.fma_ok):
 /// f32x4/f64x2 relaxed_madd (FMLA) or relaxed_nmadd (FMLS, Arm's FPMulAdd
 /// with Vn negated, the same for every number) of Vn, Vm (or its element)
@@ -2066,7 +2164,16 @@ fn emitFpMlaFused(e: *Emit, v: V, at: At) void {
     e.get(r_loc);
     cm.setVq(e, v.d, v.q);
     e.op(W.@"else");
+    fastIxcUfc(e);
+    finiteMask(e, r_loc, dbl);
+    e.vop(if (dbl) cm.S.i64x2_all_true else cm.S.i32x4_all_true);
+    e.op(W.i32_and);
+    e.open(W.@"if", W.void_t);
+    e.get(r_loc);
+    cm.setVq(e, v.d, v.q);
+    e.op(W.@"else");
     vecFpSlow(e, v, at);
+    e.close();
     e.close();
 }
 
@@ -2272,7 +2379,29 @@ fn emitFpMla(e: *Emit, v: V, at: At) void {
     }
     cm.setV(e, v.d);
     e.op(W.@"else");
+    fastIxcUfc(e);
+    e.open(W.@"if", W.void_t);
+    emitMlaSubPair(e, a_loc, m_loc, d_loc, false, sub, r0_loc);
+    if (v.q) {
+        e.set(ok_loc);
+        emitMlaSubPair(e, a_loc, m_loc, d_loc, true, sub, r1_loc);
+        e.get(ok_loc);
+        e.vop(v128_and);
+    }
+    e.vop(cm.S.i64x2_all_true);
+    e.open(W.@"if", W.void_t);
+    e.get(r0_loc);
+    if (v.q) {
+        e.get(r1_loc);
+        shuffle(e, .{ 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23 });
+    }
+    cm.setV(e, v.d);
+    e.op(W.@"else");
     vecFpSlow(e, v, at);
+    e.close();
+    e.op(W.@"else");
+    vecFpSlow(e, v, at);
+    e.close();
     e.close();
 }
 
