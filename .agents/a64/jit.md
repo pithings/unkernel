@@ -236,9 +236,16 @@ Each op computes its address into `l_va` (literal: the absolute address in
 the op), then one `tlbCheck` over the whole access (a W pair 8 bytes, an X
 pair or Q 16, LDP/STP Q 32), then plain wasm loads and stores at the host
 address (further elements by offset immediates; with SIMD Q forms are
-`v128.load`/`v128.store`). The host address is kept in `l_mem`, widened
-back to i64 on a memory32 kernel, where `tlbCheck` leaves an i32. Shared
-memory changes nothing: the tier's fast path uses plain accesses too.
+`v128.load`/`v128.store`). Within a member, `mem.beginMember` coalesces
+accesses sharing a base register (tracking `ADD` immediates, `MOV` aliases
+and pre/post writeback, up to a 256-byte span across at most 4 concurrent
+groups in `l_mem`, reset on base writes and interpreter calls; write groups
+absorb later reads, side exits allow reuse only of already-covered spans,
+and read groups containing multi-byte V-register loads use `tlbCheckSplit64`
+capped at 64 bytes and closed by intervening stores or other split loads so
+`priv.split` is never stale or overwritten). Uncoalesced multi-part accesses
+keep their host address in `l_t`.
+Shared memory changes nothing: the tier's fast path uses plain accesses too.
 
 - Handed back before anything is written: every data-TLB miss (unmapped,
   no permission, not in the TLB yet, a straddle, one that wraps past
