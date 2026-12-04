@@ -760,6 +760,10 @@ test "a64 jit: LD2-4/ST2-4 24-byte, register wrap past V31, post-index and .1D i
             m.regs.v[31] = ~@as(u128, 0);
             m.regs.v[0] = ~@as(u128, 0);
             m.regs.v[1] = ~@as(u128, 0);
+            // A warm data TLB, so that the ops run compiled: from a cold
+            // one the first hands back and the rest run in the tier.
+            m.cpu.probe(0x40000, .read) catch unreachable;
+            m.cpu.probe(0x40000, .write) catch unreachable;
         }
         try t.expectEqual(ms[1].runRef(100), ms[0].run(100));
         try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
