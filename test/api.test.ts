@@ -3208,15 +3208,36 @@ console.log(stdout.trim());
 	});
 
 	/**
-	 * A kernel worker on this thread (serveKernel() over a MessageChannel)
-	 * with an extra disk kind: a file disk whose snapshot seal becomes
-	 * durable only after `delayMs`, or fails.
+	 * A platform whose kernel workers run on this thread (serveKernel() over
+	 * a MessageChannel), with `more` device kinds; `workers.ended` counts the
+	 * workers ended (WorkerEndpoint.terminate()).
+	 */
+	const inProcessPlatform = async (more: Partial<import("../js/core/devices.ts").DeviceRegistry> = {}) => {
+		const [{ serveKernel }, { nodePlatform, nodeReadFile }, { nodeDevices }, { extendDevices }, { MessageChannel }] = await Promise.all([
+			import("../js/core/worker-serve.ts"), import("../js/node/platform.ts"),
+			import("../js/node/devices.ts"), import("../js/core/devices.ts"), import("node:worker_threads")]);
+		const devices = extendDevices(nodeDevices, more);
+		const workers = { spawned: 0, ended: 0 };
+		const platform = { ...nodePlatform(new URL(`file://${kernelFile}`)), spawnWorker: () => {
+			workers.spawned++;
+			const { port1, port2 } = new MessageChannel();
+			serveKernel({ post: (m, tr) => port2.postMessage(m, tr), listen: (h) => port2.on("message", h) }, { readFile: nodeReadFile(), devices });
+			return {
+				post: (m, tr) => port1.postMessage(m, tr),
+				listen: (h) => port1.on("message", h.message),
+				terminate: () => { workers.ended++; port1.close(); port2.close(); },
+			} satisfies import("../js/core/worker-protocol.ts").WorkerEndpoint;
+		} };
+		return { platform, workers };
+	};
+
+	/**
+	 * A kernel worker on this thread with an extra disk kind: a file disk
+	 * whose snapshot seal becomes durable only after `delayMs`, or fails.
 	 */
 	const inProcessWorker = async () => {
-		const [{ serveKernel }, { createKernelOn }, { nodePlatform, nodeReadFile }, { nodeDevices }, { extendDevices }, { MessageChannel }] = await Promise.all([
-			import("../js/core/worker-serve.ts"), import("../js/core/instance.ts"), import("../js/node/platform.ts"),
-			import("../js/node/devices.ts"), import("../js/core/devices.ts"), import("node:worker_threads")]);
-		const devices = extendDevices(nodeDevices, { disks: { sealhook: (spec: { path: string; delayMs: number; fail?: boolean }) => {
+		const { createKernelOn } = await import("../js/core/instance.ts");
+		const { platform } = await inProcessPlatform({ disks: { sealhook: (spec: { path: string; delayMs: number; fail?: boolean }) => {
 			const d = new FileDisk(spec.path);
 			const seal = d.snapshotSeal.bind(d);
 			d.snapshotSeal = () => {
@@ -3225,15 +3246,6 @@ console.log(stdout.trim());
 			};
 			return d;
 		} } });
-		const platform = { ...nodePlatform(new URL(`file://${kernelFile}`)), spawnWorker: () => {
-			const { port1, port2 } = new MessageChannel();
-			serveKernel({ post: (m, tr) => port2.postMessage(m, tr), listen: (h) => port2.on("message", h) }, { readFile: nodeReadFile(), devices });
-			return {
-				post: (m, tr) => port1.postMessage(m, tr),
-				listen: (h) => port1.on("message", h.message),
-				terminate: () => { port1.close(); port2.close(); },
-			} satisfies import("../js/core/worker-protocol.ts").WorkerEndpoint;
-		} };
 		return (opts: BootOptions) => createKernelOn(platform, { ...opts, worker: true });
 	};
 
@@ -3265,6 +3277,213 @@ console.log(stdout.trim());
 		const e = await vm2.snapshot({ commit: () => { throw new Error("must not be asked: the disk failed"); } }).catch((x: unknown) => x);
 		assert.ok(e instanceof sdk.SnapshotCommitError && /saving a disk failed: the store went away/.test(e.message), String(e));
 		assert.equal((await sh2("echo after > /data/g; sync; cat /data/f /data/g")).trim().replace(/\s+/g, " "), "before after");
+	});
+
+	// GPU snapshot sessions (gl: { snapshots: true }, .agents/gl.md) without WebGL: a fake GpuBackend
+	// inline, and in worker mode the worker's own device side over a fake GpuRenderer on this thread.
+	describe("GPU snapshot sessions: the snapshot point and a restore's boot order (a fake renderer, no WebGL)", { concurrency: 1 }, () => {
+		type GpuBackend = import("../js/core/virtio-gpu.ts").GpuBackend;
+		type VirglDeviceState = import("../js/core/gl-gpu.ts").VirglDeviceState;
+		const gpuState: VirglDeviceState = { v: 1, contexts: [], resources: [], scanout: null };
+		/** A device's 3D side in a snapshot session: offers no 3D to the guest, saves and restores as told. */
+		const fakeGpu = (o: { save?: () => Promise<{ state: VirglDeviceState; blob: Uint8Array } | null>; restore?: (state: VirglDeviceState, blob: Uint8Array | undefined) => Promise<void> } = {}) => {
+			const calls = { saves: 0, restores: 0 };
+			const backend: GpuBackend = {
+				features: 0n, capsetCount: 0, snapshots: true,
+				command: () => null, resource: () => null, blocker: () => "",
+				saveState: () => { calls.saves++; return o.save ? o.save() : Promise.resolve(null); },
+				restoreState: (state, blob) => { calls.restores++; return o.restore ? o.restore(state, blob) : Promise.resolve(); },
+			};
+			return { backend, calls };
+		};
+		const ticking = "(while :; do echo tick; usleep 20000; done) &\n";
+		let snap: import("../js/core/snapshot.ts").KernelSnapshot;
+
+		test("snapshot carries the backend's state", async (t) => {
+			const g = fakeGpu({ save: async () => ({ state: gpuState, blob: Uint8Array.of(9, 9) }) });
+			const vm = await boot(t, { gpu: true, gpuBackend: g.backend, gl: { snapshots: true }, vsock: false, memoryMiB: 512, log: () => {} });
+			const a = screen(vm);
+			await a.waitFor(PROMPT);
+			vm.write(ticking);
+			await a.waitFor(/tick/);
+			snap = sdk.decodeSnapshot(sdk.encodeSnapshot(await vm.snapshot({ stop: true })));
+			assert.equal(g.calls.saves, 1);
+			assert.deepEqual([...snap.gpu ?? []], [9, 9]);
+			assert.deepEqual(snap.devices.gpu?.virgl, gpuState);
+		});
+
+		test("a refusing backend keeps the guest running", async (t) => {
+			const g = fakeGpu({ save: () => Promise.reject(new Error("an active query")) });
+			const vm = await boot(t, { gpu: true, gpuBackend: g.backend, gl: { snapshots: true }, memoryMiB: 512, log: () => {} });
+			await screen(vm).waitFor(PROMPT);
+			await assert.rejects(vm.snapshot(), /^Error: snapshot: an active query$/);
+			assert.equal(g.calls.saves, 1);
+			assert.equal((await vm.exec("true")).exitCode, 0);
+		});
+
+		test("the guest stays parked while the renderer saves", async (t) => {
+			const at = { from: 0, to: 0 };
+			const outs: number[] = [];
+			const g = fakeGpu({ save: async () => {
+				at.from = performance.now();
+				await new Promise((r) => setTimeout(r, 200));
+				at.to = performance.now();
+				return { state: gpuState, blob: Uint8Array.of(9) };
+			} });
+			const vm = await boot(t, { gpu: true, gpuBackend: g.backend, gl: { snapshots: true }, vsock: false, memoryMiB: 512, log: () => {},
+				onOutput: () => void outs.push(performance.now()) });
+			const a = screen(vm);
+			await a.waitFor(PROMPT);
+			vm.write(ticking);
+			await a.waitFor(/tick/);
+			const s = await vm.snapshot();
+			assert.deepEqual([...s.gpu ?? []], [9]);
+			const during = outs.filter((x) => x > at.from && x < at.to);
+			assert.deepEqual(during.map((x) => (x - at.from).toFixed(1)), [], "no output while the save was pending");
+			await a.waitFor(/tick/, a.s.text.length);
+		});
+
+		test("a drain that times out refuses the snapshot; the guest goes on and the next one is taken", async (t) => {
+			const g = fakeGpu({ save: async () => ({ state: gpuState, blob: Uint8Array.of(9) }) });
+			const vm = await boot(t, { gpu: true, gpuBackend: g.backend, gl: { snapshots: true }, memoryMiB: 512, log: () => {} });
+			await screen(vm).waitFor(PROMPT);
+			// A command in flight that is never answered, as the device reports one (the test kernel has no
+			// DRM client to send it; the device's drain itself: test/gl-gpu.test.ts).
+			const dev = (vm as unknown as { kernel: { gpu: object } }).kernel.gpu;
+			Object.assign(dev, { blocker: () => "virtio-gpu commands", drainCommands: (ms: number) => new Promise((r) => setTimeout(() => r(false), ms)) });
+			const t0 = performance.now();
+			await assert.rejects(vm.snapshot(), /^Error: snapshot: virtio-gpu commands in flight \(not answered within 2000 ms\)$/);
+			assert.ok(performance.now() - t0 >= 1990, `refused after ${(performance.now() - t0).toFixed(0)} ms`);
+			assert.equal(g.calls.saves, 0);
+			assert.equal((await vm.exec("true")).exitCode, 0);
+			Reflect.deleteProperty(dev, "blocker");
+			Reflect.deleteProperty(dev, "drainCommands");
+			assert.deepEqual([...(await vm.snapshot()).gpu ?? []], [9]);
+		});
+
+		test("the guest's clock goes on from the snapshot's, not from before a slow renderer restore", async (t) => {
+			const g = fakeGpu({ save: async () => ({ state: gpuState, blob: Uint8Array.of(9) }) });
+			const vm = await boot(t, { gpu: true, gpuBackend: g.backend, gl: { snapshots: true }, vsock: false, memoryMiB: 512, log: () => {} });
+			const a = screen(vm);
+			await a.waitFor(PROMPT);
+			const u0 = Number(await shell(vm, a)("cut -d' ' -f1 /proc/uptime"));
+			const s = await vm.snapshot({ stop: true });
+			const slow = fakeGpu({ restore: () => new Promise((r) => setTimeout(r, 1500)) });
+			const vm2 = await boot(t, { gpu: true, gpuBackend: slow.backend, gl: { snapshots: true }, vsock: false, restore: s, log: () => {} });
+			const u1 = Number(await shell(vm2, screen(vm2))("cut -d' ' -f1 /proc/uptime"));
+			assert.equal(slow.calls.restores, 1);
+			assert.ok(u1 - u0 < 1, `the guest's uptime went from ${u0} to ${u1} s across a 1.5 s restore`);
+		});
+
+		test("gpu bytes need the option", async (t) => {
+			const need = /^snapshot: it holds GPU state; pass gl: \{ snapshots: true \} and gpu$/;
+			for (const opts of [{ gpu: true }, { gpu: true, gl: true }, { gl: { snapshots: true } }] as BootOptions[]) {
+				const e = await boot(t, { ...opts, vsock: false, restore: snap, log: () => {} }).catch((x: unknown) => x);
+				assert.ok(e instanceof Error && e.name === "BootError" && need.test(e.message), `${JSON.stringify(opts)}: ${e}`);
+			}
+			// Both given where there is no renderer (no WebGL2 here): refused as a renderer restore.
+			const e = await boot(t, { gpu: true, gl: { snapshots: true }, vsock: false, restore: snap, log: () => {} }).catch((x: unknown) => x);
+			assert.ok(e instanceof Error && e.name === "GpuRestoreError" && /no 3D renderer in a GPU snapshot session/.test(e.message), String(e));
+		});
+
+		test("restore runs before the guest", async (t) => {
+			const got: Array<{ state: VirglDeviceState; blob: number[] }> = [];
+			let restoredAt = 0, firstOut = 0;
+			const g = fakeGpu({ restore: async (state, blob) => {
+				await new Promise((r) => setTimeout(r, 50));
+				got.push({ state, blob: [...blob ?? []] });
+				restoredAt = performance.now();
+			} });
+			const vm = await boot(t, { gpu: true, gpuBackend: g.backend, gl: { snapshots: true }, vsock: false, restore: snap, log: () => {},
+				onOutput: () => { firstOut ||= performance.now(); } });
+			const b = screen(vm);
+			await b.waitFor(/tick/);
+			assert.deepEqual(got, [{ state: gpuState, blob: [9, 9] }]);
+			assert.ok(restoredAt > 0 && firstOut > restoredAt, `first output at ${firstOut.toFixed(1)}, the restore done at ${restoredAt.toFixed(1)}`);
+			vm.write("echo alive-$((6*7))\n");
+			await b.waitFor(/alive-42/);
+		});
+
+		test("restore failure rejects boot", async (t) => {
+			const g = fakeGpu({ restore: () => Promise.reject(new sdk.GpuRestoreError("a blob of another renderer build")) });
+			const e = await boot(t, { gpu: true, gpuBackend: g.backend, gl: { snapshots: true }, vsock: false, restore: snap, log: () => {} }).catch((x: unknown) => x);
+			assert.ok(e instanceof Error && e.name === "GpuRestoreError", String(e));
+			assert.equal((e as InstanceType<typeof sdk.GpuRestoreError>).reason, "a blob of another renderer build");
+			assert.equal(g.calls.restores, 1);
+		});
+
+		test("worker mode: the renderer on this thread restores before the guest and saves the next snapshot; a refusal keeps the guest running; a failed restore ends the worker",
+			{ skip: !!process.env.UNKERNEL_DIST && "an in-process worker from the sources" }, async (t) => {
+			const { createKernelInWorker } = await import("../js/core/worker-host.ts");
+			const { platform, workers } = await inProcessPlatform();
+			/** GpuRenderer's surface as the owner uses it: no renderer behind it. */
+			const fakeRenderer = (restoreError?: string) => {
+				const r = {
+					restored: [] as Array<{ blob: number[]; at: number }>, refuse: "",
+					init: Promise.resolve({ capsets: [], formats: new Uint32Array(512) }),
+					scanout: null, frame: () => null, start() {}, post() {}, reset() {}, call: () => ({ code: 0 }),
+					save: async () => {
+						if (r.refuse) throw new Error(r.refuse);
+						return Uint8Array.of(7, 7, 7);
+					},
+					restore: async (blob: Uint8Array) => {
+						await new Promise((res) => setTimeout(res, 50));
+						r.restored.push({ blob: [...blob], at: performance.now() });
+						if (restoreError) throw new sdk.GpuRestoreError(restoreError);
+					},
+				};
+				return r;
+			};
+			const create = (r: ReturnType<typeof fakeRenderer>, opts: BootOptions) => createKernelInWorker(platform,
+				{ kernel: testKernel, cpus: testCpus, gpu: true, gl: { snapshots: true }, vsock: false, restore: snap, log: () => {}, ...opts }, () => {},
+				r as unknown as import("../js/core/gl-gpu.ts").GpuRenderer);
+
+			const r = fakeRenderer();
+			let firstOut = 0;
+			const vm = await create(r, { onOutput: () => { firstOut ||= performance.now(); } });
+			t.after(() => vm.stop({ reason: "test cleanup" }));
+			const a = screen(vm);
+			await a.waitFor(/tick/);
+			assert.deepEqual(r.restored.map((x) => x.blob), [[9, 9]]);
+			assert.ok(firstOut > r.restored[0]!.at, `first output at ${firstOut.toFixed(1)}, the restore done at ${r.restored[0]!.at.toFixed(1)}`);
+			assert.deepEqual([...snap.gpu ?? []], [9, 9], "the caller's snapshot keeps its gpu bytes");
+			const s2 = await vm.snapshot();
+			assert.deepEqual([...s2.gpu ?? []], [7, 7, 7]);
+			assert.deepEqual(s2.devices.gpu?.virgl, gpuState);
+			r.refuse = "gpu save: context 1 has an active query (-16 EBUSY)";
+			await assert.rejects(vm.snapshot(), /^Error: snapshot: gpu save: context 1 has an active query \(-16 EBUSY\)$/);
+			const from = a.s.text.length;
+			vm.write("echo goes-on-$((6*7))\n");
+			await a.waitFor(/goes-on-42/, from);
+
+			const ended = workers.ended;
+			const bad = fakeRenderer("a blob of another renderer build");
+			const e = await create(bad, {}).catch((x: unknown) => x);
+			if (!(e instanceof Error)) await (e as Instance).stop({ reason: "test cleanup" });
+			assert.ok(e instanceof Error && e.name === "GpuRestoreError", String(e));
+			assert.equal((e as InstanceType<typeof sdk.GpuRestoreError>).reason, "a blob of another renderer build");
+			assert.equal(workers.ended, ended + 1, "the worker was ended");
+
+			// transferRestore: gpu bytes that are a whole buffer cross by transfer, a part of one as a copy.
+			for (const whole of [true, false]) {
+				const own = structuredClone(snap);
+				own.gpu = whole ? Uint8Array.of(9, 9) : new Uint8Array([0, 9, 9, 0]).subarray(1, 3);
+				const rt = fakeRenderer();
+				const vt = await create(rt, { restore: own, transferRestore: true } as BootOptions);
+				t.after(() => vt.stop({ reason: "test cleanup" }));
+				await screen(vt).waitFor(/tick/);
+				assert.deepEqual(rt.restored.map((x) => x.blob), [[9, 9]]);
+				assert.equal(own.gpu.byteLength, whole ? 0 : 2, whole ? "transferred" : "copied");
+			}
+
+			// No renderer on this thread: refused before a worker is started or the kernel loaded.
+			const spawned = workers.spawned;
+			const none = await createKernelInWorker(platform, { kernel: testKernel, cpus: testCpus, gpu: true, gl: { snapshots: true }, vsock: false, restore: snap, log: () => {} }, () => {})
+				.catch((x: unknown) => x);
+			if (!(none instanceof Error)) await (none as Instance).stop({ reason: "test cleanup" });
+			assert.ok(none instanceof Error && none.name === "GpuRestoreError" && /no 3D renderer in a GPU snapshot session/.test(none.message), String(none));
+			assert.equal(workers.spawned, spawned, "no worker started");
+		});
 	});
 
 	test("awakeTimeout(): time a frozen thread spends asleep does not count", { skip: !!process.env.UNKERNEL_DIST && "an internal of the sources" }, async () => {

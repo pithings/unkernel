@@ -49,8 +49,10 @@ renderbuffers, which cannot be sampled (patch 17).
 | Path | What |
 | --- | --- |
 | `gl/patches/virglrenderer/` | the one series on virglrenderer 1.3.0 (tag commit ca50e00), both builds; see Patches |
-| `gl/wasm/` | the wasm module: `build.sh` (emscripten pinned in `pins.sh`; also the `native` build), `kw_virgl.c`/`.h` (C API, GL context hooks, vtest I/O, the virtio-gpu entry `kw_vgpu_*`), `kw_gl.js` (GL entry points made from WebGL2), `gl-missing.txt` (the stubs), `epoxy/` (libepoxy stand-in), `post.js` (`Module.virgl`, the page's renderer, `Module.virgl.gpu`); see WebGL2 |
-| `gl/wasm/test/check.mjs` | loads the module in headless Chromium: init on WebGL2, caps, busy waits (one answered ahead of its fence, one parked), two inline clients, `Module.virgl.Renderer`, `Module.virgl.gpu` (capset, the capsets' versions and sizes against the SDK's `VIRGL_CAPSETS`, a packed transfer each way, present, a fence) |
+| `gl/wasm/` | the wasm module: `build.sh` (emscripten pinned in `pins.sh`; also the `native` build), `kw_virgl.c`/`.h` (C API, GL context hooks, vtest I/O, the virtio-gpu entry `kw_vgpu_*`), `kw_journal.c`/`.h` and `kw_snap.c`/`.h` (snapshot sessions: journals, the capset profile, tables; see Snapshots with live GL state), `kw_gl.js` (GL entry points made from WebGL2), `gl-missing.txt` (the stubs), `epoxy/` (libepoxy stand-in), `post.js` (`Module.virgl`, the page's renderer, `Module.virgl.gpu`); see WebGL2 |
+| `gl/wasm/test/check.mjs` | loads the module in headless Chromium: init on WebGL2, caps, busy waits (one answered ahead of its fence, one parked), two inline clients, `Module.virgl.Renderer`, `Module.virgl.gpu` (capset, the capsets' versions and sizes against the SDK's `VIRGL_CAPSETS`, a packed transfer each way, present, a fence), the capset profile of snapshot sessions (a second instance), a snapshot session's renderer state saved and restored (KWGPU1, three more instances) |
+| `gl/wasm/test/journal-test.c` | the journal on the host, no GL; see Snapshots with live GL state |
+| `gl/wasm/test/snap-test.c`, `host/` | `kw_snap.c`'s save and restore on the host, no GL (`host/`: stand-ins for two headers): a round trip, the restore's refusals, hostile blobs; see Save and restore |
 | `gl/bridge/` | `vtest-bridge.c` (vtest socket to WebSocket or byte stream, fd termination) and the page that hosts a renderer: the wasm module or the relay to a native server; `README.md` has the wire dialect and the renderer interface |
 | `test/gl/vtest-check.sh` | the check suite on this host; see Testing |
 | `test/gl/bridge-check.sh` | the same suite with every byte through the page in headless Chromium; `--wasm` against the wasm renderer |
@@ -59,7 +61,8 @@ renderbuffers, which cannot be sampled (patch 17).
 | `js/core/gl.ts`, `gl-stream.ts` | the SDK's host side: `createKernel({ gl })`, `GlHost` (`vm.gl`), `StreamHost`; see unkernel |
 | `js/core/gl-gpu.ts` | virtio-gpu 3D: `VirglGpuBackend` (device side), `GpuRenderer` (`vm.gl.gpu`); see The DRM path |
 | `test/gl/drm-page.js`, `drm.html`, `test/gpu/prime.c`, `test/gpu/window-image.c`, `test/gpu/int-attrib.c`, `test/gpu/msaa.c`, `test/gpu/feedback.c` | `unkernel-check.mjs --drm`: the DRM path in headless Chromium |
-| `test/gl-gpu.test.ts` | `VirglGpuBackend` against a fake link: the snapshot blocker, contexts made again after a restore; `GpuRenderer` against fake renderers: a lost context, stale ids, new renderers (`pnpm test:gl-gpu`) |
+| `test/gl-gpu.test.ts` | `VirglGpuBackend` against a fake link: the snapshot blocker, contexts made again after a restore, a GPU snapshot session's records (a create the renderer refused: kept, not made again; a reset forgets answers still to come), `saveState()` and `restoreState()`; `GpuRenderer` against fake renderers: a lost context, stale ids, new renderers, `save()` (fences, busy, reasons) and `restore()`; `VirtioGpu` and `VirtioHost`: the snapshot point's drain, the scanout and the interrupt after a restore; `Kernel.snapshotPoint()` on a kernel without a kernel (its second look at every device, its limits, a stop meanwhile); `prepareGl()`'s session wiring and `dropGl()` on a stub `OffscreenCanvas` (`pnpm test:gl-gpu`) |
+| `test/api.test.ts` (GPU snapshot sessions) | the machine's side of `gl: { snapshots: true }` on Node, no WebGL: a fake `GpuBackend` inline, and in worker mode the worker's own device side over a fake `GpuRenderer` on the owner; see The machine (`gl.snapshots`) |
 | `test/gl/debian-disk.mjs` | makes the prepared data disk once (Mesa and the test programs installed in Debian's upper layer) |
 | `test/gl/unkernel-check.mjs`, `unkernel.html`, `unkernel-page.js` | the whole path in unkernel in headless Chromium; see Testing |
 | `test/gl/page-check.mjs` | the page's GL option in headless Chromium (the dev server, the default URL); see The page |
@@ -72,7 +75,10 @@ renderbuffers, which cannot be sampled (patch 17).
 
 `vendor/` is not a record: commit on `kw-wasm` and re-export the series
 (`gl/wasm/build.sh` has the command). `build.sh` never re-applies an
-existing `kw-wasm`; it warns when its commit count and the series differ.
+existing `kw-wasm`, and compares it with the series patch by patch: it
+stops when the branch is the series' first patches without the later ones
+(applied before they came; rename the branch to re-apply the series) and
+warns when it differs otherwise (commits not exported, a patch changed).
 
 ```sh
 gl/wasm/build.sh             # toolchain, source, the module (a few min the first time)
@@ -240,6 +246,23 @@ In order, each with its reason in the commit message:
     buffer. Without the patch, under the cap: `info` ES 2.0, `ubo12` no
     GLES 3 config; with it the whole suite passes, and `state`'s frames
     equal those of a run without the cap (2026-11-28).
+22. `vrend_renderer_context_in_error(ctx_id)`: whether a context error
+    stopped a context. The decoder goes on after one and the command
+    buffer may still be answered 0, so an embedder that keeps its own
+    record of a context (the snapshot journal, Snapshots with live GL
+    state) cannot see it otherwise. Since patch 19 a host GL error puts a
+    context in error only when it is `GL_OUT_OF_MEMORY`; vrend's own
+    checks of the guest's commands (an object or resource the context
+    does not have, a bad command buffer) still do.
+23. `vrend_renderer_queries_pending(&ctx_id, &handle)`: writes the
+    results of the queries a guest waits for (GET_QUERY_RESULT answered
+    later, on vrend's waiting list) that are ready, and says whether any is
+    still to come, with the context and the handle of the first (the query
+    keeps the guest's handle from its CREATE_OBJECT). Without
+    `VIRGL_RENDERER_ASYNC_FENCE_CB` vrend checks that list only when a poll
+    retires a fence, so with the guest idle and its last fence retired a
+    result stays unwritten however long the host waits; a save (Save and
+    restore, below) must see it written or refuse.
 
 ## Single GL context
 
@@ -801,6 +824,67 @@ gives the DRM nodes udev's groups and modes (kernel/guest.md).
   that, a transfer through the old context after the restore failed in
   the renderer while the guest saw no error (`--snapshot`, checked both
   ways, 2026-11-22).
+- **GPU snapshot sessions** save them instead (opt-in: `snapshots` on
+  `VirglGpuBackend` and on `GpuRendererOptions`; without it nothing here
+  changes and no record is kept). Each module instance gets the capset
+  profile before its first capset (`gpu.setProfile(1)`, also for a new
+  renderer after a loss; a module that refuses gives no renderer).
+  `blocker()` leaves contexts and resources to the renderer, whose save
+  refuses what it cannot keep (Snapshots with live GL state). The device
+  side keeps each context's CTX_CREATE and each 3D resource's
+  RESOURCE_CREATE_3D as the guest sent them, the attachments (an unref
+  detaches from every context, as in vrend), the backing pages and the
+  last SET_SCANOUT the renderer got: `VirglDeviceState` (commands in
+  base64), saved in `DeviceSnapshots.gpu.virgl`. `saveState()` gives it
+  with the renderer's KWGPU1 blob (`GpuLink.save()`), the snapshot's `gpu`
+  bytes; null while the renderer was never loaded. A create the renderer
+  refused (an answer other than 0; the guest's kernel only logs
+  `response 0x1200` and keeps the id) is kept with `refused: true`: the
+  device sends a session's CTX_CREATE and RESOURCE_CREATE_3D with
+  `GpuLink.call()`, even unfenced ones (the guest still gets OK at once),
+  and `saveState()` waits for those answers after the renderer's save; a
+  device reset forgets the ones still to come with the records they would
+  mark, so a later save does not wait for an answer that may never come.
+  `GpuRenderer.save()` waits, up to 2 s, until the queued commands have
+  run, no fenced answer is held and a fence put after them has retired
+  (an outstanding fence would never retire in the restored renderer); a
+  -16 from the module is asked again from a later task within the same
+  wait (a query result WebGL gives from a later task), any other code
+  rejects at once. The error carries the module's stderr line and the
+  code (`gpu save: context 1 has an active query (-16 EBUSY)`): gl.ts's
+  printErr also calls the core's `stderr` listener, which save and restore
+  set while they call the module. A module call that throws (an abort,
+  out of memory) rejects the same way: `gpu save: <message>`, or a
+  `GpuRestoreError` whose reason is the message.
+  A session whose renderer failed, to load or to restore, has nothing to
+  save the guest's 3D state with: there `blocker()` names resources and
+  submitted contexts as without a session, with the cause
+  (`virtio-gpu resources (a GPU snapshot session cannot save them: no 3D
+  renderer: ...)`), and `saveState()` rejects with the same text rather
+  than give a snapshot without them.
+  A restore (`restoreState()`, into a new device before its guest
+  resumes) first checks the records as the device checks the guest's
+  commands: ids, each command's type and length, backing inside the
+  guest's memory, and the scanout on scanout 0 with a rectangle inside a
+  saved texture (the renderer sizes its canvas to it). Then it starts the
+  renderer and makes, through the link, each saved context (its saved
+  bytes, the fence flag cleared), each resource, each attachment and the
+  scanout, each answered OK, then `GpuRenderer.restore()` hands the module
+  the blob; guest commands that come meanwhile go after it. A context or
+  resource saved as refused keeps its record and is not made, nor
+  attached (the blob has nothing of it), so the guest's later commands on
+  it fail as they did before the snapshot; any other record the renderer
+  refuses, or the module finds that the blob does not have, rejects the
+  restore. Any failure is a `GpuRestoreError` with the reason (a renderer
+  that did not load: its load's error). One that fails after the
+  module's checks leaves the renderer half restored, so a renderer takes
+  `restore()` once, the device fails
+  every later 3D command, and the caller ends the instance and boots
+  fresh. After a restore the renderer presents the scanout once (the
+  guest may not flush it again for a long time), and the contexts the
+  blob replayed count as submitted (stale after a context loss, not made
+  again empty). The machine's side (the option, the snapshot point, the
+  boot order, worker mode): Snapshots with live GL state, The machine.
 - WebGL warnings in the page's console when the renderer loads (any
   client's first GL use; 2026-11-22, SwiftShader): about 50 `texImage2D:
   invalid internalformat` / `invalid format` and one `texParameter:
@@ -1092,6 +1176,767 @@ then a new weston-simple-egl shown by resource with no renderer error
 (the relay not restarted). `test/gl-gpu.test.ts` has the stale ids, the
 kept contexts and two renewals against fake renderers.
 
+## Snapshots with live GL state
+
+A snapshot taken while GL programs run must make each guest context's
+renderer state again on restore. The way chosen: keep, per guest context, a
+journal of what its command streams made and set that still holds, replay
+it through vrend's own decoder after a restore, and read the resources'
+contents back separately. `gl/wasm/kw_journal.c` (`kw_journal.h`) is the
+journal: packet bookkeeping, no GL. `gl/wasm/kw_snap.c` keeps one for each
+guest context of a snapshot session (below).
+
+Kept, per sub context (vrend keeps objects and state per sub context):
+
+- The sub contexts: CREATE_SUB_CTX (a new one becomes current, as in
+  vrend), SET_SUB_CTX, DESTROY_SUB_CTX (drops all of it; 0 is never
+  destroyed).
+- The CREATE_OBJECT packets of the live objects, in creation order. A long
+  shader's continuation pieces go with its first under
+  vrend_create_shader's rules: one transfer per stage, each piece at the
+  offset where the text so far ends and within the length the first piece
+  gave, or vrend drops the shader. DESTROY_OBJECT drops an object, a
+  create with a handle that exists replaces it (vrend's hash table does),
+  and either does what vrend does then: a sampler state leaves the slots
+  that held it, the bound ones above moving down
+  (vrend_destroy_sampler_state_object).
+- The last value of each state slot: BIND_OBJECT (per type), BIND_SHADER
+  (per stage), SET_FRAMEBUFFER_STATE, SET_VIEWPORT_STATE and
+  SET_SCISSOR_STATE (per index), SET_SAMPLER_VIEWS and BIND_SAMPLER_STATES
+  (per stage and slot; SET_SAMPLER_VIEWS also drops the views above its
+  last slot), SET_VERTEX_BUFFERS, SET_INDEX_BUFFER, SET_CONSTANT_BUFFER
+  (per stage: vrend ignores its index), SET_UNIFORM_BUFFER (per stage and
+  index), SET_STENCIL_REF, SET_BLEND_COLOR, SET_CLIP_STATE, SET_SAMPLE_MASK,
+  SET_MIN_SAMPLES, SET_POLYGON_STIPPLE, SET_STREAMOUT_TARGETS,
+  SET_RENDER_CONDITION, SET_TWEAKS (per id). A binding vrend ignores is
+  not kept (BIND_OBJECT of no live object of that type, BIND_SHADER of no
+  live shader of that stage), and a view or sampler state handle that
+  names no live one when it is set is kept as 0.
+- BEGIN_QUERY, END_QUERY and GET_QUERY_RESULT (or its QBO form) of live
+  query objects: the queries begun and not ended, and those ended whose
+  result was not asked for since (destroying one ends both; Mesa sends
+  GET_QUERY_RESULT with END_QUERY, but a full command buffer can go out
+  between them). They and stream-out targets that are set make
+  `kw_journal_busy()` (`KW_JOURNAL_BUSY_QUERY`, `_RESULT`, `_XFB`): a
+  snapshot then waits or refuses.
+
+Ignored: draws, clears, blits, copies, transfers and inline writes (their
+effects are in the contents), the query results themselves, barriers, markers, debug
+flags, LINK_SHADER (a hint). Not kept although they set state:
+SET_TESS_STATE, SET_SHADER_BUFFERS, SET_SHADER_IMAGES, SET_ATOMIC_BUFFERS
+and SET_FRAMEBUFFER_STATE_NO_ATTACH (GLES 3.1 and 3.2 features, which
+vrend does not offer on WebGL2 and the capset profile turns off, so Mesa
+does not send them; one that comes anyway taints the journal, below),
+PIPE_RESOURCE_CREATE and PIPE_RESOURCE_SET_TYPE (blob resources, which
+kw_virgl.c does not have), and video.
+
+The replay (`kw_journal_replay`): per sub context, 0 first, its
+CREATE_SUB_CTX and SET_SUB_CTX, its objects, then its state; it ends on the
+current sub context. Objects made on a resource that no longer exists
+(sampler views, surfaces, stream-out targets, queries) are left out, and a
+handle field of a kept packet that names a dead object, an object of
+another type or a dead resource is sent as 0. Ranges go out per slot: a
+SET_VIEWPORT_STATE and a SET_SCISSOR_STATE per index set, a
+SET_SAMPLER_VIEWS and a BIND_SAMPLER_STATES per stage from slot 0.
+Bindings go before viewports, as vrend works out a viewport's depth range
+from the rasterizer bound when it is set; a framebuffer whose colour
+buffers all died goes out with none, as vrend refuses colour buffers that
+are all 0.
+
+What it cannot see: the walk runs before the decoder and stops where the
+decoder stops (an unknown command, a packet past the end), and packets that
+vrend_decode.c's own length and range checks refuse are not kept. A packet
+whose handler fails further in (a create on a missing resource, a shader
+that does not compile) also stops the decoder, with the rest of the buffer
+journaled but never run, and the submit fails; a `GL_OUT_OF_MEMORY` fails
+the submit after the whole buffer ran (`VIRGL_RENDERER_COARSE_GL_ERRORS`;
+any other host GL error only drops its call, patch 19). A context
+error (a binding of no object, among others) only sets vrend's `in_error`:
+the decoder goes on and the submit may still return 0, but every later
+draw of that context is refused. So a context whose submit failed or that
+is in error has a journal not worth replaying: the taint rule (below)
+looks at both.
+
+Where the replay differs from vrend: vrend keeps a destroyed sampler view,
+surface or shader bound (reference counted) and a destroyed blend or
+rasterizer state too (bound by copy), where the replay sends 0 (a destroyed
+DSA or vertex elements state vrend unbinds as well, and a destroyed
+stream-out target: vrend destroys the stream-out objects that hold it);
+a handle reused after a destroy binds the new object; and a viewport's
+depth range is worked out from the rasterizer bound when the viewport is
+set, so one set under a rasterizer with clip_halfz 0 and kept under one
+with clip_halfz 1 comes back with near 0.5 where vrend keeps near 0, far 1.
+None of these should arise with Mesa (its cso_context unbinds a state
+object before deleting it, virgl's handles come from a counter, and Mesa
+sets the viewports again when the clip control changes): not checked on a
+guest.
+
+Test (no GL; `vendor` from `gl/wasm/build.sh source`), `ok 22`:
+
+```sh
+cc -Wall -Werror -g -fsanitize=address,undefined -I gl/wasm -I vendor/src/virglrenderer-wasm/src \
+  -o /tmp/journal-test gl/wasm/test/journal-test.c gl/wasm/kw_journal.c && /tmp/journal-test
+```
+
+### Snapshot sessions (`kw_snap.c`)
+
+A session that may be snapshotted while GL programs run opts in before
+the guest gets a capset: `kw_vgpu_set_profile(KW_VGPU_PROFILE_WEBGL2_V1)`
+(`Module.virgl.gpu.setProfile(1)`), before the first `kw_vgpu_capset()`
+and the first context or resource, else `-16` (EBUSY; `-22` for a profile
+that does not exist). The snapshot functions answer with Linux's errno
+numbers (`KW_VGPU_E*` in `kw_virgl.h`): emscripten's `<errno.h>`, which the
+rest of the module uses, numbers them its own way (EINVAL is 28 there).
+Without the profile (0, the default) the module does what it did before:
+real capsets, and the hooks in `kw_vgpu_command` return at once (no
+journal, no tables).
+
+**The capset profile.** The guest's kernel caches the capsets, and Mesa
+(and Skia, Chromium) derive formats, limits and workarounds from them, so a
+restored guest goes on with the capsets of the browser that saved it. A
+snapshot session therefore gives fixed ones, and `kw_vgpu_covers()` is
+what a restore asks: whether the visitor's real capsets cover the saved
+ones. The profile's values come from the capsets of the two WebGL2
+implementations of the bench, measured 2026-11-24 with
+`check.mjs --dump-capsets` (headless Chrome 158, Apple M5 Pro): the formats
+both offer; for limits, `MAX_SAMPLES` 4 and `MAX_TEXTURE_SIZE` 4096 (and
+the cube size), chosen for every browser of a snapshot session; the GLES
+3.0 minimum where a desktop backend of Chrome or Edge (D3D11, Vulkan, GL)
+is known to report less than both; otherwise, where the two differ, the
+lower one. A profile number names this shape of capsets, not one fixed
+list: a blob's exact lists are those of the build that saved it, which a
+restore checks first (another build id: -116 ESTALE), then the profile
+number, then the coverage. The values:
+
+| Capset field | SwiftShader (ANGLE, Vulkan) | Mac GPU (ANGLE, Metal) | Profile 1 |
+| --- | --- | --- | --- |
+| sampler / render / readback / multisample formats | 97 / 64 / 62 / 36 | 108 / 70 / 68 / 42 | 97 / 64 / 62 / 36: the formats both offer (SwiftShader's, a subset of Metal's in each; Metal adds the 16-bit normalized formats of `EXT_texture_norm16`) |
+| depth-stencil / vertex buffer formats | none | none | none |
+| scanout formats | every one | every one | as given |
+| `max_samples` | 4 | 8 | 4 |
+| `max_texture_2d_size` | 8192 | 16384 | 4096 |
+| `max_texture_cube_size` | 16384 | 16384 | 4096, as the 2D size |
+| `max_uniform_blocks` | 14 | 16 | 13: the guest gets 12 uniform blocks, the GLES 3.0 minimum. The field counts the default uniform block too (vrend: `GL_MAX_VERTEX_UNIFORM_BLOCKS`, plus that block, less its own `VirglBlock`), and Mesa's virgl gives the guest one less; at 12 the guest's Mesa had no uniform buffers and offered OpenGL ES 2.0 (`unkernel-check.mjs --gpu-snapshot`, 2026-11-25). A WebGL2 that reports fewer than 13 (D3D11 has 14 constant buffer slots and ANGLE keeps some for itself) gives its guests OpenGL ES 2.0 with or without the profile, and does not cover it |
+| `max_texture_array_layers` | 2048 | 2048 | 256, the GLES 3.0 minimum: D3D11 feature level 10_1, where ANGLE offers GLES 3.0, has 512 |
+| `max_vertex_outputs` | 32 | 30 | 16 (64 components), the GLES 3.0 minimum: ANGLE's D3D11 backend keeps some of D3D11's 32 vertex output registers for its own varyings |
+| `max_aliased_point_size` | 1023 | 511 | 255: Intel's GL and Vulkan drivers report about 255. Not the GLES minimum (1), which would leave the guest no point sprites |
+| `uniform_buffer_offset_alignment` | 256 | 16 | 256 |
+| `max_const_buffer_size` (vertex, fragment) | 65536 | 16384 | 16384 |
+| `max_uniform_block_size` | 65536 | 16384 | 16384 |
+| `renderer` | the WebGL renderer string | the same | `WebGL2`: the guest's `GL_RENDERER` is `virgl (WebGL2)` |
+| tessellation, compute, a framebuffer without attachments, shader buffers and images, atomic counters (GLES 3.1, 3.2) | off | off | off: the journal does not keep their state |
+
+Every other field is the same on both and is left as the renderer gives it:
+above the GLES 3.0 minimum, with no desktop backend known to report less,
+`max_texture_3d_size` 2048, `max_render_targets` 8, `max_texture_lod_bias`
+15 and `max_anisotropy` 16; `max_texture_samplers` is vrend's constant.
+`max_vertex_attrib_stride` is vrend's 2048 for a GLES 3.0 host, where
+WebGL2 refuses a stride above 255; left as it is. The profile is applied to
+the real capsets (format masks ANDed, limits lowered, the alignment raised,
+the GLES 3.1 fields zeroed), so on both implementations the profiled
+capsets are byte for byte the same, and each covers the other's
+(`check.mjs --saved-capsets`, both ways, 2026-12-03), and a machine
+snapshotted while GL programs ran on one restores on the other, both ways
+(`unkernel-check.mjs --gpu-snapshot save|restore`, 2026-12-03: The
+machine); the real Mac capsets are not covered on SwiftShader (the 16-bit
+formats first). Where another WebGL2 is below the profile, its profiled
+capsets are lower there and a snapshot made here is not covered there: one
+not to restore (the page boots fresh). Coverage: format masks and
+capability bits a subset (the bits that say what the host is, not what it
+can do, `HOST_IS_GLES`, `BGRA_SRGB_IS_EMULATED`, `DIFFERENT_GPU`,
+`SCANOUT_USES_GBM`, the same), maxima no larger, minima no smaller,
+alignments a multiple of the real one, the sample locations and video caps
+the same, the renderer string not compared; a field of
+`struct virgl_caps_v2` that `kw_snap.c`'s table does not name makes every
+check refuse. The first field not covered goes to stderr.
+
+**Tables.** For each guest context, its journal (walked with each SUBMIT_3D
+buffer before the decoder runs it) and the resources attached to it; for
+each resource, its create arguments. They follow vrend: a create counts
+only when vrend's succeeded, an unref detaches the resource from every
+context, a context's destroy drops its journal, and a second create of a
+context that exists is one context, as in vrend. A record lost to a failed
+allocation is remembered, and a save refuses on it: `kw_snap_lost()` says
+why no snapshot of GL state can be trusted.
+
+**The taint rule.** A context's journal is tainted, for good (until the
+context is destroyed), when a SUBMIT_3D of the context was refused (not 0)
+or left vrend with the context in error (patch 22), when one of the GLES
+3.1 and 3.2 state commands above came in, or when `kw_snap_tainted()`,
+which a save asks, finds the context in error (a context error outside a
+submit, a transfer's). The first time, the module logs
+`kw_virgl: context N can no longer be saved in a snapshot: <why>`;
+`kw_snap_tainted()` gives that reason, and a save refuses with it.
+
+**Build id.** `kw_vgpu_build_id()` (`gpu.buildId()`): 16 hex digits of a
+sha256 over the virglrenderer source (the tree of `kw-wasm` and any change
+to it; the branch's commit ids change with every `git am`) and the files
+of `gl/wasm` but `test/` (build.sh), which a restore compares: a blob
+restores only on the same build. A machine's restore by a module of
+another build rejects with a GpuRestoreError before the guest runs,
+naming both builds: `gpu restore: the blob is of build <the blob's id>,
+this module is <its own id> (-116 ESTALE)` (`unkernel-check.mjs
+--expect-restore-error`).
+
+To derive the profile again, or to see whether a snapshot made on one
+WebGL2 would restore on another, dump each one's capsets and check each
+dump on the others:
+
+```sh
+node gl/wasm/test/check.mjs --dump-capsets swiftshader.json
+node gl/wasm/test/check.mjs --gl-flags "--enable-gpu" --dump-capsets gpu.json
+node gl/wasm/test/check.mjs --saved-capsets gpu.json      # covered on SwiftShader?
+node gl/wasm/test/check.mjs --gl-flags "--enable-gpu" --saved-capsets swiftshader.json
+```
+
+### Save and restore (`kw_vgpu_save`, `kw_vgpu_restore`)
+
+A snapshot session's renderer state goes into a blob, `KWGPU1`, and comes
+back into another renderer of the same build and profile, whose contexts
+and resources the device made again, empty, with the arguments they had.
+`Module.virgl.gpu.save()` gives `{ code, data }` (`kw_vgpu_save`, then
+`kw_vgpu_save_ptr`, `kw_vgpu_save_len`, `kw_vgpu_save_free`: `data` is a
+copy, the module's is freed), `gpu.restore(bytes)` the code
+(`kw_vgpu_restore`), and `gpu.snapStats()` the counts of the last save or
+restore that succeeded (`kw_vgpu_snap_stats`): `{ saved, cleared,
+contentBytes, journalBytes }`, the resources saved with their content, the
+resources CLEARED, the content bytes as stored (each content once) and the
+replay streams' bytes. The codes are Linux's (`KW_VGPU_E*`), the cause of a
+failure on stderr.
+
+**What is saved.** Per context, the resources attached to it and its
+journal's replay stream (`kw_journal_replay`, above, with the context's
+attachments as the live resources). Per resource, its create arguments
+and, by kind:
+
+| Kind | Saved |
+| --- | --- |
+| buffers, any bind (those vrend keeps in host memory too: `VIRGL_BIND_CUSTOM`, where query results go) | CONTENT: the bytes |
+| colour textures, 2D, RECT, 2D array, cube and 3D, in a format the profiled capset 2 says reads back (`supported_readback_formats`: vrend's `VIRGL_TEXTURE_CAN_READBACK` and the profile's list) | CONTENT: per level, per array layer, cube face (+X, -X, +Y, -Y, +Z, -Z) or 3D slice |
+| textures in a depth or stencil format, multisample resources (`nr_samples` above 1) | CLEARED: no content (WebGL2 reads none of them back exactly: `readPixels` reads colour only, WebGL2 cannot sample stencil, a multisample buffer reads only through a resolve). A restore makes them as new, so they hold WebGL2's zeros: depth 0.0, stencil 0, every sample 0. Known limits, below, says what that loses |
+| anything else: 1D, 1D array and cube array textures (GLES has none; vrend makes 1D ones 2D), more than 16 levels, a format that does not read back (WebGL2 reads no compressed format back), a format whose blocks are not a pixel (R8G8_R8B8_422_UNORM, which the readback list has: vrend keeps it as RGBA8 a pixel, so the guest's own TRANSFER_TO_HOST of a 2x1-block row fails, GL_INVALID_OPERATION) | the save fails, -95, with the resource and its format named. Nothing is saved approximately: a format comes in with its own exact path when a test needs it |
+
+Contents move through vrend's own transfer path on context 0, the guest's
+TRANSFER_FROM_HOST_3D and TRANSFER_TO_HOST_3D (and `kw_vgpu_read`'s): a
+piece is packed as the guest packs one (rows from row 0 as the guest lays
+them out, `util_format_get_stride` bytes each, no padding), so vrend's BGRA
+swizzle on a GLES host and its row flip of Y_0_TOP resources apply both
+ways. Checked 2026-12-03 (`check.mjs`, stage snapshot, on SwiftShader and
+on the Mac's GPU; the page throws on any byte that differs): every one of
+the 61 formats of profile 1's readback list whose blocks are a pixel (a 4x4
+texture each) and the targets above read back, on the saving renderer, the
+bytes written to them, and the restored renderer reads back what the
+saving one did. sRGB formats and the fourth byte of every X format
+(B8G8R8X8_UNORM's too) come back as written: WebGL2's ReadPixels converts
+neither. The ten float formats of the list (R32, R32G32, R32G32B32A32, R16,
+R16G16, R16G16B16A16, L16, L32 and R16G16B16X16 FLOAT, R11G11B10_FLOAT)
+hold, instead of the pattern, denormals (smallest, largest, negative),
++Inf, -Inf, quiet and signalling NaNs with payloads of either sign, and -0,
+each value in each channel (R11G11B10, without a sign: denormals, Inf and
+NaNs with the high or the low mantissa bit, per channel): every bit comes
+back on both, so no float format is refused. The list's 62nd format,
+R8G8_R8B8_422_UNORM, is refused (the table above).
+
+**A save refuses**, in this order: no renderer, -19; no profile, -95; the
+WebGL context lost, a table record lost (`kw_snap_lost()`), a context
+tainted (`kw_snap_tainted()`; the context and the reason named), -5; a
+resource it cannot save exactly, -95; a vtest client open, a query active,
+a query ended whose result was not asked for yet or stream-out targets set
+in a context (`kw_journal_busy()`, each named), or a query result the guest
+waits for still to come (its context and handle named), -16 (the caller
+saves again from a later task); out of memory, -12; a readback that failed
+or raised a GL error, -5. Right after the first two checks
+(`kw_vgpu_host_begin`, which a restore runs after its checks, before its
+uploads) GL errors pending are cleared and logged: those earlier work
+left, which a readback would be blamed for, and those of vrend's own
+query checks, which vrend's check would charge to the next guest command
+buffer of any context (patch 19); and once more right before the
+readbacks, for those the capset probes in between may raise.
+
+**A restore checks everything before it changes anything**: not KWGPU1 or
+malformed, -22 (every offset and count within the blob, contexts,
+attachments and resources in ascending order, contents ascending in the
+data with no overlap, checked before any hash (the first content that
+starts before the previous one ends is named), so the hashes read at most
+the data's length, each content's bytes against its XXH64, hashed once
+each, so damage to any content, a buffer's too, is caught before any
+upload, a texture's format one util_format describes before any block
+size is asked of it (a gap in the table, such as 73, is a zeroed entry
+here: a zero block width), each resource's kind and pieces what this
+build saves of its create arguments); another build id, -116;
+another profile, or capsets the renderer's real ones do not cover
+(`kw_vgpu_covers`, the first field on stderr), -95; resources other than
+the blob's, or a context the blob does not have that has attachments or
+has run a command buffer (the guest would find an empty one where it had
+its own; contexts made and never used may be there, any number, since the
+device makes a guest's context on first use), a context of the blob's that
+has run a command buffer already (a second restore) or has other
+attachments than the blob's, a resource made with other create arguments,
+-5. Then it uploads every content, replays each context's stream as a
+SUBMIT_3D of that context (whose journal records it as it would the
+guest's; the context must come out untainted), and reads every content
+back, every piece of every buffer and texture, against the saved XXH64: an
+upload that went wrong is caught for every kind. A failure there is -5 and
+leaves the renderer half restored: the page then boots fresh. The two
+passes cost one hash of the blob's contents and one read-back of them.
+
+Reading every texture back also keeps the restored contents from landing
+after the guest's own later writes. A restore that read back only the
+three largest colour textures let them land late, seen with ANGLE on
+SwiftShader (Chrome 158, kwgl-state's mip client, 2026-11-25):
+- The client's 3D texture (8x8x8, four levels) was restored at turn 29's
+  contents. The restore uploads it level by level and slice by slice.
+- At turn 30 the guest uploaded level 0 in one full-box TexSubImage3D,
+  and the GL blitter rendered level 1 from it.
+- Reading the texture right after that gave turn 29's level 0 and level
+  1, and on level 2 neither turn's contents (7230c3ff, where turn 29 had
+  6f30c1ff and turn 30 7a30c6ff). Turn 31 was right.
+
+So the restore's per-slice uploads were applied after a later full-box
+upload and a render into the texture: an ordering defect in the
+implementation (perhaps ANGLE's per-slice staging of 3D uploads on
+Vulkan), inferred, not traced in ANGLE's source and not reproduced in
+`check.mjs` alone. Reading each level and layer once after the restore
+orders them. A guest that uploads a 3D texture slice by slice and then
+overwrites it might meet the same with no snapshot at all; not tested.
+
+Measured 2026-11-25 (step S, three runs in each of four configurations,
+SwiftShader or the Mac's GPU, inline or in worker mode; 1-minute load 1.5
+to 2.2): kwgl-state's
+restore (44 resources, 5.9 MB of contents) takes 11.7 to 11.9 ms in the
+renderer on SwiftShader, inline and in worker mode, and 13.6 to 17.0 ms on
+the Mac's GPU (median 14.5 inline, 14.0 in worker mode); kmscube's (3
+resources, 2.5 MB) 2.7 to 2.8 ms and 7.4 to 8.0 ms.
+
+**Known limits.** Depth, stencil and multisample contents are not saved
+(CLEARED, above): a restored program finds zeros in them, depth 0.0 where
+programs clear it to 1.0. That shows wrong pixels in two cases:
+
+- a frame in progress at the snapshot point: what it drew before the
+  point reached the renderer, and the rest is drawn after the restore
+  against the zeros. With a depth test of LESS no fragment passes 0.0, a
+  stencil clip is gone, and a multisample buffer loses what it held before
+  its resolve, so that frame misses those draws; the next frame clears and
+  is right.
+- a program that keeps depth, stencil or samples across frames in a
+  framebuffer of its own without clearing them: until its next clear.
+
+Between frames a window surface loses nothing a program may use: EGL
+leaves the depth, stencil and multisample buffers of a window surface
+undefined after each `eglSwapBuffers`, so programs clear them every frame.
+The saves measured clear only such buffers: an Android guest's
+(LineageOS 24) at its home screen, three snapshot files of 2026-12-03,
+clear 6 to 9 depth-stencil resources each (virgl format 20, no samples) at
+window sizes (720x1280, 720x1224, 720x96, 720x56, 200x56), its window
+surfaces' buffers, and every restore shows the saved home screen;
+kwgl-state's saves clear the eight 64x64 depth-stencil renderbuffers of
+its own framebuffers, which it clears at every turn, and its checksums
+after a restore all equal the reference's. Refusing such saves would
+refuse every one of these, so a save clears them. A host that controls the
+guest can save when no frame is in progress (for example once the renderer
+has run no command for a while); `vm.snapshot()` itself does not wait for
+a frame to end.
+
+Query objects come
+back from the replay without a result of their own (their GL queries never
+ran): a result vrend wrote to the query's buffer, where Mesa reads it, is
+saved with the buffer. A result Mesa asked for (GET_QUERY_RESULT, sent as
+soon as a query ends) that WebGL does not have yet stays on vrend's waiting
+list, and its buffer says `VIRGL_QUERY_STATE_WAIT_HOST`; after a restore
+nothing would write it and Mesa would wait for ever. So a save first writes
+every waited-for result that is ready (vrend patch 23) and refuses, -16,
+while one is still to come; WebGL gives query results only from a later
+task (checked: the next save, 10 ms later, succeeds on both, and the
+query's buffer then says DONE with the result). A query ended whose
+GET_QUERY_RESULT has not come yet is refused too (the journal's
+`_RESULT`): restored, its GET_QUERY_RESULT would find no GL query run. A
+result asked of a query never begun never comes (WebGL's
+`getQueryParameter` on such a query raises INVALID_OPERATION and gives
+null, which emscripten stores as 0: checked in Chrome on both
+implementations); since patch 19 the host drops the call that raised it
+and no context is in error, so the result stays pending and a save is
+-16, naming that query, until its context is destroyed (`check.mjs`,
+2026-12-02).
+A save answers -16 for an active query, a pending result or an open client
+alike: the snapshot point is to come with the guest parked and the GPU
+idle.
+
+**The blob.** Little-endian 32-bit words, offsets in bytes from the blob's
+start, every section 4-byte aligned, padding zero; a reader takes the
+sections from the header's offsets. No compression inside (the snapshot
+file's transport compresses). The header:
+
+| Offset | Field |
+| --- | --- |
+| 0 | magic, 8 bytes: `KWGPU1\n\0` |
+| 8 | build id, 16 bytes: `kw_vgpu_build_id()`'s hex digits, no NUL |
+| 24 | the header's size: 96 |
+| 28 | the capset profile (`KW_VGPU_PROFILE_*`) |
+| 32, 36, 40 | capset 1 (VIRGL) as the guest got it (profiled): offset, size, version |
+| 44, 48, 52 | capset 2 (VIRGL2): the same |
+| 56, 60 | the saving WebGL2's `glGetString(GL_RENDERER)` (unmasked, not compared): offset, length, no NUL |
+| 64, 68 | contexts: offset, count |
+| 72, 76 | resources: offset, count |
+| 80, 84 | the contents' table: offset, count |
+| 88, 92 | the data: offset, length |
+
+- A context, ascending by id: the guest's context id, the number N of its
+  attached resources, the length W of its replay stream in words; N
+  resource handles, ascending; W words of virgl command packets, a SUBMIT_3D
+  buffer.
+- A resource, ascending by handle: its 11 create arguments (handle, target,
+  format, bind, width, height, depth, array_size, last_level, nr_samples,
+  flags: `struct virgl_renderer_resource_create_args`), its kind (0 CLEARED,
+  1 CONTENT), the number P of its pieces (0 when CLEARED), then P times
+  level, layer, content index. A buffer has one piece: level 0, layer 0,
+  `width` bytes. A texture has, level after level from 0 to last_level, one
+  piece per layer (array layers, cube faces, or the level's 3D slices): the
+  level's whole box at that layer, `nblocksy(height >> level)` rows of
+  `util_format_get_stride(format, width >> level)` bytes (each size at least
+  1).
+- The contents' table, 4 words per content: XXH64 (seed 0) of its bytes,
+  low word first; its offset in the data; its size in bytes. Identical
+  pieces share one content (the same hash, then the bytes compared). The
+  contents ascend by offset and do not overlap: each starts at or after
+  the end of the one before it.
+- The data: the contents' bytes, each at a 4-byte aligned offset.
+
+Measured 2026-12-03 (`check.mjs`, stage snapshot: a context with a blend
+state and a sampler view, 11 resources of which 2 CLEARED, and the 61
+textures of the format sweep): 49712 bytes on SwiftShader, 49688 on the
+Mac's GPU (the renderer names differ), 70 resources saved, 2 cleared, 41232
+content bytes, 100 journal bytes; the restored renderer saves the same
+blob byte for byte.
+
+Test (no GL: vrend's transfers, its format table and the module's helpers
+are stubbed; `vendor` from `gl/wasm/build.sh lib`, whose meson directory
+has `config.h` and the generated headers), `ok 5`: a round trip (nine
+resources of every kind, a context with a replay stream, restored into
+the emptied resources and saved again byte for byte), the restore's
+refusals, a byte of each content changed (-22 before any upload) and an
+upload of a buffer and of a texture that goes wrong (-5, the resource
+named), a 16 MiB blob whose contents' table has 524288 entries, each the
+whole data with its right hash (-22 at the second entry, in under 1 s;
+about 4 TiB to hash if overlaps were let through: without the check the
+run stops after 5 s, checked 2026-11-25), then hostile blobs: cut at
+every section edge and a byte either side, every header and table word
+set to extreme values and to the blob's length, and seeded random flips,
+words, header offsets and cuts (20000; another number as the argument).
+Each mutated or cut blob is restored from an allocation of exactly its
+length, so a read even a few bytes past it is reported. Each must answer
+0 or a negative code with no sanitizer report; a bounds check taken out
+of `blob_parse` fails it, and so does one that lets 8 bytes past the end
+through (checked 2026-11-25).
+
+```sh
+b=vendor/build/gl-wasm/meson s=vendor/src/virglrenderer-wasm/src
+cc -std=gnu11 -Wall -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -DKW_VGPU_BUILD_ID='"0123456789abcdef"' -imacros $b/config.h -DHAVE_CONFIG_H=1 \
+  -I gl/wasm/test/host -I gl/wasm -I $b -I $b/src -I $b/src/mesa/util -I $b/src/gallium \
+  -I $s -I $s/gallium/include -I $s/gallium/auxiliary -I $s/mesa -I $s/mesa/util \
+  -I $s/mesa/compat -I $s/mesa/pipe -o /tmp/snap-test \
+  gl/wasm/test/snap-test.c gl/wasm/kw_snap.c gl/wasm/kw_journal.c && /tmp/snap-test
+```
+
+### The machine (`gl.snapshots`)
+
+`createKernel({ gl: { snapshots: true }, gpu: true })` makes a GPU
+snapshot session: `prepareGl()` gives `snapshots` to `GpuRenderer` and the
+instance gives it to `VirglGpuBackend` (inline; in worker mode the boot
+spec's `gpuSnapshots` does, for the worker's), and the renderer loads
+before the kernel boots, as with `eager` (`ready` waits for it and rejects
+if it fails): `setProfile(1)` must come before the module gives any
+capset, which a vtest client could otherwise ask first. Without the
+option nothing below happens and snapshots behave as before (refused while
+3D resources or submitted contexts exist, or commands are in flight).
+`GpuBackend.snapshots` with `saveState` tells the kernel
+(`VirtioGpu.snapshots`); a backend that has `snapshots` but no `saveState`
+gets no session, and `VirtioGpu.held()` refuses every snapshot of it
+(`virtio-gpu 3D state (its backend has snapshots but no saveState)`):
+its `blocker()` leaves 3D state to a save it does not have.
+
+The snapshot point (`Kernel.snapshotPoint()`, every task parked, on SMP
+every other CPU held, so the guest adds nothing):
+
+1. Everything that refuses a snapshot today still does (block, network
+   frames, vsock, shm, a 2D dumb buffer held), except virtio-gpu commands
+   in flight: when `virtio-gpu commands` is the only thing in flight the
+   point goes on, asynchronously (the import is a JSPI suspending one, as
+   for a commit; `#gpuPoint()`).
+2. `VirtioGpu.drainCommands(2000)`: until every command in flight is
+   answered (answers written into the guest's memory, chains on the used
+   ring, interrupts raised as usual); past 2 s the snapshot is refused
+   (`snapshot: virtio-gpu commands in flight (not answered within 2000
+   ms)`). Answering a command that held the queue (an unfenced one) takes
+   the ones the guest queued behind it in the same task, and the host
+   may queue network frames, vsock packets or shm requests for the guest
+   meanwhile, so everything step 1 asks is asked again, virtio-gpu
+   commands included: a dumb buffer's `RESOURCE_CREATE_2D` queued behind a
+   3D command refuses the snapshot (`snapshot: virtio-gpu resources in
+   flight`), as it would have before the session, and so does a frame
+   that came in the wait (`snapshot: network frames in flight`): the
+   memory copy would not have it.
+3. `VirtioGpu.save3d()` = `VirglGpuBackend.saveState()`: the device's
+   records and `GpuRenderer.save()`'s blob (its own wait for fences, up to
+   2 s, and its retries of a busy module). A rejection refuses the
+   snapshot with `snapshot: <reason>` (for example `snapshot: gpu save:
+   context 1 has an active query (-16 EBUSY)`), the import answers -EBUSY
+   and every task resumes: the guest goes on. `null` (the guest never used
+   3D) saves no GPU state. Everything is asked again after it too. The
+   point waits 5 s at most in all (`GPU_POINT_MS`: the drain's 2 s,
+   `GPU_SAVE_WAIT_MS`, the save's own 2 s, and 1 s for the link and the
+   module's last call), so a renderer or a link that never answers (the
+   owner's `GpuRenderer.save()` waits for its load unbounded) refuses it
+   with `snapshot: virtio-gpu 3D state not saved within 5000 ms` and
+   unparks the guest; a save that settles later is dropped. A `stop()`
+   meanwhile rejects the snapshot (`the kernel ended at its consistent
+   point`) and the kernel is not resumed, whatever the wait gave.
+4. Then the snapshot as before (disks sealed, memory copied, devices
+   saved), with the records in `devices.gpu.virgl` and the blob in
+   `KernelSnapshot.gpu`; a commit or hold waits after that, as before.
+   Host events during steps 2 and 3 only queue, as during a commit's
+   hold; what they queued for the guest refuses the snapshot at the
+   second look, as it would at a synchronous point, rather than be left
+   out of the copy. A second `snapshot()` meanwhile is refused ("one is in
+   progress").
+
+A restore (`Kernel.boot()`): `createKernel` first refuses a snapshot with
+GPU state (`gpu` bytes or `devices.gpu.virgl`) without `gpu` and
+`gl: { snapshots: true }` (`snapshot: it holds GPU state; pass gl: {
+snapshots: true } and gpu`, a BootError, before anything boots; worker
+mode: on the owner, also when the owner has no renderer to restore into,
+then as a GpuRestoreError). Then, after `loadSnapshot()` (memory, IRQ bits
+cleared, the transport's queues) and before `kw_resume` starts:
+
+1. `VirtioGpu.restore3d()`: `VirglGpuBackend.restoreState()` (the
+   contexts, resources, attachments and scanout made again, then the
+   blob; The DRM path), awaited.
+2. The display gets the saved scanout's mode (`VirglDeviceState.scanout`:
+   the resource and rectangle of the last SET_SCANOUT, checked against the
+   restored resource's size), as the guest's SET_SCANOUT gave it
+   (`#scanout3d`, no pixels: the renderer presents it), so the page shows
+   the restored frame, not kwfb's, without waiting for the guest to set a
+   scanout again.
+3. `VirtioHost.interruptAll()`: each live virtio device's used-buffer
+   interrupt, once. The answers step 2 of the snapshot point wrote are in
+   the memory, but `loadSnapshot()` cleared the host's pending interrupt
+   requests, so without it a guest task waiting on such an answer would
+   wait for the next interrupt. A spurious one is harmless (the driver
+   finds no new used buffer). A session restored from a snapshot without
+   GPU state gets it too.
+4. The guest's monotonic clock is set again from the snapshot's
+   (`loadSnapshot()` set it before the restore's wait), so it goes on
+   from where it was saved, not from before the renderer's restore (a
+   wait that grows with the saved state).
+
+A rejection of step 1 is a `GpuRestoreError`: `boot()` rejects with it
+before the guest ran, `createKernel` stops the instance and rejects with
+that error itself (not a BootError: `name` "GpuRestoreError", `reason` the
+whole cause), and in worker mode the worker posts `boot-error` with
+`gpuRestore` (the reason) and the owner rejects with `new
+GpuRestoreError(reason)` and ends the worker. The renderer may be half
+restored: the caller boots fresh (a new instance, a new renderer); nothing
+retries into it. The eagerly loaded renderer goes at once (`dropGl()`:
+`GpuRenderer.dispose()`, a reset that also stops listening for the
+context's loss, also of a core still loading, then `GlLoader.release()`
+loses its WebGL2 context; neither reports or counts it as a loss), on
+that path and on any other failure of `createKernel` before the kernel
+takes the renderer (a kernel, distro or disk that does not load, a
+refused option, a boot that fails, inline or in the worker), since
+browsers cap live WebGL contexts and the caller makes a second one. Worker
+mode refuses a snapshot with GPU state when the owner has no renderer
+before it starts a worker or loads the kernel.
+
+Worker mode: the kernel and `VirglGpuBackend` run in the worker, the
+renderer (`GpuRenderer`) on the owner's thread. `GpuLink.save` posts
+`{ t: "gpu-save", rid }` and the owner answers `{ t: "gpu-saved", rid,
+blob }` (transferred) or `{ t: "gpu-saved", rid, error }` (the
+`gpu save: ...` message); `GpuLink.restore` posts `{ t: "gpu-restore",
+rid, blob }` (transferred) and the owner answers `{ t: "gpu-restored", rid
+}` or with `error` (a GpuRestoreError's `reason`, which the worker turns
+back into one). Messages keep their order, so a save or restore reaches
+the renderer after the commands posted before it. The worker handles them
+while its kernel waits at the snapshot point (a suspended import) or
+before it starts. The snapshot's `gpu` bytes are transferred in
+`snapshot-held` and `snapshot-result` (its memory too, unless the copy
+is shared, 2 GiB or more: js.md, Snapshots in worker mode), and a copy is transferred in the restore sent to the worker (with
+`transferRestore`, the caller's buffer when they are the whole of it).
+
+Dumb buffers: the 2D model's resources (DRM dumb buffers: a KMS client's
+framebuffers, a cursor GBM gives with `GBM_BO_USE_WRITE`) still refuse a
+snapshot in a session ("virtio-gpu resources"). They do not block every
+snapshot of a GPU-mode guest: the kernel has no fbdev emulation on
+virtio-gpu (`# CONFIG_DRM_FBDEV_EMULATION is not set`, kw_defconfig), so
+the console makes none, and a GL client's buffers are 3D resources
+(kmscube's GBM surface on virgl; kwgl-state is surfaceless). A program
+that holds one while the snapshot is asked makes it refused, as before.
+
+Tested on Node without WebGL (`test/api.test.ts`, describe "GPU snapshot
+sessions"): a fake `GpuBackend` whose state and blob land in the snapshot;
+a refusing one (the guest runs `exec()` after); no guest output while a
+save is pending (a background job that prints every 20 ms); a drain that
+times out (the device stubbed: the test kernel has no DRM client), after
+which the guest goes on and the next snapshot is taken; the guest's
+uptime across a 1.5 s restore; the restore awaited before the guest's
+first output; a GpuRestoreError rejecting `createKernel`; the option's
+message; and worker mode with the worker's real `VirglGpuBackend` over a
+fake `GpuRenderer` on the owner: restored before the guest, the next
+snapshot's blob from the owner, a refusal that keeps the guest running, a
+failed restore that ends the worker, `transferRestore` with gpu bytes
+(transferred when whole, else copied), and the owner's refusal before any
+worker. `test/gl-gpu.test.ts` has the drain, the scanout and the interrupt
+on `VirtioGpu`/`VirtioHost` with guest rings in a fake memory; the
+snapshot point on a `Kernel` without a kernel (an empty module): the
+second look after the drain and after the save (a 2D resource, a
+network frame that came in the wait), the 2 s and 5 s limits,
+a stop meanwhile, a backend without `saveState`; and `prepareGl()`'s
+session wiring and `dropGl()` against a stub `OffscreenCanvas` whose
+contexts are lost as the browser's are (the event from a later task):
+no loss logged or counted, for a renderer up and for one still loading,
+while a renderer not dropped still hears a loss; and `createKernel` with a
+kernel that does not compile lets its session renderer's context go.
+
+Run with GL programs in a browser (`unkernel-check.mjs --drm
+--gpu-snapshot`, step S, Testing), 2026-12-03, once in each of four
+configurations: ANGLE on SwiftShader or on the Mac's GPU (Metal, Apple M5
+Pro, `--gl-flags "--enable-gpu"`), inline or in worker mode; all passing.
+kwgl-state's seven clients, paused after their 30th turn, were
+snapshotted at the first attempt, restored in the same page, and went on
+to all 450 checksums of a run without a pause. kmscube was snapshotted at
+the first attempt while it animated; 30 new frames reached the canvas
+within 0.53 s of the restore resolving, each equal to the scanout. The
+guest logged no failed virtio-gpu command. The saves cleared only
+kwgl-state's eight 64x64 depth-stencil renderbuffers (virgl format 20).
+In a session the guest's eglinfo says `OpenGL ES 3.0 Mesa 25.0.7` and
+`virgl (WebGL2)`. The times are in Measured, below.
+
+Across implementations (`--gpu-snapshot save`, then `--gpu-snapshot
+restore` in a second browser run with the first's profile, Testing),
+2026-12-03: S1's machine saved at the pause on SwiftShader and restored
+on the Mac's GPU, and the other way, both passing. Each restore resolved:
+profile 1 was covered both ways as it is, and every texture read back on
+the other implementation the contents saved on the first. The clients
+went on and exited 0, the guest logged no failed virtio-gpu command, and
+a kmscube started in the restored machine put frames on the canvas equal
+to the scanout. The checksums, judged: turns 0 to 29 (drawn before the
+pause, back in the guest's memory) equal the saving run's reference, and
+turns 30 to 59 (drawn after the restore) equal the restoring
+implementation's own run of the same command, run alone after it (the
+same rasterizer, as page mode's S1 judges); no samples-passed is above 0.
+195 of those 240 lines differ between the two implementations, which is
+reported and not judged. So the restored clients draw exactly what that
+implementation draws for them in a run of its own; a journal that brought
+back a blend function, a uniform or a sampler parameter wrongly, with no
+GL error, would show there (exit 0 and no failed command alone do not).
+
+A restore by a module of another build (`--virgl`, a renderer built from
+other sources) rejected with a GpuRestoreError naming both builds before
+the guest ran (Snapshot sessions, Build id), and the same snapshot then
+restored with this build, SwiftShader to SwiftShader, and passed with every
+checksum equal to the saving run's (2026-12-03).
+
+### Measured (2026-12-03)
+
+Host: Apple M5 Pro (`machdep.cpu.brand_string`), `hw.ncpu` 18; Google
+Chrome 158.0.8127.107, headless; Node 26.0.0; on AC power. Not a quiet
+machine: other builds ran, and the 1-minute load average (`sysctl
+vm.loadavg`) was 4.3 to 10 over the runs (its value at each run's start
+is in the tables). One run of each; earlier quiet runs of the same steps
+(2026-11-25, three of each) gave the renderer's restore in Save and
+restore. Every snapshot was taken at the first attempt, with blobs of the
+same size and counts each time:
+
+| | kwgl-state (S1, paused after turn 30) | kmscube (S2, animating) |
+| --- | --- | --- |
+| blob | 5 924 132 bytes on SwiftShader, 5 924 108 on the GPU (its renderer string is 24 bytes shorter) | 2 463 036 / 2 463 012 bytes |
+| blob, gzip -6 | 43 732 to 43 744 bytes (0.7 %; the three S1 blobs of the new-browser runs) | 223 664 / 223 540 bytes (9.1 %; 2026-11-25, one blob each, posted by a run with a temporary edit of `drm-page.js`: the page keeps no S2 blob) |
+| resources saved, cleared | 44, 8 (64x64 depth-stencil, virgl format 20) | 3, 0 |
+| content, journal bytes | 5 902 392, 15 420 | 2 458 464, 2 400 |
+
+Times in ms (step S, `--drm --gpu-snapshot --skip c`). "Renderer
+restore" is `stats.snapshot.restoreMs`, part of `createKernel({ restore
+})`; kwgl-state is surfaceless: its restore ends when `createKernel`
+resolves.
+
+| Program | Configuration | 1-min load | `vm.snapshot()` (of 5000) | renderer save | `createKernel` | renderer restore | first new frame, from the call | 30th new frame, from the resolve |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| kwgl-state | SwiftShader, inline | 7.1 | 38 | 9 | 97 | 12 | | |
+| kwgl-state | SwiftShader, worker | 9.7 | 42 | 9 | 144 | 12 | | |
+| kwgl-state | GPU, inline | 6.3 | 42 | 13 | 140 | 19 | | |
+| kwgl-state | GPU, worker | 8.3 | 39 | 11 | 152 | 16 | | |
+| kmscube | SwiftShader, inline | (the same runs) | 24 | 2 | 92 | 3 | 96 | 499 |
+| kmscube | SwiftShader, worker | | 29 | 2 | 111 | 3 | 145 | 514 |
+| kmscube | GPU, inline | | 49 | 9 | 118 | 9 | 130 | 495 |
+| kmscube | GPU, worker | | 69 | 12 | 120 | 8 | 148 | 528 |
+
+- **The snapshot point** took 69 ms at most of its 5 s (GPU, worker
+  mode).
+- **A restore in a new browser** (`--gpu-snapshot save`, then `restore`
+  with `--port`, one each; loads 4.8 to 5.9): the snapshot file of
+  259 246 970 to 260 426 761 bytes was fetched and decoded in 248 to
+  305 ms, then:
+
+  | Saved on, restored on | `createKernel` | renderer's first load (`vm.gl.status.loadMs`) | renderer restore | a new kmscube: first, 30th frame from its start |
+  | --- | --- | --- | --- | --- |
+  | SwiftShader, the Mac's GPU | 155 | 49 | 21 | 333, 819 |
+  | the Mac's GPU, SwiftShader | 823 | 663 | 92 | 320, 826 |
+  | SwiftShader, SwiftShader | 807 | 647 | 97 | 345, 956 |
+
+  A SwiftShader restore in a new browser takes 92 to 97 ms in the
+  renderer, against 12 ms in the saving page; not examined, perhaps the
+  replayed programs compiling cold.
+- **Shader compiles do not dominate the restore.** The renderer's restore
+  holds every upload, the replay of the journals (which creates every
+  shader object; vrend compiles them there) and the read-back of every
+  content: 3 to 14 % of `createKernel` in the page, 11 to 14 % in a new
+  browser. Programs link at the guest's next draw: kmscube's first new
+  frame came 4 to 34 ms after `createKernel` resolved. The whole restore
+  of step S stays under 0.16 s in the page and 0.83 s in a new browser
+  (1.08 s with the file's fetch and decode), so a vrend patch that
+  compiles lazily (skipping the creation-time `vrend_shader_select` while
+  replaying) is not needed for these programs.
+
+**The journal's cost** (2026-11-25, Chrome 158.0.8127.88, a quiet
+machine: before each run no other benchmark held it, and while the
+1-minute load was above 6 the run waited in 5-minute stretches). glmark2
+(step c: `glmark2-es2-drm` on screen and
+`--off-screen`, `glmark2-es2` under Xvfb on the vtest path, the default
+scenes for 5 s each) without and with `--gpu-snapshot`, three runs each,
+alternating, inline. The journal walks only the DRM path's SUBMIT_3D
+buffers (`kw_vgpu_submit`), so the vtest rows are a control. A session
+also differs in more than the journal: the capset profile, the renderer
+loaded before the boot. FPS (glmark2's integer FPS), mean (min to max):
+
+| Path | Scene | SwiftShader: without; with; difference | Mac GPU: without; with; difference |
+| --- | --- | --- | --- |
+| DRM, on screen | build | 978 (968 to 991); 970 (953 to 979); −0.8 % | 5613 (5105 to 5951); 5661 (5572 to 5769); +0.9 % |
+| DRM, on screen | texture | 3001 (2940 to 3103); 3021 (2903 to 3101); +0.7 % | 5360 (4699 to 5874); 5562 (5421 to 5664); +3.8 % |
+| DRM, on screen | shading (phong) | 631 (629 to 634); 618 (615 to 620); −2.0 % | 5697 (5487 to 5965); 6308 (6066 to 6502); +10.7 % |
+| DRM, off screen | build | 1161 (1148 to 1181); 1159 (1150 to 1173); −0.1 % | 11425 (11337 to 11471); 11069 (10832 to 11253); **−3.1 %** |
+| DRM, off screen | texture | 3624 (3453 to 3779); 3645 (3567 to 3703); +0.6 % | 10771 (10603 to 10930); 10514 (10171 to 10739); −2.4 % |
+| DRM, off screen | shading (phong) | 703 (689 to 710); 692 (686 to 700); −1.5 % | 11543 (11140 to 12057); 11603 (11541 to 11638); +0.5 % |
+| vtest, on screen (control) | build | 327 (321 to 336); 323 (321 to 328); −1.1 % | 240 (232 to 251); 243 (237 to 254); +1.1 % |
+| vtest, on screen (control) | texture | 428 (400 to 442); 424 (424 to 425); −0.9 % | 194 (185 to 203); 195 (191 to 200); +0.3 % |
+| vtest, on screen (control) | shading (phong) | 277 (264 to 287); 274 (269 to 278); −1.3 % | 216 (207 to 228); 222 (210 to 229); +2.5 % |
+| vtest, off screen (control) | build | 583 (526 to 613); 585 (571 to 608); +0.4 % | 727 (649 to 876); 1063 (1034 to 1080); +46.2 % |
+| vtest, off screen (control) | texture | 757 (617 to 1030); 618 (613 to 627); −18.4 % | 938 (850 to 1067); 1216 (996 to 1372); +29.7 % |
+| vtest, off screen (control) | shading (phong) | 555 (515 to 578); 571 (568 to 576); +2.9 % | 645 (635 to 661); 722 (637 to 777); +11.9 % |
+
+The runs' 1-minute loads: 5.26, 4.22, 4.02 without and 4.54, 3.43, 5.85
+with on SwiftShader; 3.76, 3.79, 3.62 and 3.95, 4.02, 3.57 on the GPU
+(each SwiftShader run left the load at 8.7 to 11.8, so the run after it
+waited 5 minutes).
+
+On SwiftShader every DRM scene is within 2 % (−2.0 to +0.7 %). On the GPU
+one scene is slower by more than 3 %: DRM off screen, build, 11 425
+(11 337 to 11 471) without and 11 069 (10 832 to 11 253) with, −3.1 %, the
+ranges apart: 2.8 µs more a frame (87.5 against 90.3 µs; the journal walks
+each frame's command buffer once, before the decoder). Its texture scene is
+−2.4 % with the ranges overlapping, and the other GPU scenes ran faster
+with a session (up to +10.7 %). The control moves more with no journal in
+its path (vtest off screen −18 % to +46 %), so three runs do not resolve a
+difference of a few percent here. Reported; nothing changed.
+
 ## The page
 
 Guest GL (Settings > Display and sound; on by default on Debian where the display
@@ -1158,6 +2003,7 @@ in Chrome, Safari and Firefox.
 ```sh
 gl/wasm/build.sh && gl/wasm/build.sh native
 node gl/wasm/test/check.mjs                  # the module alone, a few s
+node gl/wasm/test/check.mjs --gl-flags "--enable-gpu"   # the same on the host's GPU
 test/gl/bridge-check.sh --wasm               # the suite on the wasm renderer, about 5 min
 test/gl/bridge-check.sh --wasm --keep state  # one test, keep the logs and frames
 test/gl/bridge-check.sh --wasm --strict-waits es2  # busy waits as vtest answers them
@@ -1181,7 +2027,30 @@ node test/gl/unkernel-check.mjs --drm --skip b,c,d,e --gl-delay 8   # virgl.mjs 
 node test/gl/unkernel-check.mjs --drm --snapshot --skip a,b,c,d,e,g   # step s: a snapshot with an idle 3D context, restored, the context used again
 node test/gl/unkernel-check.mjs --drm --skip a,b,c,d,e,g,h   # step r: a display size change (--resize WxH): the hotplug, kmscube and glmark2-es2-drm at the new mode, the canvas (Display size)
 node test/gl/unkernel-check.mjs --drm --lose --skip a,b,c,d,e,g,h,r   # step l: the WebGL2 context lost four ways, new programs after each (Context loss)
-pnpm test:gl-gpu                             # VirglGpuBackend's snapshot blocker and contexts made again, GpuRenderer's context loss, no browser
+# step S in a GPU snapshot session (gl.snapshots): kwgl-state paused at turn 30
+# and kmscube while it animates, each snapshotted and restored in the page (The
+# machine); the lazy step is judged as eager
+node test/gl/unkernel-check.mjs --drm --gpu-snapshot --skip a,b,c,e,g,h,m,r
+# every step in a session; step s's idle context is made again by the restore;
+# eglinfo must give `virgl (WebGL2)` and OpenGL ES 3.0 (the capset profile's)
+node test/gl/unkernel-check.mjs --drm --snapshot --gpu-snapshot --skip c
+# S1 up to its snapshot: the snapshot to DIR/gsnap.kwsnap, the browser profile
+# (the disk's overlay) kept in DIR
+node test/gl/unkernel-check.mjs --drm --gpu-snapshot save --port 8433 --keep-profile --out DIR --skip a,b,c,d,e,g,h,m,r
+# that machine restored by a second run, here on the host's GPU: S1's clients go
+# on (their turns before the pause must equal the saving run's, those after it
+# this renderer's own run of the same command), then a new kmscube (files in
+# DIR/restore; once per snapshot)
+node test/gl/unkernel-check.mjs --drm --gpu-snapshot restore --port 8433 --keep-profile --out DIR --gl-flags "--enable-gpu"
+# a renderer of another build (OTHER/virgl.mjs, virgl.wasm) must refuse it,
+# naming the build (files in DIR/restore-error)
+node test/gl/unkernel-check.mjs --drm --gpu-snapshot restore --expect-restore-error --virgl OTHER --port 8433 --keep-profile --out DIR
+# VirglGpuBackend's snapshot blocker and contexts made again, GpuRenderer's
+# context loss, GPU snapshot sessions' save and restore on both sides, the
+# snapshot point (drain, second look, limits), the session's eager load, no
+# browser
+pnpm test:gl-gpu
+node --test --test-name-pattern "GPU snapshot sessions" test/api.test.ts   # gl.snapshots on a booted machine (fake renderer, inline and worker mode), no browser
 node test/gl/page-check.mjs                  # the page's option (dev server, port 8091, the default URL), about 1 min; needs the internet
 node test/gl/page-check.mjs --suspend        # plus suspend and resume before GL use, the refusal while kmscube runs, a session saved without GL
 node test/gl/page-check.mjs --lose           # plus the WebGL2 context lost under kmscube: the row's warning, a new kmscube, the row after (Context loss)
@@ -1223,7 +2092,9 @@ offset, scissor, viewport and depth range, vertex attribute enables, an
 occlusion query open across turns, 3D mipmaps through the GL blitter, and
 two contexts in one client), `ubo12` (`kwgl-ubo12.c`: a surfaceless
 GLES 3 context, twelve uniform blocks in each stage, each its own buffer,
-two draws that must read every one). The screenshot tests only know that something
+two draws that must read every one); with `KWGL_PAUSE=FRAME:FILE` every client
+waits after that turn until the file exists, which step S uses to
+snapshot it mid-run). The screenshot tests only know that something
 was drawn: look at the frames. With `--wasm` the page's log (the renderer's
 stderr included) must have no unexpected line; `--glcheck` logs every
 WebGL call that raises an error and `--glcount` the most frequent calls
@@ -1252,6 +2123,9 @@ Results (2026-11-21, the series of Patches):
 | `unkernel-check.mjs --drm --skip c` (inline) with texture units (t, patch 20) | all 15 pass, no WebGL error (2026-11-24) |
 | `bridge-check.sh --wasm`, `--wasm --ubo 12`, `vtest-check.sh --single` with `ubo12` (patch 21) | all pass, logs clean (2026-11-28) |
 | `unkernel-check.mjs --drm --skip a,b,c,d,e,g,h` (step r) and `page-check.mjs --no-apt` (R), inline and worker mode | all pass (2026-11-22); Display size |
+| `unkernel-check.mjs --drm --gpu-snapshot --skip c` (step S and every step but glmark2) and `--snapshot --gpu-snapshot --skip c` (inline, SwiftShader) | all pass (2026-12-03); The machine (`gl.snapshots`) |
+| step S with `--worker` on SwiftShader, inline and `--worker` on the Mac's GPU; `--gpu-snapshot save` and `restore` from SwiftShader to the GPU and back; `--expect-restore-error` with another build, then `restore` | all pass (2026-12-03); The machine (`gl.snapshots`), Measured |
+| step c (glmark2) without and with `--gpu-snapshot`, three runs each on both implementations | all pass (2026-11-25); Measured (the journal's cost) |
 
 Workloads that need no window system of ours (so nothing waits on wland):
 
@@ -1292,3 +2166,118 @@ Workloads that need no window system of ours (so nothing waits on wland):
 - Draw-heavy scenes run at half the relay's rate in the browser; the
   remaining per-draw cost (state calls through emscripten, the base vertex
   emulation's attribute queries) is unmeasured in detail (`--glcount`).
+
+Snapshots with live GL state (2026-11-25; in parentheses what each is
+about):
+
+- Other browsers' capsets (`kw_snap.c`'s profile 1; Snapshot sessions):
+  profile 1 comes from SwiftShader and this Mac's Metal only. Chrome and
+  Edge on Windows (ANGLE on D3D11) and on Linux are not measured: run
+  `check.mjs --dump-capsets` there, and `--saved-capsets` both ways,
+  before the first public snapshot. A host below the profile boots fresh;
+  a change to the profile's shape is profile 2, and its lists are pinned
+  by the build id (Snapshot sessions). The uniform buffer size floors that
+  `check.mjs` asks of the profile (16384) fail on a host that reports less.
+- Formats profile 1 offers that no save keeps (`kw_snap.c`'s sampler list
+  against `res_kind`; Save and restore): 30 of its 97 sampler formats. The
+  18 compressed ones (RGTC1 and RGTC2, UNORM and SNORM; the four BPTC; the
+  ten ETC2); eleven uncompressed ones not in the readback list (R8, R8G8,
+  R8G8B8A8, R8G8B8X8 and L8 SNORM; R9G9B9E5_FLOAT; R32G32B32 FLOAT, UINT and
+  SINT; B10G10R10A2 and B10G10R10X2 UNORM); and R8G8_R8B8_422_UNORM. A save
+  refuses, -95, while one texture in such a format lives. ETC2 is mandatory
+  in OpenGL ES 3.0 and a 10-bit BGRA config a likely pick, so a guest's
+  apps may meet it first; an app's ETC2 textures are not measured. The choice (mask them
+  out of the profile, where Mesa then decompresses ETC2 itself, to be
+  confirmed by a run; add exact paths; or keep the refusal) is made before
+  the first public snapshot, together with the Windows and Linux capset
+  dumps above, because both change profile 1's lists, which a public
+  snapshot then pins by its build id (another build refuses it, ESTALE).
+- Large saves (`GPU_POINT_MS`; The machine): worker mode refuses a save
+  whose renderer read-back outlasts the snapshot point's 5000 ms, on every
+  try and with a full read-back each time; inline lets a late save win.
+  kwgl-state's 5.9 MB needed at most 85 ms (Measured); a heavier
+  program's state is not measured here, and the cap may have to grow
+  with it. A save holds about
+  twice the blob in memory at its peak (`kw_vgpu_save`): the blob is one
+  allocation of its largest size, every piece counted before identical
+  contents are stored once, and a save whose largest size passes 2 GiB is
+  refused, -12, however small deduplication would make it. A restore
+  hashes every content before it uploads and reads every content back
+  after, two passes over the content bytes (Save and restore).
+- A park refused in worker mode (kernel.md, Parking; step S): while
+  kmscube animates, a save can be refused with `snapshot: errno 16,
+  kworker/u4:1[21]:D did not park` (an attempt in 5 of 39 worker-mode
+  runs of step S on 2026-11-25, all three attempts in 2 of them; none in
+  56 inline runs). Read from the source, not traced: a page flip is an
+  atomic nonblocking commit, whose work on the unbound `system_dfl_wq`
+  (`commit_tail()`) waits uninterruptibly for the frame's fence; the
+  fence signals when `virtio_gpu_dequeue_ctrl_func` runs, work queued
+  from the virtio interrupt; in worker mode the renderer answers from
+  the page's thread, so an answer that lands while the kernel threads
+  park leaves that work behind workers already parked. A guest that
+  makes no KMS commit does not meet it.
+- The restore-order defect (Save and restore): restored per-slice 3D
+  uploads landed after the guest's later full-box upload and a blitter
+  render on ANGLE on SwiftShader; reading every texture back hides it.
+  Open: a reproduction in the module alone from the captured blob and
+  command stream, and a guest-only control (per-slice `TexSubImage3D`, a
+  full-box upload, `GenerateMipmap`, no snapshot) to see whether it happens
+  without a snapshot; whether to report it to ANGLE follows from that.
+- `createKernel({ restore })` was bimodal in twelve quiet runs of step S
+  (2026-11-25): about 0.2 s more in three of them, between the renderer's
+  load and the kernel's import check (the kernel module, the disks, the
+  guest's memory); not split further.
+- A SwiftShader renderer restore in a new browser (Measured) takes 92 to
+  97 ms, against 12 ms in the saving page; why is open.
+- The journal's cost (`kw_vgpu_submit`; Measured): −3.1 % on one GPU scene
+  at 11 000 frames a second, while the control path without a journal
+  moved more than that between runs.
+- Query results (Save and restore, Known limits): a query that ended
+  before the snapshot comes back with no GL query run; its result stays in
+  the query's buffer, which is saved, but a `GET_QUERY_RESULT` of it after
+  the restore is not tested.
+- Depth, stencil and multisample contents (Save and restore, Known limits)
+  come back as WebGL2's zeros, which a frame in progress at the snapshot
+  point, or a program that keeps them across frames without a clear, can
+  show. The alternatives, for the maintainer: an exact save (depth through
+  a shader that samples it into a colour target, stencil bit by bit through
+  the stencil test; multisample contents have no exact path on WebGL2), or
+  a session option that refuses a save while such a resource lives, for a
+  host that cannot choose its snapshot point. Neither is done: every save
+  measured would be refused, and the exact paths cost a draw per resource
+  and level in every save and restore.
+- Not verified (the profile): which `max_const_buffer_size` index the
+  guest's Mesa 25 reads for its fragment stage (vrend's 1 or a newer
+  Gallium order's 4, where the profile has 0). Step S's judge's
+  DEPTH_STENCIL format numbers are `virgl_hw.h`'s depth and stencil
+  formats (checked 2026-12-03).
+- Older than snapshots (`kw_virgl.c`, vrend): kw_virgl's poll before each
+  guest command does not clear GL errors, so a query never begun and left
+  waiting raises 0x502 at each fence retire, and the next command
+  buffer's check charges it to that buffer's context, whichever it is.
+  Since patch 19 that puts no context in error, but vrend's line names
+  that context as one whose call the host dropped, and `stats.glErrors`
+  counts it. `vrend_renderer_fill_caps` drains stale GL errors silently;
+  vrend reports `max_vertex_attrib_stride` 2048 on a GLES 3.0 host where
+  WebGL2 refuses strides above 255.
+- The snapshot point's waits (`Kernel.snapshotPoint()`) are plain
+  `setTimeout`s: a page frozen during the point thaws to overdue timers
+  and refuses (never wrong).
+- Not covered (The machine, across implementations): a kmscube animating
+  across a restore on the other implementation, and WebGL2
+  implementations other than these two.
+- A rebuilt renderer refuses every saved GPU snapshot (Build id): any
+  change to `gl/wasm` or the virglrenderer source changes the build id
+  (-116), so a new `virgl.wasm` needs new snapshots. A host that offers
+  saved snapshots can compare the module it serves with the one that
+  saved them before the big downloads, and boot fresh when they differ.
+- The disk's overlay (a restore in a new page; `gsnap=restore` in
+  `drm-page.js`): a restore must come before anything opens the overlay
+  for writing, and the overlay lives in the origin's IndexedDB, so a
+  snapshot taken to another origin or device needs its overlay with it.
+- Test tooling (`unkernel-check.mjs`): Node 26.0.0 hung once in
+  `process.exit()` after a check had printed every result (a V8
+  background thread waiting for a garbage collection the exiting main
+  thread never runs); not again in 32 later runs of the check
+  (2026-11-25). `--snapshot` without `--drm` is ignored silently (older
+  than snapshots).

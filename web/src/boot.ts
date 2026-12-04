@@ -1710,7 +1710,7 @@ export function start(): void {
 	 * refused commands, over the last MS and in all.
 	 */
 	function gpuFrames(g: GpuRendererStats, p: GpuRendererStats | undefined, ms: number): string {
-		type Counter = Exclude<keyof GpuRendererStats, "lastError" | "contextLost">;
+		type Counter = Exclude<keyof GpuRendererStats, "lastError" | "contextLost" | "snapshot">;
 		const d = (k: Counter) => g[k] - (p?.[k] ?? 0);
 		const rate = p && ms > 0 && (d("presents") || d("commands"))
 			? `last ${(ms / 1000).toFixed(0)} s: ${(d("presents") * 1000 / ms).toFixed(1)} presents/s, ${d("parks")} parks, ${(d("parks") ? d("parkedMs") / d("parks") : 0).toFixed(2)} ms parked each; `

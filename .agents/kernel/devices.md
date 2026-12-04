@@ -478,7 +478,8 @@ There is no udev: the kw layer's rc gives `card*` to video (0660) and
   capset"; upstream 5 s, then -EBUSY): the host loads its 3D renderer on
   the first capset request, which may fetch it over the network (gl.md,
   Loading on first use).
-- Snapshots: the host refuses one ("virtio-gpu resources", or
+- Snapshots: outside a GPU snapshot session (gl.md, The machine), the
+  host refuses one ("virtio-gpu resources", or
   "virtio-gpu contexts" with 3D: at once, before the guest parks; -EBUSY at
   the snapshot point for unanswered commands) while the device holds
   resources, contexts or unanswered commands, which a KMS client

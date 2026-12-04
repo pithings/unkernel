@@ -48,6 +48,8 @@
 #include "vtest.h"
 #include "vtest_protocol.h"
 
+#include "kw_journal.h"
+#include "kw_snap.h"
 #include "kw_virgl.h"
 
 #define KW_MAX_CLIENTS 64
@@ -675,11 +677,17 @@ EMSCRIPTEN_KEEPALIVE int kw_virgl_state(int id)
 //   transfer's one iovec. A readback fills it the same way and the device
 //   scatters it back.
 //
-// Context ids are the guest's plus KW_VGPU_CTX_BASE (vtest numbers its own
-// from 1; ids never appear in a command stream). Resource ids are the
-// guest's, as they appear in command streams; vtest's start at 0x40000000
-// (patch 13). Fences: kw_vgpu_fence() adds one to vtest's implicit fences
-// (the same sequence, as both retire on the one GL context in order).
+// Context ids are the guest's plus KW_VGPU_CTX_BASE (kw_snap.h; vtest
+// numbers its own from 1; ids never appear in a command stream). Resource
+// ids are the guest's, as they appear in command streams; vtest's start at
+// 0x40000000 (patch 13). Fences: kw_vgpu_fence() adds one to vtest's
+// implicit fences (the same sequence, as both retire on the one GL context
+// in order).
+//
+// Snapshot sessions (kw_vgpu_set_profile; kw_snap.c): the capsets get the
+// fixed profile, and the commands that make, destroy, attach and run keep
+// kw_snap.c's tables and each context's journal (kw_journal.c). Without a
+// profile those hooks return at once.
 
 #include <epoxy/gl.h>
 #include "virgl_hw.h"
@@ -694,8 +702,8 @@ _Static_assert(sizeof(struct virgl_caps_v2) == KW_VGPU_CAPSET_VIRGL2_SIZE, "stru
 
 void vrend_renderer_single_enter_blitter(void);
 uint32_t vrend_renderer_host_gl_errors(void);
-
-#define KW_VGPU_CTX_BASE 0x40000000u
+// virglrenderer patch 23
+bool vrend_renderer_queries_pending(uint32_t *ctx_id, uint32_t *handle);
 
 enum {
 	VGPU_CTX_CREATE = 0x0200,
@@ -756,6 +764,26 @@ static int vgpu_error(const char *what, uint32_t a, int ret, int code)
 	return ret ? code : 0;
 }
 
+// SUBMIT_3D's command buffer, also a restore's replay (kw_snap.h)
+int kw_vgpu_submit(uint32_t ctx, const void *words, uint32_t ndw)
+{
+	// a copy: it must be 4-byte aligned, and the decoder may write it
+	void *buf = malloc((size_t)ndw * 4);
+	struct kw_journal *j;
+	int ret;
+
+	if (!buf)
+		return -ENOMEM;
+	memcpy(buf, words, (size_t)ndw * 4);
+	// a snapshot session's journal walks it before the decoder
+	if ((j = kw_snap_journal(ctx)))
+		kw_journal_submit(j, buf, ndw);
+	ret = virgl_renderer_submit_cmd(buf, ctx ? (int)(ctx + KW_VGPU_CTX_BASE) : 0, (int)ndw);
+	kw_snap_submitted(ctx, ret);
+	free(buf);
+	return ret;
+}
+
 EMSCRIPTEN_KEEPALIVE int kw_vgpu_command(const uint8_t *cmd, uint32_t len, uint8_t *data, uint32_t data_len)
 {
 	struct vgpu_hdr hdr;
@@ -794,11 +822,14 @@ EMSCRIPTEN_KEEPALIVE int kw_vgpu_command(const uint8_t *cmd, uint32_t len, uint8
 			return VGPU_ERR_INVALID_PARAMETER;
 		ret = init ? virgl_renderer_context_create_with_flags(ctx, init, nlen, name)
 			   : virgl_renderer_context_create(ctx, nlen, name);
+		if (!ret)
+			kw_snap_ctx_created(hdr.ctx_id);
 		ret = vgpu_error("context create", hdr.ctx_id, ret, VGPU_ERR_UNSPEC);
 		break;
 	}
 	case VGPU_CTX_DESTROY:
 		virgl_renderer_context_destroy(ctx);
+		kw_snap_ctx_destroyed(hdr.ctx_id);
 		break;
 	case VGPU_RESOURCE_CREATE_3D: {
 		// resource_id, target, format, bind, width, height, depth,
@@ -820,20 +851,26 @@ EMSCRIPTEN_KEEPALIVE int kw_vgpu_command(const uint8_t *cmd, uint32_t len, uint8
 		if (!args.handle)
 			return VGPU_ERR_INVALID_RESOURCE_ID;
 		ret = virgl_renderer_resource_create(&args, NULL, 0);
+		if (!ret)
+			kw_snap_res_created(&args);
 		ret = vgpu_error("resource create", args.handle, ret, VGPU_ERR_UNSPEC);
 		break;
 	}
 	case VGPU_RESOURCE_UNREF:
 		NEED(4);
 		virgl_renderer_resource_unref(rd32(a));
+		kw_snap_res_unref(rd32(a));
 		break;
 	case VGPU_CTX_ATTACH_RESOURCE:
 	case VGPU_CTX_DETACH_RESOURCE:
 		NEED(4);
-		if (hdr.type == VGPU_CTX_ATTACH_RESOURCE)
+		if (hdr.type == VGPU_CTX_ATTACH_RESOURCE) {
 			virgl_renderer_ctx_attach_resource(ctx, rd32(a));
-		else
+			kw_snap_attached(hdr.ctx_id, rd32(a));
+		} else {
 			virgl_renderer_ctx_detach_resource(ctx, rd32(a));
+			kw_snap_detached(hdr.ctx_id, rd32(a));
+		}
 		break;
 	case VGPU_TRANSFER_TO_HOST_3D:
 	case VGPU_TRANSFER_FROM_HOST_3D: {
@@ -867,16 +904,8 @@ EMSCRIPTEN_KEEPALIVE int kw_vgpu_command(const uint8_t *cmd, uint32_t len, uint8
 		if (size > len - sizeof(hdr) - 8 || size & 3)
 			return VGPU_ERR_INVALID_PARAMETER;
 		kind = KW_VIRGL_STAT_SUBMITS;
-		// a copy: it must be 4-byte aligned, and the decoder may write it
-		if (size) {
-			void *buf = malloc(size);
-
-			if (!buf)
-				return VGPU_ERR_OUT_OF_MEMORY;
-			memcpy(buf, a + 8, size);
-			ret = virgl_renderer_submit_cmd(buf, (int)ctx, (int)(size / 4));
-			free(buf);
-		}
+		if (size && (ret = kw_vgpu_submit(hdr.ctx_id, a + 8, size / 4)) < 0)
+			return VGPU_ERR_OUT_OF_MEMORY;
 		ret = vgpu_error("submit in context", hdr.ctx_id, ret, VGPU_ERR_UNSPEC);
 		break;
 	}
@@ -891,8 +920,19 @@ EMSCRIPTEN_KEEPALIVE int kw_vgpu_command(const uint8_t *cmd, uint32_t len, uint8
 
 // The capset ID (1: VIRGL, 2: VIRGL2) as the guest gets it, into OUT (CAP
 // bytes): its size, or 0 if the renderer has no such capset; *max_version
-// is its version. Without the transfers in the command stream (above).
+// is its version. Without the transfers in the command stream (above), and
+// in a snapshot session with the profile (kw_snap.c).
 EMSCRIPTEN_KEEPALIVE int kw_vgpu_capset(uint32_t id, uint8_t *out, uint32_t cap, uint32_t *max_version)
+{
+	int size = kw_vgpu_real_capset(id, out, cap, max_version);
+
+	if (size > 0)
+		kw_snap_capset(out, (uint32_t)size);
+	return size;
+}
+
+// kw_vgpu_capset without the profile (kw_snap.h)
+int kw_vgpu_real_capset(uint32_t id, uint8_t *out, uint32_t cap, uint32_t *max_version)
 {
 	uint32_t ver = 0, size = 0;
 
@@ -987,13 +1027,14 @@ EMSCRIPTEN_KEEPALIVE int kw_vgpu_info(uint32_t res, uint32_t *out)
 // guest's command buffer), logging them: else the decoder's next error check
 // (once per command buffer, patch 10) charges them to whichever context
 // submits next.
-static void host_gl_errors(const char *what, uint32_t a)
+static int host_gl_errors(const char *what, uint32_t a)
 {
 	GLenum e;
 	int n = 0;
 
 	while ((e = glGetError()) != GL_NO_ERROR && n++ < 8)
 		fprintf(stderr, "kw_virgl: %s %u: GL error 0x%x (cleared, not charged to a client)\n", what, a, e);
+	return n;
 }
 
 EMSCRIPTEN_KEEPALIVE int kw_vgpu_blit(uint32_t res, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t flags)
@@ -1080,4 +1121,52 @@ EMSCRIPTEN_KEEPALIVE int kw_vgpu_read(uint32_t res, uint32_t x, uint32_t y, uint
 		return -ENODEV;
 	vgpu_make_current();
 	return virgl_renderer_transfer_read_iov(res, 0, 0, w * bpp, w * h * bpp, &box, 0, &iov, 1) ? -EIO : 0;
+}
+
+// for a save and a restore (kw_snap.h)
+int kw_vgpu_host_errors(const char *what, uint32_t a)
+{
+	return host_gl_errors(what, a);
+}
+
+bool kw_vgpu_ready(void)
+{
+	return initialized;
+}
+
+int kw_virgl_clients(void)
+{
+	int n = 0;
+
+	for (int id = 1; id <= KW_MAX_CLIENTS; id++)
+		n += clients[id].used;
+	return n;
+}
+
+bool kw_vgpu_gl_lost(void)
+{
+	return initialized && emscripten_is_webgl_context_lost(gl_context);
+}
+
+bool kw_vgpu_host_begin(uint32_t *wait_ctx, uint32_t *wait_handle)
+{
+	uint32_t ctx = 0, handle = 0;
+	GLenum e;
+	bool pending;
+	int n = 0;
+
+	vgpu_make_current();
+	virgl_renderer_poll();
+	// a retired fence writes them; the guest may be idle with none left
+	pending = vrend_renderer_queries_pending(&ctx, &handle);
+	vrend_renderer_single_enter_blitter();
+	// vrend's checks of a query whose GL query never ran raise errors: no
+	// guest's next command buffer may be charged with them
+	while ((e = glGetError()) != GL_NO_ERROR && n++ < 8)
+		fprintf(stderr, "kw_virgl: GL error 0x%x before the host's work, from vrend's query checks or earlier work (cleared, not charged to a client)\n", e);
+	if (wait_ctx)
+		*wait_ctx = ctx;
+	if (wait_handle)
+		*wait_handle = handle;
+	return pending;
 }
