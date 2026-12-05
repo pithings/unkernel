@@ -779,3 +779,56 @@ test "a64 jit: LD2-4/ST2-4 24-byte, register wrap past V31, post-index and .1D i
     m.code(0x10000, &.{ 0x0c40_8c00, svc });
     try t.expectEqual(@as(u32, mach.EV_ILLEGAL), m.run(100));
 }
+
+test "a64 jit: TLB coalescing preserves code-page invalidation on mixed RWX accesses" {
+    // A0 (0x10000): read-then-write off [x6] targeting RWX page B (0x20000):
+    //   ldr w1, [x6]; ldr w2, [x6, #4]; str w5, [x6]; ldr w3, [x6]; b B
+    // A1 (0x11000): write-then-read off [x6] targeting RWX page B (0x20000):
+    //   str w5, [x6]; ldr w1, [x6]; ldr w2, [x6, #4]; b B
+    // Both must keep exact state and retire B's generation when B is rewritten.
+    const movz_x0_2: u32 = 0xd280_0040;
+    const ldr_w1_x6: u32 = 0xb940_00c1; // ldr w1, [x6]
+    const ldr_w2_x6_4: u32 = 0xb940_04c2; // ldr w2, [x6, #4]
+    const ldr_w3_x6: u32 = 0xb940_00c3; // ldr w3, [x6]
+    const str_w5_x6: u32 = 0xb900_00c5; // str w5, [x6]
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| {
+        const pb = m.frame();
+        @memcpy(m.bytes(pb)[0..8], std.mem.sliceAsBytes(&[_]u32{ movz_x0_1, svc }));
+        m.map(0x20000, pb, 2 | 4 | 8); // R W X
+        m.code(0x10000, &.{ ldr_w1_x6, ldr_w2_x6_4, str_w5_x6, ldr_w3_x6, b(0x10010, 0x20000) });
+        m.code(0x11000, &.{ str_w5_x6, ldr_w1_x6, ldr_w2_x6_4, b(0x1100c, 0x20000) });
+        m.regs.x[6] = 0x20000;
+        if (jc.enabled) {
+            m.cpu.priv.jit.region_max = 1;
+            m.cpu.priv.jit.grow_threshold = std.math.maxInt(u32);
+        }
+    }
+    for ([_]u64{ 0x10000, 0x11000 }) |entry| {
+        for (0..40) |i| {
+            const want_word: u32 = if (i < 25) movz_x0_1 else if (i % 2 == 0) movz_x0_2 else movz_x0_7;
+            for (&ms) |*m| {
+                m.regs.x[5] = want_word;
+                m.regs.x[0] = 0;
+                m.regs.x[1] = 0;
+                m.regs.x[2] = 0;
+                m.regs.x[3] = 0;
+                m.regs.pc = entry;
+                m.cpu.icount = 0;
+            }
+            const et = ms[0].run(1000);
+            const er = ms[1].runRef(1000);
+            try t.expectEqual(er, et);
+            try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+            try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+            try t.expectEqual(@as(u64, if (i < 25) 1 else if (i % 2 == 0) 2 else 7), ms[0].regs.x[0]);
+            if (entry == 0x10000) {
+                try t.expectEqual(@as(u64, want_word), ms[0].regs.x[3]);
+            } else {
+                try t.expectEqual(@as(u64, want_word), ms[0].regs.x[1]);
+            }
+            try t.expectEqual(@as(u64, svc), ms[0].regs.x[2]);
+        }
+    }
+}
