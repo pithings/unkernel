@@ -1488,7 +1488,8 @@ parts that are easy to get wrong.
   and answers EILSEQ for such a link target.
 - Inode numbers: qid.path is the backend's (dev, ino) (dev << 40 xor ino),
   else a 63-bit hash of the path with the top bit set, which a rename
-  changes. Readdir entries carry the same numbers (nodeFs lstats each
+  changes. The export root always gets the hash: Linux keeps a mount's root
+  inode, so a guest restored onto another host directory keeps its root. Readdir entries carry the same numbers (nodeFs lstats each
   entry, so `ls -i` matches `stat`). qid.version is the backend's
   `FsAttr.version`, else from mtime and size; a revalidation that sees it (or
   the size or mtime) change drops the file's cached pages. 0 makes the
