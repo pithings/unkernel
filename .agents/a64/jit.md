@@ -24,7 +24,7 @@ What is translated:
 | `bits.zig` | ubfm, sbfm, bfm, extr, variable shifts, madd, maddl, umulh, smulh, udiv, sdiv, rev1 |
 | `mem.zig` | every load and store kind |
 | `branch.zig` | side exits, terminators, b_f/bl_f, br/blr, goto; the region hooks `selfLoop`, `targets`, `memberTail`, `indirect` |
-| `generic.zig` | frequent `generic` ops inline: FP/general moves, MOVI, DUP, UMOV, INS, vector logic, MRS of FPCR/FPSR/NZCV/DCZID, FCMP, scalar FP arithmetic and conversions with fast paths, loads into XZR |
+| `generic.zig` | frequent `generic` ops inline: FP/general moves, MOVI, DUP, UMOV, INS, vector logic, MRS of FPCR/FPSR/NZCV/DCZID, FCMP, scalar FP arithmetic and conversions with fast paths, loads into XZR, SVC |
 | `atomic.zig` | exclusives, LDAR/STLR, LSE LD<op>/SWP/CAS, CLREX, barriers, DC ZVA |
 | `vec.zig` | with SIMD: integer AdvSIMD, AdvSIMD FP fast paths, permutes, LD1-4/ST1-4 (multiple structures), LD1/ST1 single lane, LD1R, V-register pairs, AES, PMULL, SHA1, SHA256, SHA512, SHA3 |
 | `crc.zig` | CRC32B/H/W/X, CRC32CB/CH/CW/CX |
@@ -36,7 +36,9 @@ The other `generic` ops (LD2-4/ST2-4 single lane and replicate, the rest of AdvS
 (also all of it without SIMD), other system ops, exclusive pairs, CASP,
 FP off its fast path) are calls of the reference interpreter through the
 kernel's function table (Generic ops, below); a host without the table
-hands them back and a block is compiled up to its first one.
+hands them back and a block is compiled up to its first one. Words the
+reference always traps on (BRK, HVC and the rest of exception generation
+but SVC, UDF and unallocated space) are handed back without a call.
 
 ## How compiled code runs (`tier.run`)
 
@@ -51,7 +53,9 @@ hands them back and a block is compiled up to its first one.
   regs.pc; a side exit at op k (`code_side + k`) refunds the rest of
   `jc.lastBlock` (a region's own side exits refund themselves and return
   `code_done_side`); then the interrupt poll and epoch check of every
-  block end, and `noteExit` (region growth). With chaining (kwemu.md,
+  block end, and `noteExit` (region growth). `jc.code_syscall` (an SVC,
+  the last op of its block, retired; pc past it, nothing to refund):
+  `run` returns KW_EV_SYSCALL as `trapEvent` would. With chaining (kwemu.md,
   Regions) the module that returns may be a later one that compiled code
   entered itself: `jc.lastBlock` and `jc.lastSlot` name it, and jl counts
   everything it ran.
@@ -274,7 +278,8 @@ registers (W/S, X/D, X/V.D[1]), UMOV, INS (general) of a 64-bit lane, DUP
 (vector), MRS of FPCR, FPSR, NZCV and DCZID_EL0, FCMP/FCMPE and
 FCCMP/FCCMPE (an executed comparison hands back on a NaN operand or a
 subnormal operand with FPCR.FZ set). musl's soft long double in printf and its
-memset are the main users.
+memset are the main users. SVC (any immediate) leaves with pc past it and
+`jc.code_syscall` (How compiled code runs), no call and no hand-back.
 
 **Scalar FP fast paths** (`fpFast`, `fpToInt`, `frint`): FADD, FSUB, FMUL,
 FNMUL, FDIV, FSQRT, FMAX, FMIN, FMAXNM, FMINNM, FMADD, FMSUB, FNMADD, FNMSUB

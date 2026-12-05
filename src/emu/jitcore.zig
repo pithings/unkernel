@@ -84,9 +84,15 @@ pub const max_jl: u64 = (1 << 55) - 1;
 /// left (code_done), a region's side exit left (code_done_side, the region
 /// already refunded the rest of its member), or a budget, interrupt or
 /// member check stopped the code at a block's start (code_done_stop).
+/// code_syscall is done too, but `run` does not go on: the block's last
+/// instruction was a system call (A64 SVC), which retired with it, pc is
+/// past it, and `run` returns the ISA's syscall event. Compiled code
+/// chains only the done codes below it (`chainOut`); statistics count it
+/// as a direct terminator.
 pub const code_done = 64;
 pub const code_done_side = code_done + 1;
 pub const code_done_stop = code_done + 2;
+pub const code_syscall = code_done + 3;
 pub const code_side = 128;
 
 pub const cap_available: u32 = 1;
@@ -1510,9 +1516,10 @@ pub fn Jit(comptime I: type) type {
             }
 
             /// At a function's single exit (registers stored, x[32] = l_npc,
-            /// cpu.jit.cur named), with cap_chain: if the code is "done" and
-            /// l_npc's block is compiled, enter it here instead of returning to
-            /// `run`, exactly as `run` would: its lookup fast path (pc and a
+            /// cpu.jit.cur named), with cap_chain: if the code is "done" (not
+            /// code_syscall) and l_npc's block is compiled, enter it here
+            /// instead of returning to `run`, exactly as `run` would: its
+            /// lookup fast path (pc and a
             /// generation of the exec-TLB set of its page), compiled, the
             /// budget covers it, `I.poll` (interrupts, the code epoch) says
             /// nothing stops it; then charge it, mark it referenced (the
@@ -1540,10 +1547,11 @@ pub fn Jit(comptime I: type) type {
                     e.close();
                 }
                 const lt = l_tg; // a region local of the core, free at the exit
+                // done, but not code_syscall (`run` raises the event)
                 e.get(I.l_code);
                 e.k64(code_done);
                 e.op(W.i64_sub);
-                e.k64(code_side - code_done);
+                e.k64(code_syscall - code_done);
                 e.op(W.i64_lt_u);
                 e.open(W.@"if", W.void_t);
                 e.open(W.block, W.void_t); // leave: return to run

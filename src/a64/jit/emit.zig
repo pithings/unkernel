@@ -208,8 +208,12 @@ fn xzrLoad(o: Op) ?Op {
 /// executed (a fault, a trap, MRS CNTVCT_EL0): hand it back, the
 /// interpreter runs it again and raises what it raises; 2: retired, and
 /// the block must end after it (it stored into decoded code, IC IVAU):
-/// leave as a side exit to the next instruction.
+/// leave as a side exit to the next instruction. Words the reference always
+/// traps on (BRK, HVC and the rest of exception generation but SVC, which
+/// generic.zig translates; UDF and unallocated space) are handed back
+/// without the call.
 fn generic(e: *Emit, o: Op, at: At) void {
+    if (alwaysTraps(o.aux())) return e.handBack(at.k, at.pc);
     const u = e.use.?.*;
     if (!e.x.stale) spill(e, u);
     e.get(jc.l_x);
@@ -236,6 +240,12 @@ fn generic(e: *Emit, o: Op, at: At) void {
         e.brExit();
     }
     e.close();
+}
+
+/// The reference raises KW_EV_ILLEGAL or KW_EV_BREAKPOINT for `raw` under
+/// any state (branch.exception, decode.route).
+fn alwaysTraps(raw: u32) bool {
+    return raw & 0xff00_0000 == 0xd400_0000 or @import("../decode.zig").route(raw) == .unallocated;
 }
 
 /// Write back what the module's code wrote (lazy NZCV first).

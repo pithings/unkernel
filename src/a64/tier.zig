@@ -258,7 +258,8 @@ pub fn trapEvent(cpu: *Cpu, regs: *Regs) u32 {
 /// kw_run: blocks run compiled (`-Dkwemu-jit`, once hot: jit.C.ready) or
 /// through `runOps`. Compiled code returns "done" (pc set; a side exit
 /// refunds the rest of its block here, a region's own side exits did it
-/// themselves) or hands op k of `lastBlock` back: `runOps` then finishes
+/// themselves; after an SVC, jc.code_syscall: return KW_EV_SYSCALL) or
+/// hands op k of `lastBlock` back: `runOps` then finishes
 /// that pass from op k of the same decode, with slot 32 set back to 0 first
 /// (compiled code stores pc there at its exit, and the ops read the slot as
 /// XZR). A compiled block's further self-loop passes enter its code again,
@@ -360,7 +361,17 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                     xb = blk;
                 }
                 if (code >= jc.code_done) {
-                    if (code >= jc.code_side) left += blk.ninsn - (code - jc.code_side + 1);
+                    if (code >= jc.code_syscall) {
+                        if (code < jc.code_side) {
+                            // SVC, the block's last instruction, retired
+                            // in compiled code (charged with the block; pc
+                            // past it): what trapEvent does for it.
+                            h.trap = .syscall;
+                            cpu.priv.smc = 0;
+                            return event(cpu, .syscall, 0, 0, 0);
+                        }
+                        left += blk.ninsn - (code - jc.code_side + 1);
+                    }
                     left_region = true;
                     if (irq) |p| if (p.* != 0) return stopEvent(cpu, .interrupt, .compiled, blk.pc);
                     _ = epochCheck(cpu);

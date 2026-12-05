@@ -69,13 +69,19 @@ fn jitStats(m: *Machine) if (jc.enabled) *jc.State else void {
 test "a64 jit: a hand-back resumes at op k of the same decode with XZR = 0" {
     var m = try Machine.init(t.allocator);
     defer m.deinit();
-    // movi, movi (compiled), add_rr reading XZR (handed back), svc.
-    m.code(0x10000, &.{ movz_x0_1, movz_x1_5, add_x4_x1_xzr, svc });
+    // movi, movi (compiled), a load missing the data TLB (handed back),
+    // add_rr reading XZR (run by the ops after it), svc.
+    const ldr_x6_x5: u32 = 0xf940_00a6; // ldr x6, [x5]
+    m.mapData(0x40000, 1);
+    m.regs.x[5] = 0x40000;
+    m.regs.x[6] = 9;
+    m.code(0x10000, &.{ movz_x0_1, movz_x1_5, ldr_x6_x5, add_x4_x1_xzr, svc });
     try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
     try t.expectEqual(@as(u64, 5), m.regs.x[4]);
     try t.expectEqual(@as(u64, 1), m.regs.x[0]);
-    try t.expectEqual(@as(u64, 0x10010), m.regs.pc);
-    try t.expectEqual(@as(u64, 4), m.cpu.icount);
+    try t.expectEqual(@as(u64, 0), m.regs.x[6]);
+    try t.expectEqual(@as(u64, 0x10014), m.regs.pc);
+    try t.expectEqual(@as(u64, 5), m.cpu.icount);
     if (jc.enabled) {
         const st = jitStats(&m);
         try t.expect(st.compiles >= 1);
@@ -778,4 +784,131 @@ test "a64 jit: LD2-4/ST2-4 24-byte, register wrap past V31, post-index and .1D i
     m.regs.x[0] = 0x40000;
     m.code(0x10000, &.{ 0x0c40_8c00, svc });
     try t.expectEqual(@as(u32, mach.EV_ILLEGAL), m.run(100));
+}
+
+/// SVC #imm16.
+fn svcImm(imm: u16) u32 {
+    return 0xd400_0001 | (@as(u32, imm) << 5);
+}
+
+/// Two machines, kw_run (`ms[0]`) and the reference loop, on the same code:
+/// `p0` at 0x10000, `p1` at 0x20000 (the rest of both pages `fill`).
+const TrapPair = struct {
+    ms: [2]Machine,
+
+    fn init(p0: []const u32, p1: []const u32, fill: u32) !TrapPair {
+        var p: TrapPair = .{ .ms = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) } };
+        for (&p.ms) |*m| {
+            for ([_]u64{ 0x10000, 0x20000 }, [_][]const u32{ p0, p1 }) |va, w| {
+                const pa = m.frame();
+                const words: []align(1) u32 = std.mem.bytesAsSlice(u32, m.bytes(pa));
+                @memset(words, fill);
+                @memcpy(words[0..w.len], w);
+                m.map(va, pa, 2 | 8); // R X
+            }
+            m.regs.pc = 0x10000;
+            // Regions grow along the first exit towards another block.
+            if (jc.enabled) m.cpu.priv.jit.grow_threshold = 1;
+            // What the trap path must overwrite (the reference sets it).
+            m.cpu.priv.hart.trap = .interrupt;
+        }
+        return p;
+    }
+    fn deinit(p: *TrapPair) void {
+        for (&p.ms) |*m| m.deinit();
+    }
+    /// Both run on from where they stopped; event, icount, every register
+    /// (pc too), the event's fields and Hart.trap/trap_val must match.
+    fn go(p: *TrapPair) !u32 {
+        const T = &p.ms[0];
+        const Rf = &p.ms[1];
+        const et = T.run(1000);
+        const er = Rf.runRef(1000);
+        var bad = et != er or T.cpu.icount != Rf.cpu.icount or !std.mem.eql(u8, std.mem.asBytes(&T.regs), std.mem.asBytes(&Rf.regs));
+        if (!std.mem.eql(u8, std.mem.asBytes(&T.cpu.ev), std.mem.asBytes(&Rf.cpu.ev))) bad = true;
+        if (T.cpu.priv.hart.trap != Rf.cpu.priv.hart.trap or T.cpu.priv.hart.trap_val != Rf.cpu.priv.hart.trap_val) bad = true;
+        if (bad) {
+            std.debug.print("kw_run event {d} icount {d} pc 0x{x} ev {any} trap {any}, reference {d} icount {d} pc 0x{x} ev {any} trap {any}\n", .{
+                et, T.cpu.icount, T.regs.pc, T.cpu.ev, T.cpu.priv.hart.trap, er, Rf.cpu.icount, Rf.regs.pc, Rf.cpu.ev, Rf.cpu.priv.hart.trap,
+            });
+            return error.TestUnexpectedResult;
+        }
+        return et;
+    }
+};
+
+test "a64 jit: SVC in compiled code leaves with the reference's state, without a call or a hand-back" {
+    const cmp_x0_x1: u32 = 0xeb01_001f; // subs xzr, x0, x1: lazy NZCV at the exit
+    const frecpe_d1_d2: u32 = 0x5ee1_d841; // a call of the interpreter: stale locals
+    const movi_v3: u32 = 0x6f07_e7e3; // movi v3.2d, #0xff..ff
+    const add_x0_1: u32 = 0x9100_0400; // add x0, x0, #1
+    const cbz_x9_8: u32 = 0xb400_0049; // cbz x9, . + 8
+    for ([_]u16{ 0, 1, 0x1234, 0xffff }) |imm| {
+        const s = svcImm(imm);
+        const Shape = struct { p0: []const u32, p1: []const u32 = &.{}, rounds: u32 = 3, x9: bool = false };
+        const shapes = [_]Shape{
+            // the last instruction of a block, after lazy flags, a call and a V write
+            .{ .p0 = &.{ movz_x0_1, movz_x1_5, cmp_x0_x1, frecpe_d1_d2, movi_v3, s } },
+            .{ .p0 = &.{ movz_x0_7, frecpe_d1_d2, s } },
+            .{ .p0 = &.{ movz_x0_1, movz_x1_5, cmp_x0_x1, s } },
+            // first in a block (the entry is the SVC)
+            .{ .p0 = &.{s} },
+            // a branch target in the same page: the side exit's target joins
+            // the region, so the SVC is first in a region member
+            .{ .p0 = &.{ cbz_x9_8, movz_x2_3, s }, .rounds = 6, .x9 = true },
+            // first in a block on another page (region across pages, chaining)
+            .{ .p0 = &.{ movz_x0_1, b(0x10004, 0x20000) }, .p1 = &.{s} },
+            // in a loop, entered again after each syscall: L: add; svc; b L
+            .{ .p0 = &.{ add_x0_1, s, b(0x10008, 0x10000) }, .rounds = 40 },
+        };
+        for (shapes) |sh| {
+            var p = try TrapPair.init(sh.p0, sh.p1, svc);
+            defer p.deinit();
+            for (0..sh.rounds) |r| {
+                if (sh.x9) for (&p.ms) |*m| {
+                    m.regs.x[9] = r & 1;
+                };
+                try t.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go());
+            }
+            if (jc.enabled) {
+                const st = jitStats(&p.ms[0]);
+                try t.expect(st.entries >= 1);
+                // A call of the interpreter for the SVC returned "not
+                // executed" and handed it back; none is left.
+                try t.expectEqual(@as(u64, 0), st.handbacks);
+            }
+        }
+    }
+}
+
+test "a64 jit: BRK, HVC, UDF and unallocated words in compiled code are handed back" {
+    const words = [_]u32{
+        0xd420_7d00, // brk #0x3e8
+        0xd43f_ffe0, // brk #0xffff
+        0xd400_0002, // hvc #0
+        0xd400_0003, // smc #0
+        0xd440_0000, // hlt #0
+        0xd4a0_0001, // dcps1
+        0xd4e0_0000, // reserved in exception generation
+        0xd420_0001, // SVC's LL with BRK's opc: unallocated
+        0xd400_0005, // SVC's LL with op2 = 1: unallocated
+        0xd440_0001, // SVC's LL with HLT's opc: unallocated
+
+        0x0000_0000, // udf #0
+        0x0400_1234, // unallocated (SME space)
+        0x2500_0000, // SVE
+    };
+    for (words) |w| {
+        for ([_][]const u32{ &.{ movz_x0_1, movz_x1_5, w }, &.{w} }) |p0| {
+            var p = try TrapPair.init(p0, &.{}, svc);
+            defer p.deinit();
+            const ev = try p.go();
+            try t.expect(ev == mach.EV_BREAKPOINT or ev == mach.EV_ILLEGAL);
+            if (jc.enabled) {
+                const st = jitStats(&p.ms[0]);
+                try t.expect(st.entries >= 1);
+                try t.expect(st.handbacks >= 1);
+            }
+        }
+    }
 }

@@ -95,6 +95,9 @@ pub const Kind = enum(u8) {
     /// Wd/Xd = Sn/Dn rounded as `rnd` says (FCVTNS/NU, FCVTPS/PU,
     /// FCVTMS/MU: rmode 0 N, 1 P, 2 M; op 1 unsigned; q: Xd)
     cvtr,
+    /// SVC (any immediate; it ends its block): leave with pc past it and
+    /// jc.code_syscall, `run` raises KW_EV_SYSCALL
+    svc,
 };
 
 pub const Fast = struct {
@@ -136,6 +139,8 @@ pub fn decode(raw: u32) ?Fast {
     const d: u8 = @intCast(raw & 31);
     const n: u8 = @intCast((raw >> 5) & 31);
     const m: u8 = @intCast((raw >> 16) & 31);
+    // SVC #imm16 (branch.exception; Linux ignores the immediate)
+    if (raw & 0xffe0_001f == 0xd400_0001) return .{ .kind = .svc };
     // FMOV (general): sf 0 0 11110 ftype 1 rmode opcode 000000 Rn Rd
     switch (raw & 0xffff_fc00) {
         0x1e26_0000 => return .{ .kind = .to_x, .d = d, .n = n, .mask = 0xffff_ffff }, // fmov wd, sn
@@ -319,6 +324,7 @@ pub fn usage(f: Fast) Use {
         .fcsel => cm.rd(vlo(f.n)).with(cm.rd(vlo(f.m))).with(cm.wr(vlo(f.d))).with(.{ .flags_read = true }),
         .cvtf => cm.rd(if (f.vr) vlo(f.n) else xs(f.n)).with(cm.wr(vlo(f.d))),
         .cvtz, .cvta, .cvtr => cm.rd(vlo(f.n)).with(cm.wr(if (f.vr) vlo(f.d) else xs(f.d))),
+        .svc => .{},
     };
 }
 
@@ -353,6 +359,13 @@ const fpcr_off = cm.off(ops.nzcv_slot) + 4;
 
 pub fn emit(e: *Emit, f: Fast, at: At) void {
     switch (f.kind) {
+        // As the reference loop: the SVC retires (its block was charged in
+        // full), pc moves past it, KW_EV_SYSCALL (tier.run). It is the
+        // block's last instruction, so the rest of its code is not reached.
+        .svc => {
+            e.exit(at.pc +% 4, jc.code_syscall);
+            e.brExit();
+        },
         .to_x => {
             cm.get(e, vlo(f.n) + f.h);
             if (f.shift != 0) {
