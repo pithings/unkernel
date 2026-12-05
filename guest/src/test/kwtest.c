@@ -3765,6 +3765,70 @@ static void smp_checks(void)
 	      SMP_THREADS * SMP_ITERS, SMP_THREADS * SMP_ITERS, SMP_THREADS * (SMP_ITERS / 16));
 }
 
+/* Writes STR to PATH; 0 on success. */
+static int cg_write(const char *path, const char *str)
+{
+	int fd = open(path, O_WRONLY), ok;
+
+	if (fd < 0)
+		return -1;
+	ok = write(fd, str, strlen(str)) == (ssize_t)strlen(str);
+	close(fd);
+	return ok ? 0 : -1;
+}
+
+/*
+ * A fork in a cpuset other than the root one keeps the parent's affinity
+ * (cpuset_fork()): user tasks are held on their CPU (migrate_disable(),
+ * kernel/smp.md), so cpus_ptr is one CPU once the parent has switched out,
+ * and a child given cpus_ptr kept only that CPU (nproc 1 under systemd,
+ * which puts each service in a cpuset). In a cgroup2 cpuset made here,
+ * after a sleep (so this task is held), the child's sched_getaffinity()
+ * must still have every online CPU.
+ */
+static void cpuset_fork_checks(void)
+{
+	long online = sysconf(_SC_NPROCESSORS_ONLN);
+	const char *root = "/tmp/kwcg", *child = "/tmp/kwcg/kwtest";
+	unsigned long mask = 0, want = 0;
+	struct timespec ts = { 0, 20 * 1000 * 1000 };
+	char path[64], pid[16];
+	int status = -1, ok;
+	pid_t p;
+
+	if (online < 2) {
+		printf("ok   cpuset fork: one CPU online (skipped)\n");
+		return;
+	}
+	mkdir(root, 0755);
+	if (mount("cgroup2", root, "cgroup2", 0, NULL) && errno != EBUSY) {
+		CHECK(0, "cpuset fork: mount cgroup2: %s", strerror(errno));
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/cgroup.subtree_control", root);
+	ok = !cg_write(path, "+cpuset") && (!mkdir(child, 0755) || errno == EEXIST);
+	snprintf(path, sizeof(path), "%s/cgroup.procs", child);
+	snprintf(pid, sizeof(pid), "%d", getpid());
+	ok = ok && !cg_write(path, pid);
+	syscall(SYS_sched_getaffinity, 0, sizeof(want), &want);
+	nanosleep(&ts, NULL);
+	p = ok ? fork() : -1;
+	if (!p) {
+		syscall(SYS_sched_getaffinity, 0, sizeof(mask), &mask);
+		_exit(__builtin_popcountl(mask));
+	}
+	if (p > 0)
+		waitpid(p, &status, 0);
+	snprintf(path, sizeof(path), "%s/cgroup.procs", root);
+	cg_write(path, pid);
+	rmdir(child);
+	umount(root);
+	CHECK(ok && p > 0 && WIFEXITED(status) && WEXITSTATUS(status) == __builtin_popcountl(want) &&
+	      __builtin_popcountl(want) == online,
+	      "cpuset fork: %ld CPUs; parent's mask %#lx, a child's in a cgroup2 cpuset has %d CPUs",
+	      online, want, WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+}
+
 /*
  * Pins the calling thread of a cross-CPU check (thread id of 0..3) to CPU
  * id % online and returns its old mask (0: one CPU online, nothing done).
@@ -5070,6 +5134,7 @@ int main(int argc, char **argv)
 		uaccess_checks();
 		fb_checks();
 		smp_checks();
+		cpuset_fork_checks();
 		lse_smp_checks();
 		excl_smp_checks();
 		move_checks();
@@ -5199,6 +5264,7 @@ int main(int argc, char **argv)
 	fb_checks();
 	park_checks();
 	smp_checks();
+	cpuset_fork_checks();
 	lse_smp_checks();
 	excl_smp_checks();
 	move_checks();

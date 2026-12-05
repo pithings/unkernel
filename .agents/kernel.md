@@ -49,8 +49,8 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
   maps left out with it, the `folio_ref_add()` skip, `drop_caches()`
   for callers in the kernel), `BPF_CGDEV_ONLY` (a bpf(2) for cgroup
   device filters only), 9p `metatimeout`, the kthread park
-  points, the random vmfork reseed, the sched, kthread, workqueue and
-  csd hooks for tasks that stay on their CPU, the `cond_resched()` poll, the switch for NET_DEVMEM, the
+  points, the random vmfork reseed, the sched, cpuset fork, kthread,
+  workqueue and csd hooks for tasks that stay on their CPU, the `cond_resched()` poll, the switch for NET_DEVMEM, the
   configurable default conntrack hash size and number of dummy
   devices, the switches for
   DRM_PANEL_BRIDGE, DRM_DDC and DRM_HDMI_INFOFRAMES, the virtio-gpu

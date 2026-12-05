@@ -73,7 +73,11 @@ the arch side is in process.c). `thread.stack_cpu` is the CPU whose host
 holds the task's stack. `__ret_from_fork()` holds the task there with
 `migrate_disable()` from its first run, which the scheduler honours
 everywhere (`cpus_ptr` becomes that CPU once it switches out;
-`sched_getaffinity()` still shows the user's mask). A fork child starts
+`sched_getaffinity()` still shows the user's mask). Nothing may take
+`cpus_ptr` for the task's affinity: `cpuset_fork()` gave a child in its
+parent's cpuset (not the root one) the parent's `cpus_ptr`, so under
+systemd every process had one CPU (`nproc` 1); its own patch (cgroup/cpuset)
+gives it `cpus_mask`, kwtest's `cpuset fork:`. A fork child starts
 unheld (`copy_thread()` resets the copied hold), so new tasks spread at
 fork. A held task is let go (`sched_stay_release()`, kernel/sched/core.c:
 `migrate_enable()`, plus a move to an allowed CPU if its affinity excludes
