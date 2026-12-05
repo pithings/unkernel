@@ -380,6 +380,8 @@ export class Kernel {
 	onStage: (stage: BootStage, detail?: MemoryStage | ExitResult) => void;
 	/** Settles with the first exit (halt, panic, trap, fatal, stop). */
 	exited: Promise<ExitResult>;
+	/** Aborted at the exit ("the kernel has ended (reason)"): the signal a held snapshot's hold gets. */
+	exitSignal: AbortSignal;
 	/** Record the exit (the first one wins). */
 	exit!: (res: ExitResult) => void;
 	/** The exit, once there is one. */
@@ -502,6 +504,9 @@ export class Kernel {
 			try { this.onStage("exit", res); } catch {}
 			r(res);
 		}));
+		const exit = new AbortController();
+		this.exitSignal = exit.signal;
+		void this.exited.then((res) => exit.abort(new Error(`the kernel has ended (${res.reason})`)));
 		this.stats = { switches: 0, idles: 0, yields: 0 };
 		this.block = new BlockHost(this, opts.disks ?? []);
 		const smp = WebAssembly.Module.imports(opts.module).some((i) => i.module === "unkernel" && i.name === "wasm_cpu_start");
@@ -1105,16 +1110,24 @@ export class Kernel {
 		}
 		cancel();
 		if (w.hold && !this.result) {
-			// Stored: no timeout from here on; the hold's own decision, or the kernel's end.
-			const ended = new AbortController();
-			void this.exited.then((r) => ended.abort(new Error(`the kernel has ended (${r.reason})`)));
-			const exited = this.exited.then(() => "ended" as const);
+			// Stored: no timeout from here on; the hold's own decision, or the kernel's end. A reaction on
+			// `exited` here would keep this snapshot until the exit, so the listener goes once the hold decides.
+			const signal = this.exitSignal;
+			let ended = (): void => {};
 			let how: string;
 			try {
-				how = String(await Promise.race([Promise.resolve().then(() => w.hold!(snap, ended.signal)), exited]));
+				how = String(await Promise.race([
+					Promise.resolve().then(() => w.hold!(snap, signal)),
+					new Promise<"ended">((resolve) => {
+						ended = () => resolve("ended");
+						signal.addEventListener("abort", ended, { once: true });
+					}),
+				]));
 			} catch (e) {
 				this.log(`[host] snapshot: the hold failed (${(e as Error)?.message ?? e}); stopping at the snapshot`);
 				how = "stop";
+			} finally {
+				signal.removeEventListener("abort", ended);
 			}
 			if (how === "continue" && !this.result) {
 				this.#leaveHold(heldAt);

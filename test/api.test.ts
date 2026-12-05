@@ -291,6 +291,26 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		assert.equal(memory.deref(), undefined, "the stopped kernel's memory is still reachable");
 	});
 
+	// A page that suspends after every change takes a held snapshot each time: one that went on must leave nothing behind.
+	test("snapshot({ commit, hold }) that goes on leaves its snapshot to the garbage collector while the kernel runs", async () => {
+		setFlagsFromString("--expose-gc");
+		const gc = runInNewContext("gc") as () => void;
+		// No vsock: snapshot() would refuse while kwtty's packets are in flight.
+		const vm = await createKernel({ kernel: testKernel, cpus: testCpus, vsock: false, log: () => {}, onProgress: () => {} });
+		try {
+			await screen(vm).waitFor(PROMPT);
+			const held: Array<WeakRef<Uint8Array>> = [];
+			for (let i = 0; i < 2; i++) await vm.snapshot({ commit: (s) => { held.push(new WeakRef(s.memory)); }, hold: () => "continue" });
+			for (let i = 0; i < 50 && held.some((r) => r.deref()); i++) {
+				await new Promise((r) => setTimeout(r, 20));
+				gc();
+			}
+			assert.equal(held.filter((r) => r.deref()).length, 0, "a held snapshot's memory is still reachable");
+		} finally {
+			await vm.stop({ reason: "test over" });
+		}
+	});
+
 	test("worker mode: exit codes (restart, panic)", async (t) => {
 		await Promise.all([
 			(async () => {
