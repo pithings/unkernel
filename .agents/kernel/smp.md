@@ -32,10 +32,40 @@ The host side: js.md, CPU threads.
   word, and a secondary's host checks that it reads 2 before it
   instantiates.
 - Per-CPU memory is percpu-km (mm/Kconfig allows `NEED_PER_CPU_KM` on SMP
-  with `VMALLOC_FLAT`) with the generic `setup_per_cpu_areas()`. Spinlocks
-  are asm-generic's ticket locks with the wait out of line, taken out of
-  turn by default (Waiting for another CPU); rwlocks are queued
-  (`ARCH_USE_QUEUED_RWLOCKS`); RCU is TREE_RCU.
+  with `VMALLOC_FLAT`) with the generic `setup_per_cpu_areas()`. A chunk
+  is one block of CPUs x unit pages. `pcpu_alloc()` first makes it with
+  GFP_NOIO under `pcpu_alloc_mutex`, which cannot compact, so once the
+  page cache fills memory no free block of that order may be left. When
+  that fails and the caller allows IO and FS, the block is taken outside
+  the mutex with `alloc_contig_pages()`, which isolates an aligned range,
+  drops its clean page cache and migrates the rest; such a chunk is freed
+  with `free_contig_range()`, and the patch selects MEMORY_ISOLATION for
+  it. If the range fails too, the chunks are searched once more before the
+  allocation fails. A work item keeps one spare chunk made ahead: it runs
+  at boot and when an allocation takes the last free chunk, and tries the
+  free lists before a range (mm/percpu-km.c). Range isolation checks whole
+  pageblocks, so `kw_smp.config` makes them small (config.md). Measured
+  2026-12-04/05 (3 runs per CPU count and load; up to 1500 pods, each a
+  memory cgroup holding a process in its own mount and network namespace,
+  made while a loop rereads more than RAM from the files of a vfat disk or
+  from the raw disk): with only the GFP_NOIO attempt the runs made 1149,
+  1250-1499 and 1500 pods (files) and 991, 1500 and 1500 (raw disk) at 4
+  CPUs, 119-684 and 715-1007 at 8, and 3-17 and 249-399 at 16; with the
+  range path and the spare, 4 and 8 CPUs make 1500 pods in every run, and
+  16 CPUs make 1500 with files. Two limits remain, both seen only at 16
+  CPUs. The chunk's metadata is one 128 KiB `__vmalloc()` at every CPU
+  count, physically contiguous with VMALLOC_FLAT, and can fail under the
+  same load (seen at 1277 and 1436 pods with files). And Linux allocates a
+  block device's page cache unmovable (`GFP_USER`, block/bdev.c), so under
+  the raw-disk reread most pageblocks turn Unmovable, slab and page tables
+  reach every range, and `alloc_contig_pages()` fails (1426-1472 pods, 5
+  of 5 runs). The slowest pod took 40-80 ms (30-60 ms without). The spare
+  chunk costs 256 KiB, 512 KiB and 1 MiB at 4, 8 and 16 CPUs. At 2 CPUs,
+  where a chunk (128 KiB) is smaller than a pageblock, one run per page
+  cache made 1500 pods.
+- Spinlocks are asm-generic's ticket locks with the wait out of line,
+  taken out of turn by default (Waiting for another CPU); rwlocks are
+  queued (`ARCH_USE_QUEUED_RWLOCKS`); RCU is TREE_RCU.
 - Parking and snapshots work (a rendezvous of every CPU in the idle loop,
   led by CPU 0; a restore starts every CPU's idle task again and needs the
   snapshot's CPU count: parking.md, SMP).

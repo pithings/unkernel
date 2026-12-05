@@ -159,6 +159,32 @@
   load, attach, query, deny and detach, the conntrack table, a VXLAN link
   (2026-11-30, LLVM 22.1.8 and Binaryen 133). Runtime cost (memcg
   charging) is not measured.
+- percpu-km's SMP chunks (smp.md), in the SMP kernel only, so the UP
+  kernel stays as it is: MEMORY_ISOLATION, which the km-on-SMP patch
+  selects for `NEED_PER_CPU_KM` with SMP, VMALLOC_FLAT and COMPACTION,
+  CONTIG_ALLOC, which follows (`alloc_contig_pages()`), and
+  `PAGE_BLOCK_MAX_ORDER=6` in `kw_smp.config`: pageblocks of 256 KiB
+  instead of 4 MiB. `kw_smp.config` also lists `CONTIG_ALLOC=y`: without
+  it the new code builds to empty stubs, so the build stops there if the
+  select ever stops turning it on. Range isolation refuses a range when
+  an unmovable page lies anywhere in its pageblocks
+  (mm/page_isolation.c), and an unmovable allocation that falls back to
+  a movable pageblock claims the whole block only when half of it is free
+  or alike (mm/page_alloc.c). So with the page cache filling RAM and
+  4 MiB blocks, slab and page-table pages land in every block and no
+  chunk can be isolated; 256 KiB blocks keep them grouped. With the
+  km-on-SMP code they serve, the SMP `vmlinux32.wasm` grows 12,398 bytes
+  (10,239,193 to 10,251,591; the pageblock line alone 1,345) and the
+  bundle 15,485 bytes (13,074,639 to 13,090,124), +7,447 gzip -9
+  (4,981,476 to 4,988,923). MemTotal after boot is 4 to 8 kB lower at
+  2 GiB (2026-12-04, LLVM 22.1.8 and Binaryen 133). A chunk taken this
+  way costs a scan for a range, a drain of every CPU's page lists and the
+  migration of the range's pages, outside `pcpu_alloc_mutex`. In a debug
+  build of this code (2026-12-04, smp.md's load at 4 to 16 CPUs, 5 runs)
+  the spare chunk was ready 0.8 to 1.8 ms on average after an allocation
+  took the last free one, and 54 ms at most; a scan that found no range
+  in the whole zone took under 1 ms. What 256 KiB blocks change for other
+  large allocations is not measured (THP is off).
 - `FRAME_WARN=3072`: clang's wasm backend gives each variadic call its own
   16-byte stack slot (`snmp_seq_show` 2304 bytes, all others under 1024).
   The kernel builds without warnings; keep it that way.
