@@ -675,6 +675,28 @@ guest's 127.0.0.1 at the URL's port; the host name only goes into the
 listening on port 8000. `fetchOver(connect, url, init)` is the same client
 over any byte stream.
 
+`websocketOver(connect, url, options)` opens a WebSocket connection to a
+server on the guest's loopback, without an external network:
+
+```js
+import { websocketOver } from "unkernel";
+
+const ws = await websocketOver(
+  (port, options) => vm.connect(port, options),
+  "ws://localhost:8000/ws",
+);
+
+await ws.send("hello");
+for await (const message of ws.messages) {
+  console.log(message); // string for text, Uint8Array for binary
+}
+console.log(await ws.closed);
+```
+
+Call `ws.close()` to initiate closing. Options include subprotocols,
+headers, a connection abort signal, and message-size and close-timeout
+limits. TLS and WebSocket extensions are not supported.
+
 ### Share memory
 
 ```js
