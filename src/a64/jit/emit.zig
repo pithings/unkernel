@@ -669,7 +669,7 @@ fn genFp(r: std.Random, out: []u32, pc: u64) usize {
         6, 7, 8 => out[0] = 0x1e20_0800 | ftype | (vm << 16) | (r.uintLessThan(u32, 4) << 12) | (vn << 5) | vd, // fmul, fdiv, fadd, fsub
         9 => out[0] = 0x1e20_4800 | ftype | (vm << 16) | (r.uintLessThan(u32, 4) << 12) | (vn << 5) | vd, // fmax, fmin, fmaxnm, fminnm
         10 => out[0] = 0x1f00_0000 | ftype | (r.uintLessThan(u32, 2) << 21) | (vm << 16) | (r.uintLessThan(u32, 2) << 15) | (v.reg(r) << 10) | (vn << 5) | vd, // fmadd, fmsub, fnmadd, fnmsub
-        11 => out[0] = 0x1e20_4000 | ftype | (r.uintLessThan(u32, 4) << 15) | (vn << 5) | vd, // fmov, fabs, fneg, fsqrt
+        11 => out[0] = 0x1e20_4000 | ftype | ((if (r.boolean()) r.uintLessThan(u32, 4) else 8 + r.uintLessThan(u32, 4)) << 15) | (vn << 5) | vd, // fmov, fabs, fneg, fsqrt, frint
         12 => out[0] = if (r.boolean()) 0x1e62_4000 | (vn << 5) | vd else 0x1e22_c000 | (vn << 5) | vd, // fcvt sD, dN / dD, sN
         13 => out[0] = 0x1e20_1000 | ftype | (r.uintLessThan(u32, 256) << 13) | vd, // fmov (immediate)
         14 => { // fcsel after a compare
@@ -832,6 +832,29 @@ fn genXzrLoad(r: std.Random, out: []u32, pc: u64) usize {
 test "a64 jit: generic, loads into XZR" {
     try kt.kind(.generic, genXzrLoad, .{});
     try kt.kind(.generic, genXzrLoad, .{ .warm_tlb = true, .seed = 2, .words = 60 });
+}
+
+fn genFrint(r: std.Random, out: []u32, pc: u64) usize {
+    _ = pc;
+    const dbl = r.boolean();
+    const edge = r.uintLessThan(usize, 12);
+    const singles = [_]u32{ 0, 0x8000_0000, 1, 0x8000_0001, 0x3f00_0000, 0xbf00_0000, 0x3fc0_0000, 0xbfc0_0000, 0x7f80_0000, 0xff80_0000, 0x7fc0_0001, 0x7f80_0001 };
+    const doubles = [_]u64{ 0, 0x8000_0000_0000_0000, 1, 0x8000_0000_0000_0001, 0x3fe0_0000_0000_0000, 0xbfe0_0000_0000_0000, 0x3ff8_0000_0000_0000, 0xbff8_0000_0000_0000, 0x7ff0_0000_0000_0000, 0xfff0_0000_0000_0000, 0x7ff8_0000_0000_0001, 0x7ff0_0000_0000_0001 };
+    const bits_value: u64 = if (dbl) doubles[edge] else singles[edge];
+    const top: u32 = @intCast(bits_value >> (if (dbl) @as(u6, 48) else 16));
+    const low: u32 = @intCast(bits_value & 0xffff);
+    const fc: u32 = (r.uintLessThan(u32, 8) << 6) | (r.uintLessThan(u32, 2) << 9);
+    out[0] = 0xd2a0_0009 | (fc << 5);
+    out[1] = 0xd51b_4409;
+    out[2] = (if (dbl) @as(u32, 0xd2e0_0009) else 0xd2a0_0009) | (top << 5);
+    out[3] = 0xf280_0009 | (low << 5);
+    out[4] = (if (dbl) @as(u32, 0x9e67_0000) else 0x1e27_0000) | (9 << 5);
+    out[5] = 0x1e24_4000 | (if (dbl) @as(u32, 1) << 22 else 0) | (r.uintLessThan(u32, 4) << 15) | r.uintLessThan(u32, 2);
+    return 6;
+}
+
+test "a64 jit: generic, scalar rounding" {
+    try kt.kind(.generic, genFrint, .{ .rounds = 400, .words = 48 });
 }
 
 test "a64 jit: generic, scalar FP fast paths" {

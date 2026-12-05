@@ -416,8 +416,8 @@ Open:
   of V registers, AES, PMULL, SHA1, SHA256 and SHA512 (vec.zig); the
   other generic ops (among them the scalar AdvSIMD FP forms, pairwise and
   across-lanes FP, FMULX, FABD, FACGE/FACGT, the reciprocal estimates and
-  steps, FRINT*, the other FCVT* and, without fused multiply-adds, the 2D
-  FMLA/FMLS, and conversions)
+  steps, FRINT* but scalar FRINTN/P/M/Z, the other FCVT* and, without
+  fused multiply-adds, the 2D FMLA/FMLS, and conversions)
   are calls of the reference interpreter through the kernel's function
   table, with the module's registers spilled around them (2026-11-24).
   Exclusives, LDAR/STLR and the LSE atomics are inline too, with wasm
