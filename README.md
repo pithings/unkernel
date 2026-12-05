@@ -1068,7 +1068,8 @@ Thanks to:
   [LZ4](https://github.com/lz4/lz4) and [Zstandard](https://github.com/facebook/zstd).
 - [wland](https://github.com/pithings/wland), the Wayland compositor that
   brings the guest's windows to the page, and [wterm](https://wterm.dev/),
-  the page's terminals.
+  the page's terminals, with [Ghostty](https://ghostty.org/)'s terminal
+  emulation.
 - [Zig](https://ziglang.org/), [LLVM](https://llvm.org/) and
   [Binaryen](https://github.com/WebAssembly/binaryen), which build it;
   [React](https://react.dev/), [Tailwind CSS](https://tailwindcss.com/),

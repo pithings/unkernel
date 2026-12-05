@@ -5,12 +5,13 @@
 // (no npm dependencies; see lib.mjs).
 //
 //   node web/test/headless.mjs [--dev] [--chrome /path/to/chrome]
-//        [--shots DIR] [--only desktop,mobile,nojspi,fetch404,modfail,lowmem] [--lan-ip A.B.C.D] [--verbose]
+//        [--shots DIR] [--only NAME,...] [--lan-ip A.B.C.D] [--verbose]
 //
 // Runs against the built output (web/.output, `pnpm build:web` first), or
 // with --dev against the Vite dev server.
 //
 // Scenarios:
+//   term-copy, term-copy-resume, term-fallback: Ghostty integration (ghostty.mjs).
 //   desktop   1440x900 on http://127.0.0.1 (a secure context): boot to the
 //             shell prompt, run a command, check that kwemu's JIT tier
 //             compiled hot code (KW.jitStats()), check cross-origin
@@ -42,13 +43,13 @@
 // with class open while shown), and the console is terminal 0 (#term) in its
 // Terminal window.
 // Screenshots go to --shots (default: $TMPDIR/unkernel-shots).
+import { ghosttyScenarios } from "./ghostty.mjs";
 import { mkdirSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { findChrome, opt, openPage as open, sleep, startServer } from "./lib.mjs";
 
 const shots = opt("shots", path.join(process.env.TMPDIR ?? tmpdir(), "unkernel-shots"));
-const only = opt("only", "desktop,mobile,nojspi,fetch404,modfail,lowmem").split(",");
 mkdirSync(shots, { recursive: true });
 
 function lanIp() {
@@ -116,6 +117,7 @@ const SYSTEM_OPEN = "document.getElementById('system')?.classList.contains('open
 // --- scenarios -----------------------------------------------------------------
 const envs = {};
 const scenarios = {
+	...ghosttyScenarios(`http://127.0.0.1:${port}/`),
 	async desktop(page) {
 		await page.emulate(DESKTOP);
 		const t0 = performance.now();
@@ -407,6 +409,7 @@ const scenarios = {
 	},
 };
 
+const only = opt("only", Object.keys(scenarios).join(",")).split(",");
 let failed = 0;
 try {
 	console.log(`chrome: ${chromePath}\nserver: ${server.kind}, http://127.0.0.1:${port}/ (LAN ${lan ?? "none found"})\nscreenshots: ${shots}`);

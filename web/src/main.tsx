@@ -16,6 +16,7 @@ import { initDrop } from "./drop.ts";
 import { KW } from "./kw.ts";
 import { previewEscape } from "./preview.ts";
 import { checkSupport } from "./sdk.ts";
+import { coreWithin, newCore } from "./termcore.ts";
 import { initTheme } from "./themes/index.ts";
 import { browser, createUi } from "./ui.ts";
 
@@ -105,6 +106,10 @@ if (ui.state() !== "error") {
 	// Fetched while the preflight runs (it has no side effects until start()); its failure counts only once the preflight passed.
 	const boot = import("./boot.ts");
 	boot.catch(() => {});
+	// The console's emulation core, Ghostty's (termcore.ts; never rejects: wterm's built-in one then),
+	// fetched while the preflight runs; the console waits CORE_WAIT_MS at most for it once the boot module is in.
+	const core0 = newCore();
+	const CORE_WAIT_MS = 10000;
 	preflight().then(async (ok) => {
 		if (!ok) return;
 		ui.bootStep("Loading");
@@ -120,6 +125,6 @@ if (ui.state() !== "error") {
 			return;
 		}
 		clearTimeout(timer);
-		mod.start();
+		mod.start(await coreWithin(core0, CORE_WAIT_MS));
 	}, (e: Error) => ui.fail("preflight", `Feature check crashed: ${e.message}`, e.stack));
 }
