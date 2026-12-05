@@ -21,6 +21,8 @@ net-dummy-let-the-number-of-default-devices-be-confi.patch
 drm-bridge-let-DRM_PANEL_BRIDGE-be-turned-off.patch
 drm-let-a-kernel-leave-out-I2C-DRM_DDC.patch
 drm-let-a-kernel-leave-out-the-HDMI-infoframe-librar.patch
+drm-drm_crtc-ensure-dma_fence_ops-remain-valid-durin.patch
+drm-drm_crtc-fix-race-with-dma_fence_signal-in-get_d.patch
 drm-virtio-Recalculate-ignore_damage_clips-on-every-.patch
 drm-virtio-preserve-damage-clips-for-rendered-resour.patch
 drm-virtio-wait-up-to-30-s-for-a-capset-and-killably.patch

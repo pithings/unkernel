@@ -28,8 +28,8 @@ branch `wasm-7.0`); nothing is fetched from that fork. The first two
 patches (the arch panic hook, modpost on Wasm) are his as they were, and
 the arch patch, which keeps about a quarter of its lines from his port,
 names him in a `Co-developed-by` trailer (keep it when rewording that
-patch). The virtio-gpu damage-clip backports keep their upstream author,
-the BPF arena patch is Greg Bell's (from unLAB), the FUSE readdir patch
+patch). The drm_crtc fence and virtio-gpu damage-clip backports keep
+their upstream author, the BPF arena patch is Greg Bell's (from unLAB), the FUSE readdir patch
 is minchenlee's, and every other patch
 is Pooya Parsa's (set `user.name` and `user.email` in the kernel tree,
 so new commits are too).
@@ -53,8 +53,8 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
   csd hooks for tasks that stay on their CPU, the `cond_resched()` poll, the switch for NET_DEVMEM, the
   configurable default conntrack hash size and number of dummy
   devices, the switches for
-  DRM_PANEL_BRIDGE, DRM_DDC and DRM_HDMI_INFOFRAMES, the virtio-gpu
-  damage-clip backports and capset wait); the arch (everything in
+  DRM_PANEL_BRIDGE, DRM_DDC and DRM_HDMI_INFOFRAMES, the drm_crtc fence
+  backports, the virtio-gpu damage-clip backports and capset wait); the arch (everything in
   `arch/wasm` but its configs, with hvc_wasm: UP and SMP, the arm64 user
   ABI, parking and snapshots, pc sampling); each driver, with its SMP
   part (kwblk, kwnet, kwfb, kwinput, sysrq, kwsnd, kwcam, kwvsock, kwshm,
