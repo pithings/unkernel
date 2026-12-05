@@ -159,6 +159,7 @@ static int failures;
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <linux/landlock.h>
 #include <sys/prctl.h>
 #include <elf.h>
 #include <sys/ptrace.h>
@@ -1977,6 +1978,60 @@ static void seccomp_checks(void)
 	      WIFEXITED(status) ? WEXITSTATUS(status) : 0x100 | WTERMSIG(status),
 	      WIFSIGNALED(st_kill) && WTERMSIG(st_kill) == SIGSYS ? "ok" : "BAD",
 	      c == 'w' && WIFSIGNALED(st_strict) && WTERMSIG(st_strict) == SIGKILL ? "ok" : "BAD");
+}
+
+/*
+ * Landlock, in a child: the ABI is 3 or later (it handles truncate), and a
+ * ruleset that handles reading and writing files, with a rule that allows
+ * reading under /, leaves a read working and denies creating a file in a
+ * directory of the test's own (EACCES).
+ */
+static void landlock_checks(void)
+{
+	long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+	char dir[] = "/tmp/kwtest-landlock.XXXXXX", file[sizeof(dir) + 2];
+	int status = -1;
+	pid_t pid;
+
+	if (abi < 3) {
+		CHECK(0, "landlock: ABI %ld (%s), need 3 or later", abi, abi < 0 ? strerror(errno) : "too old");
+		return;
+	}
+	if (!mkdtemp(dir)) {
+		CHECK(0, "landlock: mkdtemp: %s", strerror(errno));
+		return;
+	}
+	snprintf(file, sizeof(file), "%s/f", dir);
+	pid = fork();
+	if (pid == 0) {
+		struct landlock_ruleset_attr ra = {
+			.handled_access_fs = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR |
+					     LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_MAKE_REG |
+					     LANDLOCK_ACCESS_FS_TRUNCATE,
+		};
+		struct landlock_path_beneath_attr pb = {
+			.allowed_access = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR,
+			.parent_fd = open("/", O_PATH | O_CLOEXEC),
+		};
+		int rs = syscall(SYS_landlock_create_ruleset, &ra, sizeof(ra), 0);
+
+		if (rs < 0 || syscall(SYS_landlock_add_rule, rs, LANDLOCK_RULE_PATH_BENEATH, &pb, 0) ||
+		    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || syscall(SYS_landlock_restrict_self, rs, 0))
+			_exit(1);
+		if (open("/", O_RDONLY | O_DIRECTORY) < 0)
+			_exit(2);
+		if (open(file, O_WRONLY | O_CREAT, 0600) >= 0 || errno != EACCES)
+			_exit(3);
+		_exit(0);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid)
+		CHECK(0, "landlock: %s: %s", pid < 0 ? "fork" : "waitpid", strerror(errno));
+	else
+		CHECK(WIFEXITED(status) && !WEXITSTATUS(status), "landlock: ABI %ld, read allowed and create denied %s (%#x)",
+		      abi, WIFEXITED(status) && !WEXITSTATUS(status) ? "ok" : "BAD",
+		      WIFEXITED(status) ? WEXITSTATUS(status) : 0x100 | WTERMSIG(status));
+	unlink(file);
+	rmdir(dir);
 }
 
 /*
@@ -5186,6 +5241,7 @@ int main(int argc, char **argv)
 #ifdef __aarch64__
 	config_checks();
 	seccomp_checks();
+	landlock_checks();
 	ptrace_checks();
 	net_config_checks();
 	uaccess_checks();

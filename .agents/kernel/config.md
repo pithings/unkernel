@@ -159,6 +159,17 @@
   load, attach, query, deny and detach, the conntrack table, a VXLAN link
   (2026-11-30, LLVM 22.1.8 and Binaryen 133). Runtime cost (memcg
   charging) is not measured.
+- Landlock with the LSM framework (SECURITY, SECURITY_LANDLOCK; the
+  `.config` gains SECURITY_PATH, SECURITY_NETWORK and INTEGRITY with them,
+  and LSM keeps its default list, of which only landlock is built): sandbox
+  runtimes that confine their own workloads need it, such as OpenShell's
+  `openshell-sandbox`, which requires ABI 3 or later; with it, that
+  runtime's `capability-probe` qualifies in the guest (Landlock, seccomp
+  user notification with ADDFD, task memory, socket confinement). kwtest's
+  `landlock:` check. +81,121 bytes lowered (8,926,238 to 9,007,359),
+  +25,581 gzip -n -9 (2,990,499 to 3,016,080), +106,370 wasm64, 16 KiB less
+  RAM available at boot at 2 GiB, no new imports (2026-11-30, LLVM 22.1.8
+  and Binaryen 133).
 - `FRAME_WARN=3072`: clang's wasm backend gives each variadic call its own
   16-byte stack slot (`snmp_seq_show` 2304 bytes, all others under 1024).
   The kernel builds without warnings; keep it that way.
