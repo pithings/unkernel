@@ -110,7 +110,7 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
 warns if they differed, so a header change also needs a kernel commit and
 a patch re-export.
 
-- `KW_ABI_VERSION` is 4. `tlb.c` compares it with `kw_abi_version()` at
+- `KW_ABI_VERSION` is 5. `tlb.c` compares it with `kw_abi_version()` at
   boot and panics on a mismatch. Bump it in both copies on any change to
   the layout or the semantics; the header describes the current contract
   only. A new `KW_ISA_*` bit is an ABI change; implementing an extension
@@ -394,7 +394,7 @@ MTE, PAC, BTI, GCS or POE.
 - Features (cpu.c): AT_HWCAP is FP | ASIMD | CPUID (kwemu answers the ID
   registers; `KW_HWCAP_CPUID`) | the KW_ISA_* features `kw_set_isa()`
   enabled: AES, PMULL, SHA1, SHA2, CRC32 (HWCAP bits 3 to 7), LSE
-  (HWCAP_ATOMICS, bit 8, listed as `atomics`), SHA3 (bit 17), SHA512 (bit
+  (HWCAP_ATOMICS, bit 8, listed as `atomics`), JSCVT (bit 13), SHA3 (bit 17), SHA512 (bit
   21). The `/proc/cpuinfo` `Features` line lists the same names in HWCAP
   order, with arm64's other fields for kwemu's MIDR_EL1 (implementer 0x00,
   architecture 8, variant 0x0, part 0x000, revision 0) and BogoMIPS from
