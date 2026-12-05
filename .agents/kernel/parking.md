@@ -12,11 +12,12 @@ kernel (SMP, below).
 
 - **Trigger**: a write to `/proc/kwpark` (asynchronous: the writer parks
   too) wakes `kwparkd`. Reading it gives `requests N done N result R users
-  U kthreads K us T blocker comm[pid]:state free F drop D` (the last cycle's
-  counts, request-to-resume time, for a restore from kwparkd's restore
-  work on, the task that blocked it, `-` if none, the free pages its
-  snapshot left out, 0 if it took none, and the µs its sync and cache drop
-  took, which T leaves out; 0 without them).
+  U kthreads K us T blocker comm[pid]:state free F drop D wiped W` (the
+  last cycle's counts, request-to-resume time, for a restore from
+  kwparkd's restore work on, the task that blocked it, `-` if none, the
+  free pages its snapshot left out, 0 if it took none, the µs its sync
+  and cache drop took, which T leaves out, 0 without them, and for a
+  restore the MADV_WIPEONFORK ranges it wiped, below).
 - **Phases**: user tasks first (`kw_park_users`), while kernel threads still
   run, so a user task in a D-state wait for a journal commit or writeback
   finishes it; on SMP, until busy workqueue workers are idle (Settling,
@@ -122,8 +123,9 @@ kernel (SMP, below).
   resumes only kwparkd. kwparkd steps the realtime clock to the host's
   (`do_settimeofday64`), reseeds the RNG (`add_vmfork_randomness()`, built
   for KW_PARK by the generic random patch, so that two restores of one
-  snapshot differ), runs the park restore notifiers and then resumes
-  everything else. A parked task woken before that (a timer, a work item
+  snapshot differ), wipes every MADV_WIPEONFORK range (below), runs the
+  park restore notifiers and then resumes everything else. A parked task
+  woken before that (a timer, a work item
   queued meanwhile) has no stack left to resume: the mark makes it start
   on a fresh one, where `kw_park_resume()` sees it still `KW_PARK_PARKED`
   and waits until kwparkd resumes it, as in `kw_park_self()`. The host
@@ -131,6 +133,23 @@ kernel (SMP, below).
   continue from the saved value. On UP, restarting the idle task at
   `cpu_startup_entry()` is fine with TINY_RCU and no CPU_IDLE or
   CONTEXT_TRACKING_IDLE; SMP restarts it exactly (SMP, below).
+- **Wipe on fork at restore** (`kw_park_wipe_on_fork()`): every machine
+  restored from one snapshot runs its processes on, as a fork's children
+  do, so kwparkd gives each MADV_WIPEONFORK range the child's empty slate
+  (`zap_vma()` in each mm under the mmap read lock, as `dup_mmap()` leaves
+  it in a child; the mm of any live thread, so a process whose main thread
+  exited is not missed): the next read sees zeros. Random generators that keep
+  their state in process memory detect a fork that way and then reseed
+  from the kernel, which the restore has just reseeded: BoringSSL's fork
+  flag page, glibc's getrandom states. Without it every restore of one
+  snapshot repeated the same TLS ClientHello random and key shares from a
+  BoringSSL client (2026-11-24). No mmap lock can be held there (user
+  tasks park outside the kernel, kernel threads at lock-free park points).
+  `/proc/kwpark` counts the ranges (`wiped W`); the console gets no line.
+  Not reached: a random call half done at the
+  snapshot (it finishes from the old state), generators that detect a
+  fork otherwise (bionic's arc4random compares the pid), keys made before
+  the snapshot.
 - **Restore notifiers** (`kw_park_register_restore_notifier()`,
   linux/kw_park.h) are for a driver whose host side did not survive. They
   run while every other task is parked, so they must not wait for one.
