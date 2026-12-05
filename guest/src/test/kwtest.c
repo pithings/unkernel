@@ -3519,7 +3519,9 @@ static void fb_checks(void)
  * read, poll, nanosleep, futex and epoll_wait, or run hot() in user mode,
  * while this process requests cycles through /proc/kwpark (and is parked
  * itself while it waits). Interrupted sleeps must restart transparently;
- * only epoll_wait may return EINTR (as after SIGSTOP and SIGCONT).
+ * only epoll_wait may return EINTR (as after SIGSTOP and SIGCONT). This
+ * process also holds a PSI trigger, whose kernel thread (psimon) must park
+ * with the rest.
  */
 struct park_info {
 	unsigned req, done, users, kthreads;
@@ -3640,11 +3642,12 @@ static int park_child(int kind, int rfd, volatile int *shared, volatile int *ein
 static void park_checks(void)
 {
 	struct park_info p = { 0 }, first;
-	int fds[PK_N][2], st[PK_N], bad_cycles = 0, ok_children = 0, i, n = 0;
+	int fds[PK_N][2], st[PK_N], bad_cycles = 0, ok_children = 0, i, n = 0, psi;
 	unsigned long long us_sum = 0, us_max = 0;
 	volatile int *shared;
 	pid_t pid[PK_N];
 	char wake[PK_N] = { 'r', 'p', 0, 0, 'e', 0 };
+	static const char trigger[] = "some 10000 500000";
 
 	if (park_read(&first)) {
 		CHECK(0, "park: no /proc/kwpark");
@@ -3658,6 +3661,13 @@ static void park_checks(void)
 		pid[i] = fork();
 		if (pid[i] == 0)
 			_exit(park_child(i, fds[i][0], &shared[0], &shared[1]));
+	}
+
+	/* A trigger written by root starts psimon (kernel/sched/psi.c). */
+	psi = open("/proc/pressure/cpu", O_RDWR | O_NONBLOCK);
+	if (psi >= 0 && write(psi, trigger, sizeof(trigger)) != sizeof(trigger)) {
+		close(psi);
+		psi = -1;
 	}
 
 	/* Let them block (or start computing), then park and resume 20 times. */
@@ -3687,10 +3697,14 @@ static void park_checks(void)
 		close(fds[i][0]);
 		close(fds[i][1]);
 	}
-	CHECK(!bad_cycles && ok_children == PK_N && p.users >= PK_N + 1 && p.kthreads > 0,
+	CHECK(!bad_cycles && ok_children == PK_N && p.users >= PK_N + 1 && p.kthreads > 0 && psi >= 0,
 	      "park: %d/20 cycles (%u user tasks, %u kernel threads, %llu us mean, %llu us max); "
-	      "read, poll, nanosleep, futex restarted, epoll_wait EINTR %d times, hot() in user mode: %d/%d children ok",
-	      n, p.users, p.kthreads, n ? us_sum / n : 0, us_max, shared[1], ok_children, PK_N);
+	      "read, poll, nanosleep, futex restarted, epoll_wait EINTR %d times, hot() in user mode: %d/%d children ok; "
+	      "PSI trigger %s",
+	      n, p.users, p.kthreads, n ? us_sum / n : 0, us_max, shared[1], ok_children, PK_N,
+	      psi >= 0 ? "held (psimon)" : "REFUSED");
+	if (psi >= 0)
+		close(psi);
 	munmap((void *)shared, 4096);
 }
 
