@@ -429,6 +429,8 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		if (spec.soundIn) soundIn = soundInSource(spec.soundIn, post);
 		if (spec.camera) camera = cameraSource(spec.camera, post);
 		if (spec.shared) shared = new SharedServer(spec.shared, post, (msg) => post({ t: "log", msg }));
+		const restore = spec.restore && receivedSnapshot(spec.restore);
+		spec.restore = undefined;
 		try {
 			vm = await createKernelOn({
 				defaultKernel: () => { throw new BootError("boot", "the worker was not told where the kernel is"); },
@@ -458,7 +460,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				consoleRing: spec.console,
 				flushOutput: flush,
 				consoleSize: spec.consoleSize,
-				restore: spec.restore && receivedSnapshot(spec.restore),
+				restore,
 				profile: spec.profile,
 				// The owner sends the size its display function returns; the kernel asks at the first open.
 				display: typeof displaySize === "object" ? () => displaySize as DisplaySize : displaySize,
@@ -489,6 +491,10 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			const message = (e as Error)?.message ?? String(e);
 			post({ t: "boot-error", stage, message: stage === "support" ? `in the kernel worker: ${message}` : message });
 			return;
+		} finally {
+			// The kernel's memory holds the snapshot now (or the boot failed): the copy goes, so a
+			// restored tab does not keep the machine's memory twice (the Kernel keeps the object).
+			if (restore) restore.memory = new Uint8Array(0);
 		}
 		instance = vm;
 		const shmDev = vm.kernel.shm;

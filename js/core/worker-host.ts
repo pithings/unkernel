@@ -1328,6 +1328,10 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 		}
 	}
 	if (tailscale) vm.attachTailscale(tailscale, (opts.net as NetSpec).tailscale?.guestAddress !== false);
+	// transferRestore with shared memory: given up as a transferred buffer would be (detached), so
+	// what keeps the caller's options does not keep the machine's memory a second time.
+	const m = opts.restore?.memory;
+	if (opts.transferRestore && typeof SharedArrayBuffer === "function" && m?.buffer instanceof SharedArrayBuffer) opts.restore!.memory = new Uint8Array(0);
 	await vm.started;
 	// Aborted after the worker's kernel started but before its "started" arrived here.
 	if (signal?.aborted) {

@@ -2939,7 +2939,7 @@ console.log(stdout.trim());
 		await assert.rejects(boot(t, { kernel: module, vsock: false, restore: snap, disks: [disk()], log: () => {} }), /was written after the snapshot/);
 	});
 
-	test("worker mode: snapshot() in the worker, resumed inline and in a worker (a 2 GiB memory is shared, not detached)", async (t) => {
+	test("worker mode: snapshot() in the worker, resumed inline and in a worker (a 2 GiB memory is shared, not detached; transferRestore drops the caller's view)", async (t) => {
 		const vm = await boot(t, { worker: true, vsock: false, log: () => {} });
 		assert.ok(vm instanceof sdk.WorkerKernel);
 		const a = screen(vm);
@@ -2958,8 +2958,10 @@ console.log(stdout.trim());
 		await b.waitFor(/inline-w-kept/);
 		await vm2.stop({ reason: "test" });
 
+		const shared = snap.memory;
 		const vm3 = await boot(t, { worker: true, vsock: false, restore: snap, transferRestore: true, log: () => {} });
-		assert.equal(snap.memory.byteLength, 2048 * 1048576, "a shared memory is posted as it is");
+		assert.equal(shared.byteLength, 2048 * 1048576, "a shared memory is posted as it is");
+		assert.equal(snap.memory.byteLength, 0, "transferRestore gives up the caller's view of it, as of a transferred one");
 		const c = screen(vm3);
 		vm3.write("echo worker-$X\n");
 		await c.waitFor(/worker-w-kept/);
