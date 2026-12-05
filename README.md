@@ -417,7 +417,10 @@ flow reaches `inner`: allow, refuse, or `{ host, port }` to send it
 elsewhere. On ports 443 and 80 it reads the name from the guest's TLS
 ClientHello (SNI) or HTTP `Host` first. That name is whatever the guest
 sent, so with `connectByName` the connection goes to the name that was
-checked rather than to the address the guest chose.
+checked rather than to the address the guest chose. `directBackend()` reaches
+the host's own networks too (its LAN, and a cloud instance's metadata
+service); `policyBackend(directBackend(), ({ host }) =>
+isPublicAddress(host), { sniff: {} })` allows the public internet only.
 
 ### Join a tailnet
 
