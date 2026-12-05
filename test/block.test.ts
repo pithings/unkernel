@@ -600,6 +600,20 @@ test("snapshots: FileDisk keeps its write generation in a sidecar file once a sn
 		const s1 = d.snapshotSeal().state;
 		const side = () => JSON.parse(fs.readFileSync(`${file}.kwsnap`, "utf8")) as { uid: string; gen: number };
 		assert.deepEqual(side(), { uid: d.uid, gen: 1 });
+		// Fail the metadata write twice, then let the same write succeed.
+		fs.renameSync(d.sidecar, d.sidecar + ".saved");
+		fs.mkdirSync(d.sidecar);
+		try {
+			assert.throws(() => new FileDisk(file), /EISDIR/);
+			for (let i = 0; i < 2; i++) {
+				assert.throws(() => d.write(B, [fill(2)]), /EISDIR/);
+				assert.equal(d.snapshotState().gen, s1.gen);
+				assert.equal(fs.readFileSync(file)[B], 0);
+			}
+		} finally {
+			fs.rmdirSync(d.sidecar);
+			fs.renameSync(d.sidecar + ".saved", d.sidecar);
+		}
 		d.write(B, [fill(2)]);
 		assert.equal(side().gen, 2, "stored before the data, on the first write after the seal");
 		d.write(2 * B, [fill(3)]);
