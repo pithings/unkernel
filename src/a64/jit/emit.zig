@@ -26,7 +26,8 @@
 //!                                  code (jitcore.zig, `I.sync`)
 //! `generic` ops (FP, AdvSIMD, system, exclusives, LSE, crypto: what the
 //! tier runs through the reference interpreter) become calls of
-//! `opexec.jitGeneric` through the kernel's function table, where the host
+//! `opexec.jitGeneric` (`opexec.jitFp` for the FP and AdvSIMD arithmetic
+//! groups) through the kernel's function table, where the host
 //! offers it (jitcore.zig, cap_table; else they are handed back): `generic`
 //! below; the frequent ones are translated inline (generic.zig). common.zig
 //! has the locals, slot access and Use helpers.
@@ -201,7 +202,8 @@ fn xzrLoad(o: Op) ?Op {
 }
 
 /// A `generic` op: the reference interpreter runs it (`opexec.jitGeneric`,
-/// called through env.table). It may read and write any register, so the
+/// or `opexec.jitFp` for the FP and AdvSIMD arithmetic groups, called
+/// through env.table). It may read and write any register, so the
 /// module's registers are written back before the call (the ones it
 /// writes; NZCV synced first) and loaded again after it (all it holds),
 /// and NZCV is exact afterwards. The call returns 0: retired, go on; 1: not
@@ -220,7 +222,9 @@ fn generic(e: *Emit, o: Op, at: At) void {
     e.get(jc.l_cpu);
     e.k64(o.aux());
     e.k64(at.pc);
-    e.callTable(@intFromPtr(&opexec.jitGeneric));
+    // FP and AdvSIMD arithmetic: straight into their group file (jitFp)
+    const g = @import("../decode.zig").route(@truncate(o.aux()));
+    e.callTable(if (g == .fp or g == .simd_arith) @intFromPtr(&opexec.jitFp) else @intFromPtr(&opexec.jitGeneric));
     e.set(cm.l_t);
     e.x.stale = true;
     alu.exactNow(e);
@@ -841,6 +845,80 @@ fn genXzrLoad(r: std.Random, out: []u32, pc: u64) usize {
         else => 0x5800_0000 | (r.uintLessThan(u32, 64) << 5) | 31, // ldr xzr, literal
     };
     return 2;
+}
+
+/// Scalar FP forms off their fast paths (generic.zig `fpSlow`, through
+/// opexec.jitFp) over V0..V5 holding mostly NaN, infinite and tiny values
+/// (vec.specialFp, FMOV): FADD, FSUB, FMUL, FDIV, FNMUL, FMAX/FMIN(NM),
+/// FSQRT, FMADD/FMSUB/FNMADD/FNMSUB, FRINT*, FCVT (S to D, D to S), FCMP/
+/// FCMPE (register and #0.0), FCCMP/FCCMPE; FPCR mostly 0 (else FZ, DN or a
+/// rounding mode), FPSR mostly IXC alone, read back with NZCV after half
+/// the ops and set to IXC again.
+fn genFpSpecial(r: std.Random, out: []u32, pc: u64) usize {
+    _ = pc;
+    const vd = r.uintLessThan(u32, 6);
+    const vn = r.uintLessThan(u32, 6);
+    const vm = r.uintLessThan(u32, 6);
+    const dbl = r.boolean();
+    const ftype: u32 = @as(u32, @intFromBool(dbl)) << 22;
+    const x9: u32 = 9;
+    switch (r.uintLessThan(u32, 18)) {
+        0, 1, 2, 3, 4 => {
+            vec.specialFp(r, out, dbl);
+            out[2] = (if (dbl) @as(u32, 0x9e67_0000) else 0x1e27_0000) | (x9 << 5) | vd; // fmov dD, x9 / sD, w9
+            return 3;
+        },
+        5 => {
+            const fc: u32 = if (r.uintLessThan(u32, 4) != 0) 0 else switch (r.uintLessThan(u32, 5)) {
+                0 => 1 << 8,
+                1 => 1 << 9,
+                else => r.uintLessThan(u32, 4) << 6,
+            };
+            out[0] = 0xd2a0_0000 | (fc << 5) | x9; // movz x9, #fc, lsl 16
+            out[1] = 0xd51b_4400 | x9; // msr fpcr, x9
+            return 2;
+        },
+        6 => {
+            out[0] = 0xd280_0000 | (@as(u32, switch (r.uintLessThan(u32, 5)) {
+                0 => 0,
+                1 => 0x9f,
+                else => 0x10,
+            }) << 5) | x9;
+            out[1] = 0xd51b_4420 | x9; // msr fpsr, x9
+            return 2;
+        },
+        7, 8 => out[0] = 0x1e20_0800 | ftype | (vm << 16) | (r.uintLessThan(u32, 4) << 12) | (vn << 5) | vd, // fmul, fdiv, fadd, fsub
+        9 => out[0] = 0x1e20_8800 | ftype | (vm << 16) | (vn << 5) | vd, // fnmul
+        10 => out[0] = 0x1e20_4800 | ftype | (vm << 16) | (r.uintLessThan(u32, 4) << 12) | (vn << 5) | vd, // fmax, fmin, fmaxnm, fminnm
+        11 => out[0] = 0x1e21_c000 | ftype | (vn << 5) | vd, // fsqrt
+        12 => out[0] = 0x1f00_0000 | ftype | (r.uintLessThan(u32, 2) << 21) | (vm << 16) | (r.uintLessThan(u32, 2) << 15) | (r.uintLessThan(u32, 6) << 10) | (vn << 5) | vd, // fmadd, fmsub, fnmadd, fnmsub
+        13 => out[0] = 0x1e24_4000 | ftype | (([_]u32{ 0, 1, 2, 3, 4, 6, 7 })[r.uintLessThan(usize, 7)] << 15) | (vn << 5) | vd, // frint[npmzaxi]
+        14 => out[0] = if (r.boolean()) 0x1e62_4000 | (vn << 5) | vd else 0x1e22_c000 | (vn << 5) | vd, // fcvt sD, dN / dD, sN
+        15, 16 => { // fcmp/fcmpe (register or #0.0), NZCV read
+            const zero = r.boolean();
+            out[0] = 0x1e20_2000 | ftype | ((if (zero) 0 else vm) << 16) | (vn << 5) | (r.uintLessThan(u32, 2) << 4) | (@as(u32, @intFromBool(zero)) << 3);
+            out[1] = 0xd53b_4200 | kt.dst(r); // mrs xD, nzcv
+            return 2;
+        },
+        else => { // fccmp/fccmpe after an integer compare, NZCV read
+            out[0] = 0xeb00_001f | (kt.anyReg(r) << 16) | ((kt.anyReg(r) & 30) << 5); // cmp
+            out[1] = 0x1e20_0400 | ftype | (vm << 16) | (r.uintLessThan(u32, 16) << 12) | (vn << 5) | (r.uintLessThan(u32, 2) << 4) | r.uintLessThan(u32, 16);
+            out[2] = 0xd53b_4200 | kt.dst(r); // mrs xD, nzcv
+            return 3;
+        },
+    }
+    if (r.boolean()) {
+        out[1] = 0xd53b_4420 | kt.dst(r); // mrs xD, fpsr
+        out[2] = 0xd280_0200 | x9; // movz x9, #0x10 (IXC)
+        out[3] = 0xd51b_4420 | x9; // msr fpsr, x9
+        return 4;
+    }
+    return 1;
+}
+
+test "a64 jit: generic, NaN, infinite and tiny operands" {
+    try kt.kind(.generic, genFpSpecial, .{ .rounds = 400, .words = 48 });
+    try kt.kind(.generic, genFpSpecial, .{ .seed = 2, .rounds = 400, .words = 48 });
 }
 
 test "a64 jit: generic, loads into XZR" {

@@ -547,7 +547,7 @@ pub fn emit(e: *Emit, f: Fast, at: At) void {
 // ---- scalar FP arithmetic and conversions -----------------------------------------
 //
 // Bit-exact with the interpreter (fparith.zig) on a fast path, and the
-// interpreter itself (opexec.jitGeneric) on the rest. The fast path needs
+// interpreter itself (opexec.jitFp) on the rest. The fast path needs
 // FPCR.RMode = round to nearest and FPCR.FZ = 0 (DN and AHP do not matter
 // for it: it never produces or meets a NaN, nor a half). FADD, FSUB, FMUL,
 // FDIV and FSQRT then check only the result, not the operands: a result
@@ -885,7 +885,7 @@ fn fpSlow(e: *Emit, f: Fast, at: At) void {
     e.get(jc.l_cpu);
     e.k64(f.raw);
     e.k64(at.pc);
-    e.callTable(@intFromPtr(&opexec.jitGeneric));
+    e.callTable(@intFromPtr(&opexec.jitFp));
     e.op(W.drop);
     if ((f.kind != .cvtz and f.kind != .cvta and f.kind != .cvtr) or f.vr) return cm.loadV(e, f.d);
     if (xs(f.d) == ops.zr) return;

@@ -256,7 +256,15 @@ Compiled code calls `opexec.jitGeneric(x, cpu, raw, pc)` with
 imports as `env.table` (funcref, table64 unless lowered). The host offers
 it with caps bit 4 (`jc.cap_table`; `jc.table_ok` per CPU). jitGeneric
 has the type of a compiled function (four i64, an i64 result), so no
-other import or export is needed.
+other import or export is needed. Words of the scalar FP and AdvSIMD
+arithmetic groups (`decode.route` .fp, .simd_arith) call `opexec.jitFp`
+instead, as do the FP fast paths' slow paths (`fpSlow`, `vecFpSlow`): the
+same results and return values, but it enters the group file (for the
+vector three-same FP forms simd_fp.threeSame) directly rather than
+through `execGeneric`'s inlined decode of every group. Per call, in a
+wasm loop of 1M calls (2026-12-05, Node 24, loaded host): FADD .2d with
+a NaN lane 59-66 ns through jitGeneric, 31-34 ns through jitFp; FADD D
+with a NaN 31-33 and 23-25 ns; FMADD D with a NaN 27-30 and 21-28 ns.
 
 - Around the call: lazy NZCV is materialised and every register slot the
   module writes is stored (`Emit.use`); after it the register locals are
@@ -473,7 +481,7 @@ exactly that meaning.
   round trip is exact. Half-precision FCVTN/FCVTL, FCVTXN, FMULX, the
   estimates and steps and the fixed-point conversions are calls.
   Off the fast path, `vecFpSlow`
-  stores only the V registers read and calls `opexec.jitGeneric` without
+  stores only the V registers read and calls `opexec.jitFp` without
   spilling unrelated locals.
 - **Permutations.** UZP, ZIP, TRN, EXT, REV16/32/64, DUP (element), INS
   (element), XTN(2) and SHRN(2)'s packing are one `i8x16.shuffle` each;

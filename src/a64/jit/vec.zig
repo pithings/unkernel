@@ -2859,7 +2859,7 @@ fn vecFpSlow(e: *Emit, v: V, at: At) void {
     e.get(jc.l_cpu);
     e.k64(v.imm);
     e.k64(at.pc);
-    e.callTable(@intFromPtr(&opexec.jitGeneric));
+    e.callTable(@intFromPtr(&opexec.jitFp));
     e.op(W.drop);
     cm.loadV(e, v.d);
 }
@@ -5561,6 +5561,130 @@ fn genFpMore(r: std.Random, out: []u32, pc: u64) usize {
         return 3;
     }
     return 1;
+}
+
+/// A special FP value (`dbl`: the top 16 and low 16 bits of a double, else
+/// the high and low halves of a single) into x9 by MOVZ/MOVK: quiet NaNs
+/// (also with a payload), signalling NaNs, infinities, zeros, denormals, the
+/// smallest normal, the magnitudes next to 2^emin+1 (FADD's exact tiny
+/// sums), 1, 2, values whose products overflow, the largest normal; either
+/// sign.
+pub fn specialFp(r: std.Random, out: []u32, dbl: bool) void {
+    const x9: u32 = 9;
+    const sign: u32 = r.uintLessThan(u32, 2) << 15;
+    const T = struct { hi: u32, lo: u32 };
+    const t = if (dbl) pick(r, T, &.{
+        .{ .hi = 0x7ff8, .lo = 0 },      .{ .hi = 0x7fff, .lo = 0x1234 }, .{ .hi = 0x7ff8, .lo = 1 },
+        .{ .hi = 0x7ff4, .lo = 0 },      .{ .hi = 0x7ff0, .lo = 1 },      .{ .hi = 0x7ff0, .lo = 0 },
+        .{ .hi = 0x7ff0, .lo = 0 },      .{ .hi = 0, .lo = 0 },           .{ .hi = 0, .lo = 1 },
+        .{ .hi = 0x000f, .lo = 0xffff }, .{ .hi = 0x0010, .lo = 0 },      .{ .hi = 0x001f, .lo = 0xffff },
+        .{ .hi = 0x0020, .lo = 0 },      .{ .hi = 0x3ff0, .lo = 0 },      .{ .hi = 0x4000, .lo = 1 },
+        .{ .hi = 0x7fe0, .lo = 0 },      .{ .hi = 0x7fef, .lo = 0xffff }, .{ .hi = 0x3ff8, .lo = 0 },
+    }) else pick(r, T, &.{
+        .{ .hi = 0x7fc0, .lo = 0 },      .{ .hi = 0x7fff, .lo = 0x1234 }, .{ .hi = 0x7fc0, .lo = 1 },
+        .{ .hi = 0x7fa0, .lo = 0 },      .{ .hi = 0x7f80, .lo = 1 },      .{ .hi = 0x7f80, .lo = 0 },
+        .{ .hi = 0x7f80, .lo = 0 },      .{ .hi = 0, .lo = 0 },           .{ .hi = 0, .lo = 1 },
+        .{ .hi = 0x007f, .lo = 0xffff }, .{ .hi = 0x0080, .lo = 0 },      .{ .hi = 0x00ff, .lo = 0xffff },
+        .{ .hi = 0x0100, .lo = 0 },      .{ .hi = 0x3f80, .lo = 0 },      .{ .hi = 0x4000, .lo = 1 },
+        .{ .hi = 0x7f00, .lo = 0 },      .{ .hi = 0x7f7f, .lo = 0xffff }, .{ .hi = 0x3fc0, .lo = 0 },
+    });
+    if (dbl) {
+        out[0] = 0xd2e0_0000 | ((t.hi | sign) << 5) | x9; // movz x9, #hi, lsl 48
+        out[1] = 0xf280_0000 | (t.lo << 5) | x9; // movk x9, #lo
+    } else {
+        out[0] = 0x5280_0000 | (t.lo << 5) | x9; // movz w9, #lo
+        out[1] = 0x72a0_0000 | ((t.hi | sign) << 5) | x9; // movk w9, #hi, lsl 16
+    }
+}
+
+/// The AdvSIMD FP forms off their fast paths (`vecFpSlow`, through
+/// opexec.jitFp) over registers whose lanes are mostly NaN, infinite and
+/// tiny values (`specialFp`, by DUP or INS): FADD, FSUB, FMUL, FDIV, FABD, FADDP,
+/// FMAX/FMIN(NM)(P), FCMEQ/GE/GT, FACGE/GT, the compares with zero, FSQRT,
+/// FRINT*, FMLA/FMLS (vector and by element), and the scalar forms (FABD,
+/// compares, FMUL/FMLA/FMLS by element, pairwise); FPCR mostly 0 (else FZ,
+/// DN or a rounding mode), FPSR mostly IXC alone, read back after half the
+/// ops and set to IXC again.
+fn genFpSpecialVec(r: std.Random, out: []u32, pc: u64) usize {
+    _ = pc;
+    const vd = vreg(r);
+    const vn = vreg(r);
+    const vm = vreg(r);
+    const q = r.uintLessThan(u32, 2) << 30;
+    const sz = r.uintLessThan(u32, 2);
+    const x9: u32 = 9;
+    const rr = (vm << 16) | (vn << 5) | vd;
+    switch (r.uintLessThan(u32, 16)) {
+        0, 1, 2, 3, 4 => {
+            const dbl = r.boolean();
+            specialFp(r, out, dbl);
+            const t = r.uintLessThan(u32, 6);
+            out[2] = if (dbl)
+                (if (r.boolean()) 0x4e08_0c00 | (x9 << 5) | t else 0x4e08_1c00 | (r.uintLessThan(u32, 2) << 20) | (x9 << 5) | t) // dup .2d / ins .d[i]
+            else if (r.boolean()) 0x0e04_0c00 | q | (x9 << 5) | t else 0x4e04_1c00 | (r.uintLessThan(u32, 4) << 19) | (x9 << 5) | t; // dup / ins .s[i]
+            return 3;
+        },
+        5 => {
+            const fc: u32 = if (r.uintLessThan(u32, 4) != 0) 0 else pick(r, u32, &.{ 1 << 8, 1 << 9, 1 << 6, 2 << 6, 3 << 6 });
+            out[0] = 0xd2a0_0000 | (fc << 5) | x9; // movz x9, #fc, lsl 16
+            out[1] = 0xd51b_4400 | x9; // msr fpcr, x9
+            return 2;
+        },
+        6 => {
+            out[0] = 0xd280_0000 | (pick(r, u32, &.{ 0x10, 0x10, 0x10, 0, 0x9f }) << 5) | x9;
+            out[1] = 0xd51b_4420 | x9; // msr fpsr, x9
+            return 2;
+        },
+        7, 8, 9, 10 => { // three same: FADD FSUB FMUL FDIV FABD FADDP FMAX FMIN FMAXNM FMINNM, pairwise, compares
+            const k = pick(r, u32, &.{
+                0b0_0_11010, 0b0_1_11010, 0b1_0_11011, 0b1_0_11111, 0b1_1_11010, 0b1_0_11010,
+                0b0_0_11110, 0b0_1_11110, 0b0_0_11000, 0b0_1_11000, 0b1_0_11110, 0b1_1_11000,
+                0b0_0_11100, 0b1_0_11100, 0b1_1_11100, 0b1_0_11101, 0b1_1_11101,
+                0b0_0_11001, 0b0_1_11001, 0b0_0_11001, 0b0_1_11001, // FMLA, FMLS
+            });
+            const qq: u32 = if (sz == 1) 1 << 30 else q;
+            out[0] = 0x0e20_0400 | qq | (((k >> 6) & 1) << 29) | (((k >> 5) & 1) << 23) | (sz << 22) | ((k & 31) << 11) | rr;
+        },
+        11 => { // compares with zero, FSQRT, FRINT[NMPZAXI]
+            const k = pick(r, u32, &.{
+                0b0_1_01100, 0b0_1_01101, 0b0_1_01110, 0b1_1_01100, 0b1_1_01101, 0b1_1_11111,
+                0b0_0_11000, 0b0_0_11001, 0b0_1_11000, 0b0_1_11001, 0b1_0_11000, 0b1_0_11001,
+                0b1_1_11001,
+            });
+            const qq: u32 = if (sz == 1) 1 << 30 else q;
+            out[0] = 0x0e20_0800 | qq | ((k >> 6) << 29) | (((k >> 5) & 1) << 23) | (sz << 22) | ((k & 31) << 12) | (vn << 5) | vd;
+        },
+        12 => { // scalar three same: FABD, FCMEQ/GE/GT, FACGE/GT
+            const k = pick(r, u32, &.{ 0b1_1_11010, 0b0_0_11100, 0b1_0_11100, 0b1_1_11100, 0b1_0_11101, 0b1_1_11101 });
+            out[0] = 0x5e20_0400 | (((k >> 6) & 1) << 29) | (((k >> 5) & 1) << 23) | (sz << 22) | ((k & 31) << 11) | rr;
+        },
+        13 => { // scalar compares with zero
+            const k = pick(r, u32, &.{ 0b0_01100, 0b0_01101, 0b0_01110, 0b1_01100, 0b1_01101 });
+            out[0] = 0x5e20_0800 | ((k >> 5) << 29) | (1 << 23) | (sz << 22) | ((k & 31) << 12) | (vn << 5) | vd;
+        },
+        14 => { // scalar pairwise: FADDP, FMAXNMP, FMINNMP, FMAXP, FMINP
+            out[0] = pick(r, u32, &.{ 0x7e30_d800, 0x7e30_c800, 0x7eb0_c800, 0x7e30_f800, 0x7eb0_f800 }) | (sz << 22) | (vn << 5) | vd;
+        },
+        else => { // FMUL, FMLA, FMLS by element (vector and scalar)
+            const h = r.uintLessThan(u32, 2);
+            const l: u32 = if (sz == 1) 0 else r.uintLessThan(u32, 2);
+            const op = pick(r, u32, &.{ 0x9000, 0x1000, 0x5000 });
+            const base: u32 = if (r.boolean()) 0x5f80_0000 else 0x0f80_0000 | (if (sz == 1) @as(u32, 1) << 30 else q);
+            out[0] = base | op | (sz << 22) | (l << 21) | (h << 11) | rr;
+        },
+    }
+    if (r.boolean()) {
+        out[1] = 0xd53b_4420 | kt.dst(r); // mrs xD, fpsr
+        out[2] = 0xd280_0200 | x9; // movz x9, #0x10 (IXC)
+        out[3] = 0xd51b_4420 | x9; // msr fpsr, x9
+        return 4;
+    }
+    return 1;
+}
+
+test "a64 jit vec: NaN, infinite and tiny lanes" {
+    try kt.kind(.generic, genFpSpecialVec, .{ .rounds = 300, .words = 48 });
+    try kt.kind(.generic, genFpSpecialVec, .{ .seed = 2, .rounds = 300, .words = 48 });
 }
 
 test "a64 jit vec: arithmetic" {
