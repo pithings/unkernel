@@ -779,3 +779,97 @@ test "a64 jit: LD2-4/ST2-4 24-byte, register wrap past V31, post-index and .1D i
     m.code(0x10000, &.{ 0x0c40_8c00, svc });
     try t.expectEqual(@as(u32, mach.EV_ILLEGAL), m.run(100));
 }
+
+test "a64 jit: FCMP/FCMPE/FCCMP/FCCMPE NaNs and FZ subnormal interaction" {
+    // Compare S/D pairs across qNaN, sNaN, subnormal, normal, zero with FPCR=0 and FPCR_FZ.
+    const insns = [_]u32{
+        0x1e22_2020, // fcmp s1, s2
+        0x1e22_2030, // fcmpe s1, s2
+        0x1e20_2028, // fcmp s1, #0.0
+        0x1e20_2038, // fcmpe s1, #0.0
+        0x1e62_2020, // fcmp d1, d2
+        0x1e62_2030, // fcmpe d1, d2
+        0x1e22_0425, // fccmp s1, s2, #5, eq
+        0x1e22_0435, // fccmpe s1, s2, #5, eq
+        0x1e62_0425, // fccmp d1, d2, #5, eq
+        0x1e62_0435, // fccmpe d1, d2, #5, eq
+    };
+    const vals_s = [_]u32{ 0, 1, 0x3f80_0000, 0x7fc0_0001, 0x7f80_0001 };
+    const vals_d = [_]u64{ 0, 1, 0x3ff0_0000_0000_0000, 0x7ff8_0000_0000_0001, 0x7ff0_0000_0000_0001 };
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    for (insns, 0..) |insn, idx| {
+        const dbl = (insn >> 22) & 1 != 0;
+        const pc = 0x10000 + @as(u64, @intCast(idx)) * 0x1000;
+        m.code(pc, &.{ insn, svc });
+        for ([_]u32{ 0, c.FPCR_FZ }) |fpcr| {
+            for ([_]u32{ 0, c.Z }) |nzcv| {
+                const nvals = if (dbl) vals_d.len else vals_s.len;
+                for (0..nvals) |i| for (0..nvals) |j| {
+                    m.regs = std.mem.zeroes(@TypeOf(m.regs));
+                    m.regs.pc = pc;
+                    m.regs.fpcr = fpcr;
+                    m.regs.nzcv = nzcv;
+                    m.regs.v[1] = if (dbl) vals_d[i] else vals_s[i];
+                    m.regs.v[2] = if (dbl) vals_d[j] else vals_s[j];
+                    const saved = m.regs;
+                    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.runRef(100));
+                    const expected = m.regs;
+                    m.regs = saved;
+                    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+                    try t.expectEqual(expected.nzcv, m.regs.nzcv);
+                    try t.expectEqual(expected.fpsr, m.regs.fpsr);
+                };
+            }
+        }
+    }
+}
+
+test "a64 jit: subnormal FP fast paths respect FPCR.FZ and FPSR.IXC|UFC" {
+    const insns = [_]u32{
+        0x1e22_0820, // fmul s0, s1, s2
+        0x1e62_0820, // fmul d0, d1, d2
+        0x1e22_2820, // fadd s0, s1, s2
+        0x1e22_1820, // fdiv s0, s1, s2
+        0x1e21_c020, // fsqrt s0, s1
+        0x1f02_0c20, // fmadd s0, s1, s2, s3
+        0x6e22_dc20, // fmul v0.4s, v1.4s, v2.4s
+        0x6e62_dc20, // fmul v0.2d, v1.2d, v2.2d
+        0x6e22_d420, // faddp v0.4s, v1.4s, v2.4s
+        0x6ea1_f820, // fsqrt v0.4s, v1.4s
+        0x4e22_cc20, // fmla v0.4s, v1.4s, v2.4s
+        0x4e62_cc20, // fmla v0.2d, v1.2d, v2.2d
+    };
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    for (insns, 0..) |insn, idx| {
+        const dbl = (insn >> 22) & 1 != 0;
+        const pc = 0x10000 + @as(u64, @intCast(idx)) * 0x1000;
+        m.code(pc, &.{ insn, svc });
+        for ([_]u32{ 0, c.FPCR_FZ, 1 << c.FPCR_RMODE_SHIFT }) |fpcr| {
+            for ([_]u32{ 0, c.FPSR_IXC, c.FPSR_UFC, c.FPSR_IXC | c.FPSR_UFC }) |fpsr| {
+                m.regs = std.mem.zeroes(@TypeOf(m.regs));
+                m.regs.pc = pc;
+                m.regs.fpcr = fpcr;
+                m.regs.fpsr = fpsr;
+                if (dbl) {
+                    m.regs.v[1] = @bitCast([2]u64{ 0x0000_0000_0000_0003, 0x0010_0000_0000_0001 });
+                    m.regs.v[2] = @bitCast([2]u64{ 0x3fe0_0000_0000_0000, 0x0010_0000_0000_0001 });
+                    m.regs.v[3] = @bitCast([2]u64{ 0x0000_0000_0000_0001, 0x8000_0000_0000_0000 });
+                } else {
+                    m.regs.v[1] = @bitCast([4]u32{ 0x0000_0003, 0x0080_0001, 0x0040_0000, 0x8000_0002 });
+                    m.regs.v[2] = @bitCast([4]u32{ 0x3f00_0000, 0x0080_0001, 0x3e80_0000, 0x3f00_0000 });
+                    m.regs.v[3] = @bitCast([4]u32{ 0x0000_0001, 0x0000_0000, 0x8000_0000, 0x0000_0001 });
+                }
+                m.regs.v[0] = m.regs.v[3];
+                const saved = m.regs;
+                try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.runRef(100));
+                const expected = m.regs;
+                m.regs = saved;
+                try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+                try t.expectEqual(expected.v[0], m.regs.v[0]);
+                try t.expectEqual(expected.fpsr, m.regs.fpsr);
+            }
+        }
+    }
+}
