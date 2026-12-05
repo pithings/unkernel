@@ -30,7 +30,8 @@ the arch patch, which keeps about a quarter of its lines from his port,
 names him in a `Co-developed-by` trailer (keep it when rewording that
 patch). The virtio-gpu damage-clip backports keep their upstream author,
 the BPF arena patch is Greg Bell's (from unLAB), the FUSE readdir patch
-is minchenlee's, and every other patch
+is minchenlee's, a patch from another contributor keeps its author too
+(its `From:` line), and every other patch
 is Pooya Parsa's (set `user.name` and `user.email` in the kernel tree,
 so new commits are too).
 
@@ -49,7 +50,8 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
   maps left out with it, the `folio_ref_add()` skip, `drop_caches()`
   for callers in the kernel), `BPF_CGDEV_ONLY` (a bpf(2) for cgroup
   device filters only), 9p `metatimeout`, the kthread park
-  points, the random vmfork reseed, the sched, kthread, workqueue and
+  points, the cgroup freezer's trap left for a park cycle, the random
+  vmfork reseed, the sched, kthread, workqueue and
   csd hooks for tasks that stay on their CPU, the `cond_resched()` poll, the switch for NET_DEVMEM, the
   configurable default conntrack hash size and number of dummy
   devices, the switches for
