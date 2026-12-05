@@ -34,8 +34,8 @@ calls.
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
  arch/wasm/configs/kw_defconfig  | 270 ++++++++++++++++++++++++++++++++
- arch/wasm/configs/kw_smp.config |  32 ++++
- 2 files changed, 302 insertions(+)
+ arch/wasm/configs/kw_smp.config |  39 +++++
+ 2 files changed, 309 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
 
@@ -318,7 +318,7 @@ diff --git a/arch/wasm/configs/kw_smp.config b/arch/wasm/configs/kw_smp.config
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_smp.config
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,39 @@
 +# unkernel SMP build: merged over kw_defconfig (make kw_defconfig kw_smp.config).
 +# One wasm instance per CPU on a shared memory; see arch/wasm/Kconfig, SMP.
 +CONFIG_SMP=y
@@ -351,3 +351,10 @@ new file mode 100644
 +CONFIG_NFT_MASQ=y
 +CONFIG_NF_CONNTRACK_PROCFS=y
 +CONFIG_VXLAN=y
++
++# A host firewall: what ufw's stock rules ask of iptables-nft beyond the
++# above. It turns -m limit into nft's limit (without it the rule set does
++# not load: ufw rate-limits what it logs), and the rules log through the
++# LOG target
++CONFIG_NFT_LIMIT=y
++CONFIG_NETFILTER_XT_TARGET_LOG=y

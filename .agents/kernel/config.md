@@ -159,6 +159,26 @@
   load, attach, query, deny and detach, the conntrack table, a VXLAN link
   (2026-11-30, LLVM 22.1.8 and Binaryen 133). Runtime cost (memcg
   charging) is not measured.
+- A host firewall, in `kw_smp.config` only, beside the Kubernetes node's
+  iptables options (ufw's rules use REJECT too, which the UP kernel does
+  not have): NFT_LIMIT and NETFILTER_XT_TARGET_LOG (NF_LOG_SYSLOG
+  follows), what ufw's stock rules ask for beyond those. iptables-nft
+  1.8.11 turns `-m limit` into nft's limit, so without NFT_LIMIT
+  `before.rules` does not load (NETFILTER_XT_MATCH_LIMIT is not needed:
+  without it iptables warns and the rule loads); without the LOG target
+  `user.rules` does not. The SMP `vmlinux32.wasm` grows 19,349 bytes
+  (10,292,337 to 10,311,686), +5,932 gzip -n -9, the minimum of
+  `env.memory` stays 184 pages, no new imports, the same `Memory:` line
+  at boot; the bundle's SMP patch grows 17,666 bytes (+7,494 gzip).
+  Checked on 2 CPUs with Debian 13's ufw 0.36.2 and its rule files as
+  shipped: `ufw --force enable` exits 0, a connection from a veth peer is
+  dropped and logged (`[UFW BLOCK]`), and passes after `ufw allow`. The
+  guest needs one setting for that, because the kernel has no IPv6:
+  `update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy`
+  (`ip6tables-nft -L` succeeds without IPv6, so ufw goes on to load ip6
+  rules and fails; the legacy one fails, and ufw skips IPv6). `ufw limit`
+  rules are skipped: they need NETFILTER_XT_MATCH_RECENT (+4,167 gzip),
+  which is off (2026-12-03, LLVM 22.1.8 and Binaryen 133).
 - `FRAME_WARN=3072`: clang's wasm backend gives each variadic call its own
   16-byte stack slot (`snmp_seq_show` 2304 bytes, all others under 1024).
   The kernel builds without warnings; keep it that way.
