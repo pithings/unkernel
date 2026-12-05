@@ -31,6 +31,10 @@ Tasks and memory:
   direct map (virtual = physical = linear address), and vmalloc is
   VMALLOC_FLAT. copy_to_user_page() (ptrace's POKETEXT, /proc/PID/mem)
   flushes the page as IC IVAU would, so kwemu runs the new code.
+  Without address randomisation mmap_base is an odd multiple of 32 MiB
+  below the stack top (arch_setup_new_exec()), so the top 32 MiB of the
+  stack and of the mmap area never share an entry of kwemu's
+  direct-mapped data TLB (a 64 MiB span).
 - KW_ATOMICS=1 builds with the wasm atomics feature, so the __atomic
   builtins behind atomic.h, cmpxchg.h and barrier.h are atomic
   instructions; KW_SHARED_MEMORY=1, implied by SMP, also links against a
@@ -206,7 +210,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/string.h           |   30 +
  arch/wasm/include/asm/syscall.h          |   95 ++
  arch/wasm/include/asm/syscall_wrapper.h  |   55 +
- arch/wasm/include/asm/thread_info.h      |   48 +
+ arch/wasm/include/asm/thread_info.h      |   51 +
  arch/wasm/include/asm/time.h             |   19 +
  arch/wasm/include/asm/tlbflush.h         |   30 +
  arch/wasm/include/asm/uaccess.h          |  108 ++
@@ -241,7 +245,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/irqflags.c              |   10 +
  arch/wasm/kernel/kwemu_stub.c            |   51 +
  arch/wasm/kernel/park.c                  | 1158 ++++++++++++++++++++++
- arch/wasm/kernel/process.c               |  500 ++++++++++
+ arch/wasm/kernel/process.c               |  529 ++++++++++
  arch/wasm/kernel/prof.c                  |  314 ++++++
  arch/wasm/kernel/ptrace.c                |  263 +++++
  arch/wasm/kernel/random.c                |   19 +
@@ -269,7 +273,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10441 insertions(+)
+ 106 files changed, 10473 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -3303,7 +3307,7 @@ diff --git a/arch/wasm/include/asm/thread_info.h b/arch/wasm/include/asm/thread_
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/thread_info.h
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,51 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_THREAD_INFO_H
@@ -3336,6 +3340,9 @@ new file mode 100644
 +	.flags = 0,				\
 +	.preempt_count = INIT_PREEMPT_COUNT,	\
 +}
++
++void arch_setup_new_exec(void);
++#define arch_setup_new_exec	arch_setup_new_exec
 +
 +#endif /* !__ASSEMBLER__ */
 +
@@ -7147,7 +7154,7 @@ diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/process.c
-@@ -0,0 +1,500 @@
+@@ -0,0 +1,529 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Tasks and context switching.
@@ -7161,6 +7168,7 @@ new file mode 100644
 +
 +#include <linux/entry-common.h>
 +#include <linux/kthread.h>
++#include <linux/mm.h>
 +#include <linux/ptrace.h>
 +#include <linux/sched.h>
 +#include <linux/sched/debug.h>
@@ -7170,6 +7178,7 @@ new file mode 100644
 +#include <linux/printk.h>
 +#include <linux/proc_fs.h>
 +#include <linux/seq_file.h>
++#include <linux/sizes.h>
 +#include <linux/slab.h>
 +#include <asm/entry.h>
 +#include <asm/kw_emu.h>
@@ -7605,6 +7614,33 @@ new file mode 100644
 +#endif
 +
 +	return 0;
++}
++
++/*
++ * kwemu's data TLBs are direct-mapped and indexed by the virtual page number
++ * modulo their 16384 entries, so pages 64 MiB apart share an entry. Without
++ * randomisation the generic top-down layout puts mmap_base MIN_GAP (128 MiB)
++ * below STACK_TOP for any stack limit under 127 MiB, so the top pages of the
++ * stack would share entries with the first mappings below mmap_base (ld.so's
++ * data and RELRO page with the stack guard, the static TLS block) and evict
++ * them on every alternation. Lower mmap_base until the gap is an odd
++ * multiple of 32 MiB, half the TLB's span: the top 32 MiB of the stack and
++ * of the mmap area then never share an entry. The gap only grows, so the
++ * stack keeps its room. With randomisation, or in the legacy bottom-up
++ * layout, the generic choice stands. Keep KW_DTLB_SPAN at kwemu's data-TLB
++ * entries times PAGE_SIZE (src/emu/kwemu.zig, dtlb_n).
++ */
++#define KW_DTLB_SPAN	SZ_64M
++
++void arch_setup_new_exec(void)
++{
++	struct mm_struct *mm = current->mm;
++	unsigned long gap;
++
++	if ((current->flags & PF_RANDOMIZE) || !mm_flags_test(MMF_TOPDOWN, mm))
++		return;
++	gap = STACK_TOP - mm->mmap_base;
++	mm->mmap_base -= (KW_DTLB_SPAN / 2 - gap) & (KW_DTLB_SPAN - 1);
 +}
 +
 +/*

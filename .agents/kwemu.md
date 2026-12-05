@@ -56,7 +56,10 @@ block is shaped is the ISA's (a64/tier.md).
   256 fills lets a full flush clear only those (why this size and the
   log: Numbers, The data TLB). Two hot pages whose page numbers are
   equal modulo 16384 evict each other on every access (Numbers, Variance
-  between runs).
+  between runs). With guest ASLR off the kernel keeps the top of a
+  process's stack and of its mmap area an odd multiple of half that span
+  apart (kernel.md, arm64 user ABI, Address space): a change of `dtlb_n`
+  changes its `KW_DTLB_SPAN`.
 - **Ops.** The op arena is an array of 16-byte slots (`kwemu.Slot`) the
   ISA views as its own op type (`Cpu.opArena`). One guest instruction is
   one op, so an op index is a count of retired instructions; what the ISA

@@ -55,9 +55,16 @@ rdinit=/init`, the data disk template, the SMP patch) and copies that to
   cc-build -17%, perl-start -16%, the Perl kernels -2 to -13%; Node, Bun
   and Claude Code within 2%), the host's other threads (wasm compiles)
   -24% with them, and the Perl kernels' spread across boots from up to
-  10% to 2-4%. With it off, every process's top stack page and top mmap
-  page (ld.so's) are 128 MiB apart and share a data-TLB set: a fixed cost
-  (about 1M hand-backs per sh-procs run).
+  10% to 2-4%. With it off, the kernel starts the mmap area 160 MiB
+  below the stack top rather than Linux's 128 MiB (kernel.md, arm64 user
+  ABI), so a process's top stack pages and its first mappings (ld.so's
+  data and RELRO pages, the static TLS block) do not share a data-TLB
+  entry. At 128 MiB they did, in every process (2026-12-05, stats
+  bundles, hand-backs of that pair per run): bun-work 0.77 M, `git log
+  -p` 3.0 M, Chromium `--dump-dom` 6.5-7.0 M, pandas csv 0.3 M; at 160
+  MiB none. A fixed layout still aliases other pairs per program: node's
+  V8 reservations 0.1-0.24 M per node-work run, against 0.01-0.1 M of
+  other pairs at 128 MiB.
 
 ## The kw layer (`guest/base/rootfs/`)
 
