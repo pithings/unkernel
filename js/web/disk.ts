@@ -203,9 +203,13 @@ export class IdbStore implements OverlayStore {
 		});
 	}
 
-	/** One transaction: replace everything with these blocks and mark the store initialized (a new uid, generation 0). Returns the uid. */
-	async seed(entries: Iterable<[number, Uint8Array]>, identity: string): Promise<string> {
-		const uid = newUid();
+	/**
+	 * One transaction: replace everything with these blocks and mark the
+	 * store initialized, with a new uid and generation 0, or with `uid` and
+	 * `gen` given: the disk of a machine snapshot that recorded them
+	 * (importDataDisk()). Returns the uid.
+	 */
+	async seed(entries: Iterable<[number, Uint8Array]>, identity: string, { uid = newUid(), gen }: { uid?: string; gen?: number } = {}): Promise<string> {
 		await this.#run(["blocks", "meta"], "readwrite", (tx) => {
 			const s = tx.objectStore("blocks"), meta = tx.objectStore("meta");
 			s.clear();
@@ -213,7 +217,8 @@ export class IdbStore implements OverlayStore {
 			meta.put(identity, "identity");
 			meta.put(true, "initialized");
 			meta.put(uid, "uid");
-			meta.delete("gen");
+			if (gen) meta.put(gen, "gen");
+			else meta.delete("gen");
 			meta.delete("reset");
 		});
 		return uid;
@@ -372,11 +377,12 @@ export async function resetHttpDisk(name: string): Promise<void> {
  * seen (HttpBase strict). For a caller that needs the disk before
  * booting (snapshotDiskMismatch(); the distro is the snapshot's first disk);
  * createKernel({ distro: url }) opens it the same way. The disk's `stats`
- * say what was fetched.
+ * say what was fetched. `sha256` (the image's, hex) is the stamp a snapshot
+ * records instead of the URL, size and ETag (distro.ts).
  */
-export async function openDistroDisk(url: string, { chunkSize, prefetch, log }: { chunkSize?: number; prefetch?: number | false; log?: (msg: string) => void } = {}): Promise<DistroDisk> {
+export async function openDistroDisk(url: string, { chunkSize, prefetch, log, sha256 }: { chunkSize?: number; prefetch?: number | false; log?: (msg: string) => void; sha256?: string } = {}): Promise<DistroDisk> {
 	const abs = typeof location === "object" && location?.href ? new URL(url, location.href).href : url;
-	return DistroDisk.open(new BaseDisk(await HttpBase.open(abs, { chunkSize, prefetch, log, strict: true })), { name: abs, log });
+	return DistroDisk.open(new BaseDisk(await HttpBase.open(abs, { chunkSize, prefetch, log, strict: true })), { name: abs, log, sha256 });
 }
 
 
@@ -635,28 +641,34 @@ async function warnOtherVersions(name: string, version: string, log: (msg: strin
  * Replace the persisted data disk with a kwsparse image (gzipped or not).
  * The disk must not be attached (or be detached, followed by a reload).
  * With backend "opfs" this runs only in a dedicated worker (OpenDataDiskOptions).
+ * `uid` and `gen`: the store becomes the disk a machine snapshot recorded
+ * (DiskSnapshotState `store kwdisk:NAME-VERSION ... uid=UID`, generation
+ * GEN), for a snapshot that travels with its data disk; the image must be
+ * that disk's content at the snapshot, which only its maker can vouch for.
  */
-export async function importDataDisk(bytes: Uint8Array | ArrayBuffer, { name = DATA_DISK_NAME, version = DATA_DISK_VERSION, size, log, backend = "idb", waitMs, dir }: DataDiskNameOptions & { size?: number; waitMs?: number } = {}): Promise<{ size: number; blocks: number }> {
+export async function importDataDisk(bytes: Uint8Array | ArrayBuffer, { name = DATA_DISK_NAME, version = DATA_DISK_VERSION, size, log, backend = "idb", waitMs, dir, uid, gen }: DataDiskNameOptions & { size?: number; waitMs?: number; uid?: string; gen?: number } = {}): Promise<{ size: number; blocks: number; uid: string }> {
 	const img = decodeKwsparse(await gunzipIfNeeded(bytes));
 	if (img.blockSize !== BLOCK) throw new Error(`block size ${img.blockSize}, need ${BLOCK}`);
 	if (size !== undefined && img.size !== size)
 		throw new Error(`the image is ${img.size} bytes, the data disk is ${size}`);
+	if (uid !== undefined && !/^[0-9a-f]{1,64}$/.test(uid)) throw new Error("uid: hex digits only");
+	if (gen !== undefined && !(Number.isSafeInteger(gen) && gen >= 0)) throw new Error("gen: a non-negative integer");
 	const { store, identity } = dataDiskStore(img.size, { name, version, log });
 	if (backend === "opfs") {
 		const disk = await openOpfsDisk(name, version, { dir, log, waitMs });
 		try {
-			await disk.format({ identity, size: img.size, image: img, origin: "imported" });
+			await disk.format({ identity, size: img.size, image: img, origin: "imported", uid, gen });
+			return { size: img.size, blocks: img.indices.length, uid: disk.uid! };
 		} finally {
 			disk.close();
 		}
-		return { size: img.size, blocks: img.indices.length };
 	}
 	try {
-		await store.seed(img.indices.map((b, i) => [b, img.block(i).slice()]), identity);
+		const id = await store.seed(img.indices.map((b, i) => [b, img.block(i).slice()]), identity, { uid, gen });
+		return { size: img.size, blocks: img.indices.length, uid: id };
 	} finally {
 		await store.close();
 	}
-	return { size: img.size, blocks: img.indices.length };
 }
 
 /**

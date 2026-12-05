@@ -243,7 +243,10 @@ parts that are easy to get wrong.
   mtime; HttpBase: URL, size, ETag). A disk without these methods (a
   custom BlockDevice) makes `snapshot()` reject. The distro image
   (Disks, below) is the snapshot's first disk; its identity is its
-  content (`DistroDisk`), with the underlying disk's stamp.
+  content (`DistroDisk`), with the underlying disk's stamp, or the
+  image's SHA-256 when the caller gives one (a `file` or `http` spec's
+  `sha256`, `openDistroDisk()`'s), so the snapshot restores with the same
+  image from another place.
 - Devices in snapshots (`Kernel.saveDevices()`/`restoreDevices()`): each
   host class has `saveState()` and `restoreState()` for what the kernel
   told it once and does not tell a restored host again. A key in
@@ -289,10 +292,18 @@ parts that are easy to get wrong.
   - serial: the port count and which ports the guest had open, which the
     restore hangs up (no port state; not checked against the restoring
     machine; Serial ports, below).
-  - network: the MAC kwnet got; the restore calls `NetDevice.attach()`
-    again. The stack keeps no state across it: a guest TCP segment of an
-    old flow gets an RST (`NetStack`, no such connection), so a flow ends
-    at its next send; an idle one lingers until the guest's own timeouts.
+  - network: the MAC kwnet got, and the backend's state when it keeps
+    some (`NetBackend.saveState()`, JSON in `network.backend`: Wisp's
+    fake addresses; `fetchRoutes` and `policyBackend` pass it to their
+    inner backend); the restore gives that back
+    (`NetDevice.restoreState()`) and calls `NetDevice.attach()` again. The
+    stack keeps no connection across it: a guest TCP segment of an old
+    flow gets an RST (`NetStack`, no such connection), so a flow ends at
+    its next send; an idle one lingers until the guest's own timeouts.
+    The names do survive: the guest's DNS caches (an app's own, such as a
+    browser's, whose clock is the restored monotonic one) still hold the
+    fake addresses of the run that made the snapshot, and without the map
+    a restored Wisp backend would hand those addresses to other names.
     DHCP and ARP need nothing (fixed addresses and gateway MAC).
   `test/api.test.ts` restores glimmer mid-test (picture, open devices,
   stream, a key) and a machine with network and vsock (old sessions end;
@@ -2245,7 +2256,8 @@ parts that are easy to get wrong.
   guest has none beyond DHCP and DNS (except through a tunnel: tailnet
   peers, and everything with a Tailscale exit node).
 - Wisp has no DNS, so the guest gets stable fake addresses from
-  198.18.0.0/15 and a bad name fails at connect time (with a Tailscale
+  198.18.0.0/15 (in order, from 198.18.0.1; a machine snapshot keeps the
+  table, above) and a bad name fails at connect time (with a Tailscale
   exit node chosen, NetStack forwards the guest's queries through the
   tunnel instead and refuses the fake addresses given before, net.ts).
   The table holds
@@ -2295,7 +2307,10 @@ parts that are easy to get wrong.
   `connectByName` (default off: it would change where connections to
   /etc/hosts entries, pinned addresses or the `hostLoopback` gateway go)
   `inner` gets the sniffed name instead of the address. `lookup`, `ping`
-  (when `inner` has one) and `close` go to `inner`. The policy is a
+  (when `inner` has one) and `close` go to `inner`, and so do a machine
+  snapshot's `saveState()` and `restoreState()`, with the `dnsName` table
+  beside the inner state (`policyNames`), so a restored guest's cached
+  answers keep their names. The policy is a
   function, so the worker's `net` spec cannot carry it.
 - Not implemented: IPv6, IP fragments, ICMP other than echo, SACK,
   timestamps and inbound connections and datagrams (except from a

@@ -420,8 +420,8 @@ test("export: kwsparse of the blocks that are not all zeros; import replaces the
 	d.close();
 	const other = encodeKwsparse({ size: 2 * t.size, blocks: [[7, fill(7)]] });
 	const r = await importDataDisk(other, { backend: "opfs", dir, ...quiet });
-	assert.deepEqual(r, { size: 2 * t.size, blocks: 1 });
 	const back = await openDataDisk({ backend: "opfs", dir, template: t.bytes, ...quiet });
+	assert.deepEqual(r, { size: 2 * t.size, blocks: 1, uid: back.uid });
 	assert.equal(back.size, 2 * t.size);
 	assert.notEqual(back.uid, uid);
 	assert.equal(back.header?.origin, "imported");
@@ -429,6 +429,21 @@ test("export: kwsparse of the blocks that are not all zeros; import replaces the
 	assert.deepEqual(await rd(back, 7 * B, B), fill(7));
 	assert.deepEqual(dir.extents(), [0]);
 	back.close();
+});
+
+test("import with a snapshot's uid and gen: the disk is that snapshot's (its identity and generation), until its first write", async () => {
+	const dir = new FakeDir();
+	const t = template();
+	const img = encodeKwsparse({ size: t.size, blocks: [[3, fill(3)]] });
+	await assert.rejects(importDataDisk(img, { backend: "opfs", dir, uid: "XYZ", ...quiet }), /uid: hex digits only/);
+	const r = await importDataDisk(img, { backend: "opfs", dir, uid: "0123abcd", gen: 5, ...quiet });
+	assert.deepEqual(r, { size: t.size, blocks: 1, uid: "0123abcd" });
+	const d = await openDataDisk({ backend: "opfs", dir, template: t.bytes, ...quiet });
+	assert.deepEqual(d.snapshotState(), { name: "kwdisk:kwdata-v1", identity: `store kwdisk:kwdata-v1 kwdata-v1 size=${t.size} bs=${B} uid=0123abcd`, gen: 5 });
+	assert.deepEqual(await rd(d, 3 * B, B), fill(3));
+	await d.write(0, [fill(1)]);
+	assert.equal(d.gen, 6, "the restored kernel's first write starts the next generation");
+	d.close();
 });
 
 test("detach: the requests in flight finish, then every request fails and the files are let go", async () => {

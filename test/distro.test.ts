@@ -13,7 +13,7 @@
 // the tests run does not matter, and checked byte for byte at the end.
 import test, { after, describe } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -435,3 +435,28 @@ for (const name of ["alpine", "debian"]) {
 		});
 	});
 }
+
+test("openDistroDisk({ sha256 }): the hash is the snapshot's stamp, so the same image at another path restores and another image does not", async () => {
+	// The first 64 KiB are all DistroDisk.open() reads: an erofs superblock labelled kwroot.
+	const img = new Uint8Array(65536);
+	new DataView(img.buffer).setUint32(1024, 0xe0f5e1e2, true);
+	img.set(new TextEncoder().encode("kwroot"), 1024 + 64);
+	const [a, b, c] = ["a", "b", "c"].map((n) => path.join(tmp, `sha-${n}.erofs`)) as [string, string, string];
+	writeFileSync(a, img);
+	writeFileSync(b, img);
+	utimesSync(b, 1, 1); // another mtime: without the hash, another stamp
+	img[1024 + 48] = 1; // another uuid: another image
+	writeFileSync(c, img);
+	const saved = await openDistroDisk(a, { sha256: sha(a) });
+	const state = [saved.snapshotState()];
+	assert.equal(state[0]!.stamp, `sha256=${sha(a)}`);
+	const disks = [await openDistroDisk(b, { sha256: sha(b) }), await openDistroDisk(b), await openDistroDisk(c, { sha256: sha(c) })];
+	try {
+		assert.equal(snapshotDiskMismatch(state, [disks[0]!]), null);
+		assert.match(snapshotDiskMismatch(state, [disks[1]!]) ?? "", /was changed by another program after the snapshot/);
+		assert.match(snapshotDiskMismatch(state, [disks[2]!]) ?? "", /is not the disk of the snapshot/);
+		await assert.rejects(openDistroDisk(b, { sha256: sha(b).toUpperCase() }), /sha256 must be 64 lowercase hex digits/);
+	} finally {
+		for (const d of [saved, ...disks]) d.close();
+	}
+});
