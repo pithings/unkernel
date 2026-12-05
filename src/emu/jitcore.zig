@@ -252,6 +252,9 @@ pub const State = if (enabled) extern struct {
     /// AES tables the compiled AES ops read cpu-relative (`AesTab`;
     /// A64's AESE/AESD/AESMC/AESIMC).
     aes: AesTab,
+    /// CRC tables the compiled CRC32/CRC32C ops read cpu-relative
+    /// (`CrcTab`; A64's CRC32B/H/W/X, CRC32CB/CH/CW/CX).
+    crc: CrcTab,
     buf: [buf_size]u8,
 } else extern struct {};
 
@@ -269,6 +272,15 @@ pub const AesTab = extern struct {
     is: [256]u8,
     mc: [256]u32,
 };
+
+/// Slicing-by-8 tables for the compiled CRC ops, filled by `init`: t[p][k][b]
+/// is the reflected CRC, without inversion, of byte b followed by k zero
+/// bytes, for p = 0 CRC-32 (reflected polynomial 0xEDB88320) and p = 1
+/// CRC-32C (0x82F63B78).
+pub const CrcTab = extern struct {
+    t: [2][8][256]u32,
+};
+pub const crc_polys = [2]u32{ 0xEDB8_8320, 0x82F6_3B78 };
 
 // ---- slots -----------------------------------------------------------------------
 
@@ -378,6 +390,18 @@ pub fn init(cpu: *Cpu) void {
         t.s[i] = A.sbox[i];
         t.is[i] = A.inv_sbox[i];
         t.mc[i] = A.mixColumn(@intCast(i));
+    }
+    const ct: *volatile CrcTab = &st.crc;
+    for (crc_polys, 0..) |poly, p| {
+        for (0..256) |b| {
+            var x: u32 = @intCast(b);
+            for (0..8) |_| x = (x >> 1) ^ (poly & (0 -% (x & 1)));
+            ct.t[p][0][b] = x;
+        }
+        for (1..8) |k| for (0..256) |b| {
+            const v = ct.t[p][k - 1][b];
+            ct.t[p][k][b] = ct.t[p][0][v & 0xff] ^ (v >> 8);
+        };
     }
 }
 
