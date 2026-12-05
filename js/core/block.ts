@@ -1001,11 +1001,16 @@ export interface DistroHeader {
 
 const HEADER_MAGIC = "KWDISTRO";
 
-/** The total size in a 206 response's Content-Range. */
-const totalOf = (r: Response): number | undefined => {
-	const m = /\/(\d+)\s*$/.exec(r.headers.get("content-range") ?? "");
-	return m ? Number(m[1]) : undefined;
-};
+/** Check a response to a request for [start, end), allowing the last chunk to end at EOF. */
+function rangeSize(r: Response, start: number, end: number, url: string): number {
+	const header = r.headers.get("content-range");
+	const m = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(header ?? "");
+	const size = Number(m?.[3]);
+	if (r.status === 206 && m && Number.isSafeInteger(size) && size > start &&
+		Number(m[1]) === start && Number(m[2]) === Math.min(end, size) - 1) return size;
+	void r.body?.cancel().catch(() => {});
+	throw new Error(`${url}: range ${start}-${end - 1}: HTTP ${r.status}, Content-Range ${header ?? "missing"}`);
+}
 
 /** The distro header at offset 0 of an image, or null (none, another version, or another size than `size`). */
 export function readDistroHeader(head: Uint8Array, size?: number): DistroHeader | null {
@@ -1121,17 +1126,12 @@ export class HttpBase implements DiskBase {
 		// The one request that asks the server (a cached copy is revalidated):
 		// its validator is what every later, cached response is held to.
 		const r = await fetch(url, { headers: { range: `bytes=0-${chunkSize - 1}` }, cache: "no-cache" });
-		if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-		const cr = r.headers.get("content-range");
-		const m = cr && /\/(\d+)\s*$/.exec(cr);
-		if (r.status !== 206 || !m) {
-			void r.body?.cancel().catch(() => {});
-			throw new Error(`${url}: server does not support Range requests`);
-		}
+		const size = rangeSize(r, 0, chunkSize, url);
 		const head = new Uint8Array(await r.arrayBuffer());
+		if (head.length !== Math.min(chunkSize, size)) throw new Error(`${url}: wrong length for initial range`);
 		const b = new HttpBase();
 		b.url = url;
-		b.size = Number(m[1]);
+		b.size = size;
 		if (log) b.log = log;
 		const validator = r.headers.get("etag") ?? r.headers.get("last-modified") ?? "";
 		b.identity = `${url} ${b.size} ${validator}`;
@@ -1142,14 +1142,7 @@ export class HttpBase implements DiskBase {
 		b.#aheadMax = readAhead ? Math.max(1, Math.floor(readAhead / chunkSize)) : 0;
 		b.stats.requests++;
 		b.stats.bytes += head.length;
-		if (head.length === Math.min(chunkSize, b.size)) {
-			let c0 = head;
-			if (c0.length < chunkSize) {
-				c0 = new Uint8Array(chunkSize);
-				c0.set(head);
-			}
-			b.chunks.set(0, c0);
-		}
+		b.#put(0, head);
 		b.header = readDistroHeader(head, b.size);
 		const n = prefetch === false ? 0 : Math.min(b.size, Math.max(0, prefetch ?? b.header?.prefetch ?? 0));
 		const boot = n > 0 ? b.#prefetch(n, validator) : Promise.resolve();
@@ -1206,7 +1199,7 @@ export class HttpBase implements DiskBase {
 	/** Check a response against the image open() saw: its size (`total`, if known) and, if given, its validator. */
 	#check(r: Response, total: number | undefined, what: string, validator: string | null = this.validator): void {
 		const v = r.headers.get("etag") ?? r.headers.get("last-modified") ?? "";
-		if ((total === undefined || total === this.size) && !(validator && v && v !== validator)) return;
+		if ((total === undefined || total === this.size) && (!validator || v === validator)) return;
 		void r.body?.cancel().catch(() => {});
 		throw new Error(`${this.url}: ${what}: the image changed since it was opened (size ${total ?? "?"}, ${v || "no validator"}; opened as ${this.size}, ${validator || "no validator"})`);
 	}
@@ -1304,9 +1297,7 @@ export class HttpBase implements DiskBase {
 			if (ahead) this.stats.aheadRequests++;
 			else this.stats.lazyRequests++;
 			const r = await this.#get({ range: `bytes=${start}-${end - 1}` }, (r) => {
-				if (r.status !== 206) throw new Error(`${this.url}: ${what}: HTTP ${r.status}`);
-				if (this.validator !== null || this.#seen)
-					this.#check(r, totalOf(r) ?? -1, what, this.validator ?? this.#seen);
+				this.#check(r, rangeSize(r, start, end, this.url), what, this.validator ?? this.#seen);
 			});
 			if (!r.body) throw new Error(`${this.url}: ${what}: no response body`);
 			reader = r.body.getReader();
@@ -1439,8 +1430,7 @@ export class HttpBase implements DiskBase {
 					const len = r.headers.get("content-encoding") ? null : r.headers.get("content-length");
 					this.#check(r, len === null ? undefined : Number(len), "GET", validator);
 				} else {
-					if (r.status !== 206) throw new Error(`HTTP ${r.status}`);
-					this.#check(r, totalOf(r) ?? -1, `${what} ${from}-${to - 1}`, validator);
+					this.#check(r, rangeSize(r, from, to, this.url), `${what} ${from}-${to - 1}`, validator);
 				}
 			});
 			if (!r.body) throw new Error("no response body");

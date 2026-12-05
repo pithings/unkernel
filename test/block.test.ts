@@ -639,6 +639,38 @@ test("snapshots: FileDisk keeps its write generation in a sidecar file once a sn
 // that answers single Range requests from a pattern image and records them.
 const KiB = 1024, CS = 256 * KiB;
 
+test("HttpBase verifies the returned byte interval and validator before caching a chunk", async (t) => {
+	let range = "bytes 4-7/10", length = 4, etag: string | undefined = '"disk"';
+	t.mock.method(globalThis, "fetch", async () => new Response(fill(7, length), {
+		status: 206, headers: { "content-range": range, ...(etag && { etag }) },
+	}));
+	const open = () => HttpBase.open("https://example.invalid/disk", { chunkSize: 4, readAhead: false, strict: true });
+	await assert.rejects(open, /range/i); // chunk zero requested
+	range = "bytes 0-3/10";
+	length = 3;
+	await assert.rejects(open, /range/i);
+	length = 4;
+	const disk = await open();
+	await assert.rejects(async () => disk.read(4, 4), /range/i); // offset zero returned again
+	range = "bytes 4-7/10";
+	etag = undefined;
+	await assert.rejects(async () => disk.read(4, 4), /validator|changed/i);
+	etag = '"disk"';
+	assert.deepEqual(await disk.read(4, 4), fill(7, 4));
+	range = "bytes 8-9/10";
+	length = 2;
+	assert.deepEqual(await disk.read(8, 2), fill(7, 2));
+	range = "bytes 0-3/10";
+	length = 4;
+	const fetching = await HttpBase.open("https://example.invalid/disk", {
+		chunkSize: 4, prefetch: 8, readAhead: false, log: () => {},
+	});
+	await settled(fetching);
+	assert.equal(fetching.chunks.has(1), false, "prefetch discarded the misplaced chunk");
+	range = "bytes 4-7/10";
+	assert.deepEqual(await fetching.read(4, 4), fill(7, 4));
+});
+
 async function rangeServer(size: number, { fail, hold }: { fail?: (start: number, end: number) => boolean; hold?: (start: number, end: number) => Promise<void> | undefined } = {}) {
 	const img = new Uint8Array(size);
 	for (let i = 0; i < size; i++) img[i] = (i * 7 + (i >> 12)) & 255;
