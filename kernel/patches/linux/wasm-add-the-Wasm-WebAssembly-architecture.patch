@@ -261,7 +261,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/lib/delay.c                    |   20 +
  arch/wasm/lib/multi3.c                   |   25 +
  arch/wasm/mm/Makefile                    |    6 +
- arch/wasm/mm/fault.c                     |  348 +++++++
+ arch/wasm/mm/fault.c                     |  367 +++++++
  arch/wasm/mm/init.c                      |   47 +
  arch/wasm/mm/sigpage.c                   |   63 ++
  arch/wasm/mm/tlb.c                       |  391 ++++++++
@@ -269,7 +269,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10441 insertions(+)
+ 106 files changed, 10460 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -10266,7 +10266,7 @@ diff --git a/arch/wasm/mm/fault.c b/arch/wasm/mm/fault.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/mm/fault.c
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,367 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Page faults and user memory access.
@@ -10280,6 +10280,7 @@ new file mode 100644
 +#include <linux/mm.h>
 +#include <linux/mman.h>
 +#include <linux/perf_event.h>
++#include <linux/ratelimit.h>
 +#include <linux/sched/signal.h>
 +#include <linux/uaccess.h>
 +#include <linux/hugetlb.h>
@@ -10439,6 +10440,29 @@ new file mode 100644
 +	return fault & VM_FAULT_ERROR;
 +}
 +
++/*
++ * The line for an unhandled SIGSEGV (show_unhandled_signals), as arm64's:
++ * ratelimited first, then pc with the file and file offset it is in
++ * (print_vma_addr()), so the instruction can be found in the binary
++ * without a debugger.
++ */
++static void kw_show_segv(struct pt_regs *regs, const char *what,
++			 unsigned long addr, unsigned int access)
++{
++	static DEFINE_RATELIMIT_STATE(rs, DEFAULT_RATELIMIT_INTERVAL,
++				      DEFAULT_RATELIMIT_BURST);
++
++	if (!show_unhandled_signals || !unhandled_signal(current, SIGSEGV) ||
++	    !__ratelimit(&rs))
++		return;
++	pr_info("%s[%d]: %s at %lx pc %llx", current->comm,
++		task_pid_nr(current), what, addr, regs->user.pc);
++	print_vma_addr(KERN_CONT " in ", regs->user.pc);
++	pr_cont(" sp %llx lr %llx (%s)\n", regs->user.sp, regs->user.x[30],
++		access == KW_ACCESS_WRITE ? "write" :
++		access == KW_ACCESS_EXEC ? "exec" : "read");
++}
++
 +void do_user_page_fault(struct pt_regs *regs, unsigned long addr,
 +			unsigned int access)
 +{
@@ -10450,6 +10474,7 @@ new file mode 100644
 +		return;
 +
 +	if (addr >= TASK_SIZE) {
++		kw_show_segv(regs, "fault above TASK_SIZE", addr, access);
 +		force_sig_fault(SIGSEGV, SEGV_MAPERR, (void __user *)addr);
 +		return;
 +	}
@@ -10464,13 +10489,7 @@ new file mode 100644
 +			  VM_FAULT_HWPOISON_LARGE))
 +		force_sig_fault(SIGBUS, BUS_ADRERR, (void __user *)addr);
 +	else {
-+		if (show_unhandled_signals && unhandled_signal(current, SIGSEGV))
-+			pr_info_ratelimited("%s[%d]: segfault at %lx pc %llx sp %llx lr %llx (%s)\n",
-+					    current->comm, task_pid_nr(current),
-+					    addr, regs->user.pc, regs->user.sp,
-+					    regs->user.x[30],
-+					    access == KW_ACCESS_WRITE ? "write" :
-+					    access == KW_ACCESS_EXEC ? "exec" : "read");
++		kw_show_segv(regs, "segfault", addr, access);
 +		force_sig_fault(SIGSEGV, code, (void __user *)addr);
 +	}
 +}
