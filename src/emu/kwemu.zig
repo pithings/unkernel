@@ -114,7 +114,10 @@ const ppn_mask: u64 = (1 << 44) - 1;
 // and write-TLB entries of such pages carry `code_flag` so stores take the
 // slow path. A store hitting a marked chunk retires the generations of
 // every exec mapping of that page and ends the current block right after
-// the store, so self-modifying code is seen at the next instruction.
+// the store, so self-modifying code is seen at the next instruction. A
+// page whose stores keep missing its marked chunks loses its marks once no
+// exec-TLB entry maps it (`staleMarks`): none of its blocks can then run
+// before it is revalidated, which marks it again.
 //
 // The op arena (`nops`): blocks are decoded into the nursery; when it is
 // full only the nursery is discarded (`resetNursery`): the blocks stay in
@@ -193,7 +196,19 @@ pub const Block = extern struct {
     jx: jc.BlockState = .{},
 };
 
+/// A page's code mark: `key` is the host page | 1, with the count of stores
+/// that missed its marked chunks in `miss_bits` (`codeStore`); `mask` has a
+/// bit per 64-byte chunk that holds decoded code (0: the way is free).
 const Mark = extern struct { key: u64, mask: u64 };
+/// After this many stores into a page that hit none of its marked chunks,
+/// `codeStore` checks whether any block of the page can still run
+/// (`staleMarks`).
+pub const mark_misses = 255;
+const miss_one: u64 = 1 << 4;
+const miss_bits: u64 = mark_misses * miss_one;
+comptime {
+    std.debug.assert(miss_bits & 1 == 0 and miss_bits >> page_shift == 0);
+}
 
 pub const stats_on = @import("kwemu_options").stats;
 
@@ -305,7 +320,11 @@ pub const Gx = struct {
     pub const cross16 = 14;
     pub const cd_hist = 15;
     pub const cd_n = 20;
-    pub const end = cd_hist + cd_n;
+    /// Pages whose stores missed their marked chunks `mark_misses` times
+    /// (`staleMarks`): checked, and of those, marks dropped.
+    pub const miss_checks = cd_hist + cd_n;
+    pub const mark_drops = miss_checks + 1;
+    pub const end = mark_drops + 1;
 };
 
 pub inline fn gx(cpu: *Cpu, i: usize, n: u64) void {
@@ -720,13 +739,15 @@ pub const Cpu = extern struct {
         return self.priv.marks[i * mark_ways ..][0..mark_ways];
     }
 
-    /// The mark of `page` (its key: `page | 1`), or null.
+    /// The mark of `page` (its key: `page | 1`, miss count aside), or null.
     inline fn markOf(self: *Cpu, page: u64) ?*Mark {
-        for (self.markSet(page)) |*m| if (m.key == page | 1) return m;
+        for (self.markSet(page)) |*m| if (m.key & ~miss_bits == page | 1) return m;
         return null;
     }
 
-    fn isMarked(self: *Cpu, host: u64) bool {
+    /// Whether the page holding host address `host` has a marked chunk
+    /// (pub for the tests).
+    pub fn isMarked(self: *Cpu, host: u64) bool {
         const m = self.markOf(host & ~page_mask) orelse return false;
         return m.mask != 0;
     }
@@ -756,7 +777,7 @@ pub const Cpu = extern struct {
         const key = page | 1;
         var free: ?*Mark = null;
         for (set) |*m| {
-            if (m.key == key) {
+            if (m.key & ~miss_bits == key) {
                 const was = m.mask;
                 m.mask |= mask;
                 return was == 0;
@@ -767,7 +788,7 @@ pub const Cpu = extern struct {
             // Full: a way picked by the low bits of the generation counter.
             const v = &set[@intCast(self.priv.gen & (mark_ways - 1))];
             gx(self, Gx.mark_evictions, 1);
-            self.unmarkPage(v.key & ~@as(u64, 1));
+            self.unmarkPage(v.key & ~page_mask);
             break :blk v;
         };
         m.key = key;
@@ -799,8 +820,42 @@ pub const Cpu = extern struct {
             m.mask &= ~bits;
             self.unmarkPage(page);
             self.priv.smc = 1;
+        } else if (m.mask != 0) {
+            if (m.key & miss_bits != miss_bits) m.key += miss_one else self.staleMarks(m, page);
         }
         return m.mask != 0;
+    }
+
+    /// `page` missed its marked chunks `mark_misses` times since it was last
+    /// checked. If no exec-TLB entry maps it, drop its marks: a frame that
+    /// held code of an unmapped mapping or of a process that is gone (the
+    /// kernel hands it out again as data, or as a stack) would otherwise
+    /// send every store into it down the slow path, and from compiled code
+    /// back to `run`, until a nursery reset or a store into a marked chunk.
+    ///
+    /// Safe without retiring a generation or ending the running block: a
+    /// block is trusted (`lookupIn`, the JIT's checked entries and chained
+    /// lookups) only while its tgen is the generation of a live exec-TLB
+    /// entry of its pc's page; a generation is unique to one fill (or one
+    /// retire, which keeps the entry's tag and add), and flushes zero it with
+    /// the tag. So that entry maps the block's host page, and a page that no
+    /// entry maps holds no trusted block, nor one running now (blocks in
+    /// flight, a compiled function's checked members included, were trusted
+    /// when they started, and nothing in a block or in compiled code changes
+    /// the exec TLB). Each of the page's blocks is revalidated by
+    /// `lookupSlow` before it runs again, which marks it again. Marks are
+    /// per kw_cpu, and another CPU's stores never consult them (the code
+    /// epoch covers those: a64/tier.md, Coherence).
+    noinline fn staleMarks(self: *Cpu, m: *Mark, page: u64) void {
+        gx(self, Gx.miss_checks, 1);
+        for (&self.priv.tlb_x) |*e| {
+            if (e.gen != 0 and e.tag != invalid_tag and (e.tag << page_shift) +% e.add == page) {
+                m.key &= ~miss_bits;
+                return;
+            }
+        }
+        gx(self, Gx.mark_drops, 1);
+        m.* = .{ .key = 0, .mask = 0 };
     }
 
     /// Drop every decoded block and all compiled code (kw_cpu_init,
@@ -833,8 +888,8 @@ pub const Cpu = extern struct {
     /// Compiled blocks keep running (their ops are in the tenured part); the
     /// other blocks stay in the table with their pc, host and compile
     /// countdown (`op_gone`), so a block that is decoded again goes on
-    /// counting where it was instead of starting over.
-    noinline fn resetNursery(self: *Cpu) void {
+    /// counting where it was instead of starting over. (pub for the tests)
+    pub noinline fn resetNursery(self: *Cpu) void {
         count(self, "resets", 1);
         if (stats_on) a64_tier.axReset(self);
         if (stats_on) for (0..nmarks / mark_ways) |i| {
@@ -843,8 +898,12 @@ pub const Cpu = extern struct {
             gx(self, Gx.marked_at_reset, n);
             if (n == mark_ways) gx(self, Gx.full_at_reset, 1);
         };
-        // Code marks are rebuilt from the blocks whose ops stay: only
-        // tenured blocks can still be valid.
+        // Code marks are rebuilt from the blocks whose ops stay (tenured
+        // blocks) and that are valid under the current exec-TLB fill of
+        // their page: any other block is revalidated, and so marked again,
+        // before it runs (`staleMarks` says why). Marking every tenured
+        // block would bring back the marks of code that is gone (another
+        // process's, an unmapped JIT page's) at every reset.
         self.clearMarks();
         const bs: [*]volatile Block = &self.priv.blocks;
         for (0..nblocks) |i| {
@@ -853,12 +912,14 @@ pub const Cpu = extern struct {
                 if (jc.enabled) std.debug.assert(bs[i].jx.st < jc.compiled);
                 bs[i].op = op_gone;
                 bs[i].tgen = no_tgen;
-            } else _ = self.markChunks(bs[i].host & ~page_mask, bs[i].mask);
+            } else if (bs[i].tgen != 0 and bs[i].tgen == self.execGen(bs[i].pc)) {
+                _ = self.markChunks(bs[i].host & ~page_mask, bs[i].mask);
+            }
         }
         // Stores into the marked pages take the slow path (markCode does
         // this per page).
         for (&self.priv.marks) |*m| {
-            if (m.mask != 0) self.rmapFlag(m.key & ~@as(u64, 1));
+            if (m.mask != 0) self.rmapFlag(m.key & ~page_mask);
         }
         if (rmap_check) self.rmapCheck();
         self.priv.ops_used = 0;

@@ -88,7 +88,14 @@ block is shaped is the ISA's (a64/tier.md).
   page to write-TLB entries (`WRmap`) finds its entries without a scan of
   the write TLB. A page that finds its set full takes the way of another page,
   whose generations are retired, so its blocks revalidate (and mark again)
-  before they run. A store into a marked chunk retires the page's
+  before they run. A page whose stores missed its marked chunks 255 times
+  since it was last checked loses its marks if no exec-TLB entry maps it
+  (then none of its blocks is valid, and each marks again when it is
+  revalidated): a frame that held code of an unmapped mapping or of a
+  process that exited would otherwise send every store into it, as a stack or
+  data, down the slow path, and from compiled code back to `run`. A nursery
+  reset marks only tenured blocks valid under the current fill of their
+  page. A store into a marked chunk retires the page's
   generations and ends the block, so self-modifying code takes effect at
   the next instruction. Code changed by another CPU:
   a64/tier.md, Coherence.
