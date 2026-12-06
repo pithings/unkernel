@@ -200,7 +200,8 @@ jobs:
             [ -f vendor/toolchain/bin/.llvm-patches ] ||
               cat kernel/patches/llvm/*.patch | sha256sum | cut -d' ' -f1 > vendor/toolchain/bin/.llvm-patches
           else
-            kernel/build.sh toolchain
+            echo "Building wasm-ld with $(nproc) parallel jobs"
+            JOBS="$(nproc)" kernel/build.sh toolchain
           fi
       - name: Save toolchain
         if: steps.toolchain.outputs.cache-hit != 'true'
@@ -260,8 +261,9 @@ jobs:
           KWEMU: ${{ github.workspace }}/zig-out/lib/libkwemu.a
           KWEMU_SMP: ${{ github.workspace }}/vendor/build/kwemu-smp/lib/libkwemu.a
         run: |
-          kernel/build.sh kernel
-          kernel/build.sh smp
+          echo "Building kernel build with $(nproc) parallel jobs"
+          JOBS="$(nproc)" kernel/build.sh kernel
+          JOBS="$(nproc)" kernel/build.sh smp
 
       - name: Save the kernel tree
         if: steps.linux-src.outputs.cache-hit != 'true'
@@ -288,8 +290,9 @@ jobs:
         env:
           KW_SMP: "1" # the bundle must carry the SMP patch
         run: |
-          kernel/build.sh datadisk
-          kernel/build.sh base
+          echo "Building diskimage build with parallel jobs (info)"
+          JOBS="$(nproc)" kernel/build.sh datadisk
+          JOBS="$(nproc)" kernel/build.sh base
           ls -l vendor/build/bundle/unkernel.wasm vendor/build/initramfs/base.cpio vendor/build/initramfs/base-test.cpio
           sha256sum vendor/build/bundle/unkernel.wasm
 
@@ -299,7 +302,8 @@ jobs:
       # id from it. Network only for the pinned downloads.
       - name: Build the distro images
         run: |
-          kernel/build.sh distro 2>&1 | tee distro.log
+          echo "Building distro build with parallel jobs (info)"
+          JOBS="$(nproc)" kernel/build.sh distro 2>&1 | tee distro.log
           if grep -q "has no apt cache" distro.log; then
             echo "::error::the Debian image was built without apt's cache"
             exit 1
@@ -341,7 +345,8 @@ jobs:
       - name: Build the Vulkan translator
         run: |
           rustup target add wasm32-unknown-unknown
-          vk/build.sh naga
+          echo "Parallelising the Cargo naga build"
+          CARGO_BUILD_JOBS="$(nproc)" vk/build.sh naga
           ls -l vendor/build/vk/kwvk-naga.wasm
 
       - name: Save downloads
