@@ -14,6 +14,8 @@ import { store } from "./prefs.ts";
 import { initStore, isRunning, isUp, phase, type Ask, type PadLayout, type CheckResult, type Options, type Phase, type State, type SuspendStep, type UiState } from "./store.ts";
 import { openSection, showSystem } from "./sysapps.ts";
 import { capitalize, fmtMiB, fmtT } from "./format.ts";
+import { exitPending, initialView, rebootTailscale, savedExitNode } from "./tailscale.ts";
+import { desktop } from "./wm.ts";
 
 export type { CheckResult, State } from "./store.ts";
 export type StageState = "pending" | "active" | "done" | "fail" | "skip";
@@ -140,6 +142,8 @@ export function createUi(cfg: Config) {
 		verbose: cfg.verbose ? "keep" : "clear",
 		display: cfg.display ? "on" : "off",
 		sound: cfg.sound ? "on" : "off",
+		mic: cfg.settings.mic === "0" ? "off" : "on",
+		cam: cfg.cam ? "on" : "off",
 		append: cfg.baseCmdline,
 		data: cfg.data ? "on" : "off",
 		datasize: String(cfg.dataSizeGiB),
@@ -151,6 +155,12 @@ export function createUi(cfg: Config) {
 		askleave: cfg.askLeave ? "on" : "off",
 		gl: cfg.glParam ? "on" : "off",
 		vk: cfg.vkParam ? "on" : "off",
+		tailscale: cfg.tailscaleParam ? "on" : "off",
+		tsserver: cfg.tsServer,
+		tsserverkey: cfg.tsServerKey,
+		tshost: cfg.tsHost,
+		tsauthkey: "", // never shown: a saved one stays (tailscale.ts)
+		tsexit: savedExitNode(cfg.tsServer), // no setting either: kept per login server (tailscale.ts)
 	};
 	// Where the root's changes live on the data disk: per distro (guest/base/initramfs/init).
 	const upperDir = `/data/distros/${cfg.guest}/upper`;
@@ -161,7 +171,7 @@ export function createUi(cfg: Config) {
 		boot: { label: "Starting", detail: "", progress: 0, resuming: resumeAskedFor(peekResumeRequest()) && !cfg.verbose, blank: true, done: false },
 		checks: [], errors: [], fatal: null,
 		toast: null,
-		dataStatus: "Not attached yet.", disk: null,
+		dataStatus: "Not attached yet.", dataDetail: {}, disk: null, diskElsewhere: false, otherTab: null,
 		safeNote: cfg.root === "initramfs" && cfg.distro
 			? `Safe mode: the root is the plain ${imageName} (kw.root=initramfs, until you leave safe mode); /data is mounted as usual and your root changes stay in ${upperDir}. kw-overlay status explains, sudo kw-overlay discard starts over from the image.`
 			: null,
@@ -175,7 +185,11 @@ export function createUi(cfg: Config) {
 		wayland: { available: false, attached: false, windows: [] },
 		launcher: false,
 		options,
+		tailscale: initialView(cfg),
 	} satisfies UiState);
+	// The prefix is armed in the desktop's shortcuts (keys.ts); the chrome reads it here (prefix).
+	const armed$ = desktop.shortcuts.armed$;
+	armed$.subscribe(() => { const on = armed$.get().armed; if ($.get().prefix !== on) $.set({ prefix: on }); });
 
 	const lightScheme = matchMedia("(prefers-color-scheme: light)");
 	const showTermTheme = () => {
@@ -267,6 +281,7 @@ export function createUi(cfg: Config) {
 	let askId = 0;
 	const asks: Array<{ q: Ask; resolve: (ok: boolean) => void }> = [];
 	let toastRun: (() => void) | null = null;
+	let otherTabRetry: (() => void) | null = null;
 
 	const ui = {
 		state: (): State => $.get().state,
@@ -363,7 +378,8 @@ export function createUi(cfg: Config) {
 			return e;
 		},
 
-		setPrefix(on: boolean) { if ($.get().prefix !== on) $.set({ prefix: on }); },
+		/** Arm the shortcut prefix, or disarm it (the desktop's shortcuts: keys.ts); the store's prefix follows. */
+		setPrefix(on: boolean) { desktop.shortcuts.arm(on); },
 		/** Reboot from a shortcut or the top bar's Control Center: one key away from a running session, so ask first. */
 		async confirmReboot() {
 			if (isUp($.get()) &&
@@ -401,13 +417,16 @@ export function createUi(cfg: Config) {
 		 * Ask in the confirm dialog (components/Overlays.tsx Confirm, an Alert on a
 		 * modal <dialog>: Dialog.tsx) instead of confirm(): true for OK. One at a
 		 * time: a question asked while another is open waits for it (first in,
-		 * first shown).
+		 * first shown). `signal` takes the question back (it then resolves false).
 		 */
-		ask(q: Omit<Ask, "id">): Promise<boolean> {
+		ask(q: Omit<Ask, "id">, { signal }: { signal?: AbortSignal } = {}): Promise<boolean> {
 			if (document.pointerLockElement) document.exitPointerLock(); // the pointer must reach the buttons
+			if (signal?.aborted) return Promise.resolve(false);
 			return new Promise((resolve) => {
-				asks.push({ q: { ...q, id: ++askId }, resolve });
+				const id = ++askId;
+				asks.push({ q: { ...q, id }, resolve });
 				if (asks.length === 1) $.set({ ask: asks[0]!.q });
+				signal?.addEventListener("abort", () => ui.answer(false, id), { once: true });
 			});
 		},
 		/**
@@ -455,8 +474,20 @@ export function createUi(cfg: Config) {
 			run?.();
 		},
 
-		/** The Data disk section's status line (boot.ts). */
-		dataStatus(text: string) { $.set({ dataStatus: text }); },
+		/** The Storage section's status line of the data disk, with its details and tone (boot.ts). */
+		dataStatus(text: string, detail: { detail?: string; tone?: "warn" | "err" } = {}) {
+			const d = $.get().dataDetail;
+			if ($.get().dataStatus !== text || d.detail !== detail.detail || d.tone !== detail.tone) $.set({ dataStatus: text, dataDetail: detail });
+		},
+		/** boot.ts: this tab runs without the data disk, which another tab has (Settings' Disk size is that tab's). */
+		setDiskElsewhere() { $.set({ diskElsewhere: true }); },
+		/** boot.ts claimDisk(): the card for a tab that gave way to the other one, with `note`; Try again runs `retry`. null hides it. */
+		otherTab(note: string | null, retry?: () => void) {
+			otherTabRetry = note === null ? null : retry ?? null;
+			if ($.get().otherTab !== note) $.set({ otherTab: note });
+		},
+		/** The card's Try again. */
+		otherTabRetry() { otherTabRetry?.(); },
 		/** The data disk's usage, for the top bar's disk meter and System (boot.ts, every 5 s). */
 		diskUsage(used: number, size: number, saved: boolean) {
 			const d = $.get().disk;
@@ -637,6 +668,8 @@ export function createUi(cfg: Config) {
 		set("verbose", o.verbose === "keep" ? "1" : null);
 		set("display", o.display === "off" ? "0" : null);
 		set("sound", o.sound === "off" ? "0" : null);
+		set("mic", o.mic === "off" ? "0" : null);
+		set("cam", o.cam === "off" ? "0" : null);
 		const append = o.append.trim();
 		set("append", append && append !== DEFAULT_CMDLINE ? append : null);
 		set("data", o.data === "off" ? "0" : null);
@@ -655,12 +688,17 @@ export function createUi(cfg: Config) {
 		set("gl", (o.gl === "on") === glDefault(o.display !== "off") ? null : o.gl === "on" ? "1" : "0");
 		// Guest Vulkan: saved only when off (on by default).
 		set("vk", o.vk === "off" ? "0" : null);
+		// Tailscale: off by default; its fields are kept while it is off. The auth key is no setting (reboot()).
+		set("tailscale", o.tailscale === "on" ? "1" : null);
+		set("tsserver", o.tsserver.trim().replace(/\/+$/, "") || null);
+		set("tsserverkey", o.tsserverkey.trim() || null);
+		set("tshost", o.tshost.trim() || null);
 		return Object.fromEntries([...p].sort(([a], [b]) => a.localeCompare(b)));
 	}
 	/** The options differ from the settings this load booted with (the Reboot button says so). */
 	function optionsChanged(): boolean {
 		const sorted = (s: Record<string, string>) => JSON.stringify(Object.entries(s).sort(([a], [b]) => a.localeCompare(b)));
-		return sorted(nextSettings()) !== sorted(cfg.settings);
+		return sorted(nextSettings()) !== sorted(cfg.settings) || !!$.get().options.tsauthkey.trim() || exitPending($.get().options);
 	}
 	let rebooting = false;
 	/** A data disk reset or import is running (dataAction); it ends in a reload. */
@@ -674,6 +712,11 @@ export function createUi(cfg: Config) {
 		// one load, and are saved with the rest now). Where localStorage refuses,
 		// the URL carries them instead.
 		const next = nextSettings();
+		// A Tailscale auth key typed in Settings: next to the settings, never in them or the URL, and only
+		// with Tailscale on, for the server chosen (a saved one goes when it is off or the server changes; tailscale.ts).
+		// The exit node likewise, for the server chosen.
+		const o = $.get().options;
+		rebootTailscale({ on: o.tailscale === "on" && o.net !== "off", server: o.tsserver, authKey: o.tsauthkey.trim(), exitNode: o.tsexit });
 		const u = new URL(location.href);
 		for (const k of SETTING_NAMES) u.searchParams.delete(k);
 		if (!saveSettings(next)) for (const [k, v] of Object.entries(next)) u.searchParams.set(k, v);

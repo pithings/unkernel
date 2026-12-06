@@ -147,8 +147,8 @@ async function attachTarget(target, name, { shots } = {}) {
 			const u = new URL(url);
 			if (!u.searchParams.has("worker")) u.searchParams.set("worker", "0");
 			if (!u.searchParams.has("cpus")) u.searchParams.set("cpus", "1");
-			// The console stays up: the page would minimize an unused one a few seconds after boot (autohide.ts).
-			if (!u.searchParams.has("autohide")) u.searchParams.set("autohide", "0");
+			// The page's own desktop theme, which the tests are written against (without a choice the page draws KDE: themes/index.ts).
+			if (!u.searchParams.has("desktop")) u.searchParams.set("desktop", "unkernel");
 			return send("Page.navigate", { url: u.href });
 		},
 		async waitFor(expr, what, ms = 90000) {
@@ -159,7 +159,9 @@ async function attachTarget(target, name, { shots } = {}) {
 				if (v) return v;
 				await sleep(200);
 			}
-			throw new Error(`timeout waiting for ${what}\n  state: ${await evaluate("document.getElementById('app')?.dataset.state")}\n  screen:\n${await page.screen()}`);
+			// A question the page waits on (ui.ask(): a required one, e.g. the data disk open in another tab, takes only its buttons).
+			const asked = await evaluate("document.querySelector('dialog[open]')?.innerText ?? ''").catch(() => "");
+			throw new Error(`timeout waiting for ${what}\n  state: ${await evaluate("document.getElementById('app')?.dataset.state")}${asked ? `\n  open dialog: ${asked.replace(/\s+/g, " ")}` : ""}\n  screen:\n${await page.screen()}`);
 		},
 		screen: () => evaluate("globalThis.KW?.screenText ? KW.screenText().replace(/\\n+$/, '') : (document.body?.innerText ?? '')"),
 		state: () => evaluate("document.getElementById('app').dataset.state"),

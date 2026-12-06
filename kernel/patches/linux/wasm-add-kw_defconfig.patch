@@ -15,6 +15,9 @@ why each group is there: no modules, the hvc console, the host devices
 virtio-gpu), what systemd and container tools probe for (cgroup2,
 namespaces, seccomp filters, fanotify, autofs), the file systems of the
 root (ext4, erofs with zstd, overlayfs, 9p over a file descriptor, FUSE),
+read-only images (squashfs with all its compressors, erofs with
+microLZMA), other systems' disk images (FAT, exFAT, iso9660 with Joliet
+and zisofs),
 Docker's IPv4 bridge (BRIDGE, and nf_tables with the xtables
 compatibility layer for iptables-nft's filter, conntrack and NAT rules;
 the netdev hooks, SCTP tracking and IGMP snooping that come with them by
@@ -30,9 +33,9 @@ calls.
 
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/configs/kw_defconfig  | 209 ++++++++++++++++++++++++++++++++
- arch/wasm/configs/kw_smp.config |   4 +
- 2 files changed, 213 insertions(+)
+ arch/wasm/configs/kw_defconfig  | 270 ++++++++++++++++++++++++++++++++
+ arch/wasm/configs/kw_smp.config |  32 ++++
+ 2 files changed, 302 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
 
@@ -40,7 +43,7 @@ diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_defconfig
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,270 @@
 +# unkernel: wasm64 kernel, emulated arm64 user mode (kwemu)
 +# CONFIG_LOCALVERSION_AUTO is not set
 +CONFIG_DEFAULT_HOSTNAME="unkernel"
@@ -130,6 +133,10 @@ new file mode 100644
 +CONFIG_VSOCKETS_DIAG=y
 +# CONFIG_VSOCKETS_LOOPBACK is not set
 +CONFIG_KWVSOCK=y
++# Bluetooth: hci0 while the host has a controller attached (kwbt); the
++# core with LE and BR/EDR, no RFCOMM, BNEP, HIDP or vendor drivers
++CONFIG_BT=y
++CONFIG_BT_KWBT=y
 +# CONFIG_IPV6 is not set
 +# CONFIG_WIRELESS is not set
 +# CONFIG_ETHTOOL_NETLINK is not set
@@ -144,6 +151,8 @@ new file mode 100644
 +CONFIG_NETDEVICES=y
 +# a throwaway interface (ip link add type dummy)
 +CONFIG_DUMMY=y
++# no dummy0 at boot: only the ones asked for (the host's tailscale0)
++CONFIG_DUMMY_NUMDUMMIES=0
 +# /dev/net/tun: openvpn, wireguard-go, tailscale
 +CONFIG_TUN=y
 +# a link into a network namespace (containers, ip netns)
@@ -164,6 +173,8 @@ new file mode 100644
 +CONFIG_UNIX98_PTYS=y
 +# CONFIG_LEGACY_PTYS is not set
 +CONFIG_HVC_WASM=y
++# kwserial: /dev/ttyACM* when the host has serial ports (serial_core, no 8250)
++CONFIG_SERIAL_KWSERIAL=y
 +# CONFIG_HW_RANDOM is not set
 +# CONFIG_HWMON is not set
 +# kwfb: /dev/fb0 when the host has a display, no fbcon (no VT)
@@ -184,7 +195,33 @@ new file mode 100644
 +# CONFIG_SND_PROC_FS is not set
 +# CONFIG_SND_CTL_FAST_LOOKUP is not set
 +CONFIG_SND_KWSND=y
-+# CONFIG_USB_SUPPORT is not set
++# kwcam: /dev/video0, V4L2 capture when the host has a camera. It selects
++# the V4L2 core and videobuf2-dma-contig; every media category of the
++# filter is off, so nothing else of the media tree is built: no media
++# controller, no TV, radio, SDR, platform or test drivers, no ancillary
++# (tuner, sensor) drivers, whose autoselection would bring in I2C
++CONFIG_MEDIA_SUPPORT=y
++CONFIG_MEDIA_SUPPORT_FILTER=y
++# CONFIG_MEDIA_SUBDRV_AUTOSELECT is not set
++# CONFIG_MEDIA_CAMERA_SUPPORT is not set
++# CONFIG_MEDIA_PLATFORM_SUPPORT is not set
++CONFIG_VIDEO_KWCAM=y
++# kwusb: the host's USB devices (WebUSB in a browser) on a virtual host
++# controller, for usbfs programs (libusb: adb, fastboot, dfu-util,
++# openocd, rtl-sdr) and USB serial adapters (/dev/ttyUSB*: FTDI, CP210x,
++# CH34x, PL2303). No class drivers for what WebUSB cannot claim (HID,
++# storage, audio, video), and no cdc_acm: kwserial's ports are ttyACM
++CONFIG_USB_SUPPORT=y
++CONFIG_USB=y
++CONFIG_USB_KWUSB_HCD=y
++CONFIG_USB_SERIAL=y
++CONFIG_USB_SERIAL_FTDI_SIO=y
++CONFIG_USB_SERIAL_CP210X=y
++CONFIG_USB_SERIAL_CH341=y
++CONFIG_USB_SERIAL_PL2303=y
++# menus with nothing on in them
++# CONFIG_USB_NET_DRIVERS is not set
++# CONFIG_SND_USB is not set
 +# kwvirtio: virtio devices of the host (only virtio-gpu so far), when it
 +# offers them; no other virtio transport or device driver
 +CONFIG_VIRTIO_MENU=y
@@ -219,10 +256,10 @@ new file mode 100644
 +CONFIG_SYSFS=y
 +CONFIG_TMPFS=y
 +CONFIG_TMPFS_POSIX_ACL=y
-+# erofs: a distro's read-only root image on kwblk, compressed with zstd;
-+# xattrs with ACLs and security.* (file capabilities). lz4, which
-+# EROFS_FS_ZIP always brings, fails here: it maps scattered pages with
-+# vmap/vm_map_ram, which VMALLOC_FLAT cannot (ENOMEM). microLZMA is off.
++# erofs: a distro's read-only root image on kwblk, compressed with zstd
++# (or microLZMA); xattrs with ACLs and security.* (file capabilities). lz4,
++# which EROFS_FS_ZIP always brings, fails here: it maps scattered pages with
++# vmap/vm_map_ram, which VMALLOC_FLAT cannot (ENOMEM).
 +CONFIG_MISC_FILESYSTEMS=y
 +CONFIG_EROFS_FS=y
 +CONFIG_EROFS_FS_XATTR=y
@@ -230,8 +267,35 @@ new file mode 100644
 +CONFIG_EROFS_FS_SECURITY=y
 +CONFIG_EROFS_FS_BACKED_BY_FILE=y
 +CONFIG_EROFS_FS_ZIP=y
-+# CONFIG_EROFS_FS_ZIP_LZMA is not set
++CONFIG_EROFS_FS_ZIP_LZMA=y
 +CONFIG_EROFS_FS_ZIP_ZSTD=y
++# squashfs images (AppImage, snap, live images) with xattrs and every
++# compressor the kernel has (zlib, lz4, lzo, xz, zstd; xz and zstd reuse the
++# decompressors microLZMA and zstd above bring).
++CONFIG_SQUASHFS=y
++CONFIG_SQUASHFS_XATTR=y
++CONFIG_SQUASHFS_ZLIB=y
++CONFIG_SQUASHFS_LZ4=y
++CONFIG_SQUASHFS_LZO=y
++CONFIG_SQUASHFS_XZ=y
++CONFIG_SQUASHFS_ZSTD=y
++# Images of other systems' disks: FAT (vfat, msdos: SD-card and EFI boot
++# partitions, floppy images; UTF-8 file names by default), exFAT, and
++# iso9660 with Joliet and zisofs. With MBR and GPT partition tables (the
++# defaults) on kwblk and loop devices. The NLS tables are FAT's default
++# codepage and iocharset and UTF-8, the default for the others (Joliet's
++# names, exFAT).
++CONFIG_MSDOS_FS=y
++CONFIG_VFAT_FS=y
++CONFIG_FAT_DEFAULT_UTF8=y
++CONFIG_EXFAT_FS=y
++CONFIG_ISO9660_FS=y
++CONFIG_JOLIET=y
++CONFIG_ZISOFS=y
++CONFIG_NLS_CODEPAGE_437=y
++CONFIG_NLS_ISO8859_1=y
++CONFIG_NLS_UTF8=y
++CONFIG_NLS_DEFAULT="utf8"
 +# 9p over a file descriptor (trans=fd), such as an AF_VSOCK socket to a file
 +# server on the host; the network file systems menu holds 9P_FS, and nothing
 +# else in it is on
@@ -254,8 +318,36 @@ diff --git a/arch/wasm/configs/kw_smp.config b/arch/wasm/configs/kw_smp.config
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_smp.config
-@@ -0,0 +1,4 @@
+@@ -0,0 +1,32 @@
 +# unkernel SMP build: merged over kw_defconfig (make kw_defconfig kw_smp.config).
 +# One wasm instance per CPU on a shared memory; see arch/wasm/Kconfig, SMP.
 +CONFIG_SMP=y
 +CONFIG_NR_CPUS=16
++
++# A Kubernetes node (k3s refuses to start without cpuset, which needs SMP),
++# so only this kernel pays for it (+128 KB gzip, 8 bytes of struct page per
++# page for MEMCG: 4 MiB at 2 GiB): the cgroup v2 memory, CPU and cpuset
++# controllers with CPU limits; a bpf(2) for runc's device filter only
++# (BPF_CGDEV_ONLY: BPF_SYSCALL and cgroup BPF would cost 330 KB gzip more);
++# keys (the kubelet sets kernel.keys sysctls); a bridge whose traffic
++# iptables sees and what kube-proxy, flannel and the kubelet ask of
++# iptables-nft (the statistic match spreads a service over its endpoints:
++# without it, one service with two fails every rule kube-proxy loads); nft's
++# ct and masq; the conntrack table in /proc/net/nf_conntrack; VXLAN,
++# flannel's default backend across machines
++CONFIG_MEMCG=y
++CONFIG_CGROUP_SCHED=y
++CONFIG_CFS_BANDWIDTH=y
++CONFIG_CPUSETS=y
++CONFIG_BPF_CGDEV_ONLY=y
++CONFIG_KEYS=y
++CONFIG_BRIDGE_NETFILTER=y
++CONFIG_IP_NF_IPTABLES=y
++CONFIG_IP_NF_TARGET_REJECT=y
++CONFIG_NETFILTER_XT_MARK=y
++CONFIG_NETFILTER_XT_MATCH_COMMENT=y
++CONFIG_NETFILTER_XT_MATCH_STATISTIC=y
++CONFIG_NFT_CT=y
++CONFIG_NFT_MASQ=y
++CONFIG_NF_CONNTRACK_PROCFS=y
++CONFIG_VXLAN=y

@@ -3,7 +3,7 @@
 // The page's guest network: the SDK's NetStack over Wisp servers, with the
 // plain-HTTP hosts of the route table (config.ts DEFAULT_ROUTES) answered by
 // fetch() (the SDK's fetchRoutes()).
-import { NetStack, fetchRoutes, wispBackend, type NetSpec } from "./sdk.ts";
+import { NetStack, fetchRoutes, wispBackend, type NetSpec, type TailscaleSpec } from "./sdk.ts";
 
 /** The project's Wisp server. It accepts only the page's origins (unkernel.dev, and localhost for the dev server). */
 const PROJECT_WISP_SERVERS = ["wss://wisp.unkernel.dev:6680/"];
@@ -39,8 +39,12 @@ export function browserNet(opts: { enabled: boolean; servers: string[] | null; r
 	return new NetStack({ backend, log: opts.log });
 }
 
-/** The same network as a spec, for worker mode (?worker=1): the worker builds the NetStack and opens the WebSocket. */
-export function browserNetSpec(opts: { enabled: boolean; servers: string[] | null; routes: Routes }): NetSpec | undefined {
+/**
+ * The same network as a spec, for worker mode (?worker=1: the worker builds
+ * the NetStack and opens the WebSocket), and in both modes with `tailscale`
+ * (tailscale.ts; the SDK runs the node on this thread).
+ */
+export function browserNetSpec(opts: { enabled: boolean; servers: string[] | null; routes: Routes; tailscale?: TailscaleSpec }): NetSpec | undefined {
 	if (!opts.enabled) return undefined;
-	return { kind: "net", backend: { kind: "wisp", servers: opts.servers ?? [...DEFAULT_WISP_SERVERS], routes: opts.routes ?? undefined } };
+	return { kind: "net", backend: { kind: "wisp", servers: opts.servers ?? [...DEFAULT_WISP_SERVERS], routes: opts.routes ?? undefined }, ...(opts.tailscale ? { tailscale: opts.tailscale } : {}) };
 }

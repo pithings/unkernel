@@ -17,13 +17,20 @@
 // and the snapshot lists them (`ttys`) for attach().
 
 import type { BlockDevice, DiskSnapshotState } from "./block.ts";
+import type { CameraSnapshot } from "./camera.ts";
+import { MAX_CPUS } from "./cpu.ts";
 import type { DisplaySnapshot } from "./display.ts";
 import type { InputSnapshot } from "./input.ts";
 import type { ShmSnapshot } from "./shm.ts";
+import type { SerialSnapshot } from "./serial.ts";
+import type { BluetoothSnapshot } from "./bluetooth.ts";
+import type { UsbSnapshot } from "./usb.ts";
 import type { SoundSnapshot } from "./sound.ts";
 import type { TtySessionSnapshot } from "./tty.ts";
 import type { VirtioTransportSnapshot } from "./virtio.ts";
 import type { VsockSnapshot } from "./vsock.ts";
+import { hasSimd } from "./simd.ts";
+import { isZeroBytes } from "./zero-scan.ts";
 
 /**
  * The host side of each device the machine had. A key is present when the
@@ -34,6 +41,10 @@ export interface DeviceSnapshots {
 	display?: DisplaySnapshot | null;
 	input?: InputSnapshot | null;
 	sound?: SoundSnapshot | null;
+	/** The sound card's capture stream (the soundIn option). */
+	soundIn?: SoundSnapshot | null;
+	/** kwcam: the stream that was running (the camera option). */
+	camera?: CameraSnapshot | null;
 	vsock?: VsockSnapshot | null;
 	shm?: ShmSnapshot | null;
 	/** The MAC the guest's kwnet got. */
@@ -44,11 +55,31 @@ export interface DeviceSnapshots {
 	 * model itself has nothing to keep.
 	 */
 	gpu?: { transport: VirtioTransportSnapshot[] } | null;
+	/**
+	 * kwserial: the port count and the ports the guest had open, which a
+	 * restore hangs up. No port state. Not checked against the restoring
+	 * machine (not one of DeviceKind): without the serial option its opens
+	 * get ENODEV, and a machine saved without it never registered a port.
+	 */
+	serial?: SerialSnapshot | null;
+	/**
+	 * kwbt: the last controller id handed out. No controller state: the
+	 * restored kernel drops its hci0, and whatever the restoring machine
+	 * attaches comes as a new id. Not checked (not one of DeviceKind):
+	 * restored without the option, the guest has no adapter.
+	 */
+	bluetooth?: BluetoothSnapshot | null;
+	/**
+	 * kwusb: the port count and the slots that had a device, which a
+	 * restored guest sees disconnected. No device state; not checked against
+	 * the restoring machine (not one of DeviceKind).
+	 */
+	usb?: UsbSnapshot | null;
 }
 
 /** The devices of DeviceSnapshots that a restore must find configured, or not, as saved. */
-export type DeviceKind = "display" | "sound" | "vsock" | "shm" | "network" | "gpu";
-const DEVICE_KINDS: readonly DeviceKind[] = ["display", "sound", "vsock", "shm", "network", "gpu"];
+export type DeviceKind = "display" | "sound" | "soundIn" | "camera" | "vsock" | "shm" | "network" | "gpu";
+const DEVICE_KINDS: readonly DeviceKind[] = ["display", "sound", "soundIn", "camera", "vsock", "shm", "network", "gpu"];
 
 /** A saved machine (Kernel.snapshot()). */
 export interface KernelSnapshot {
@@ -217,10 +248,12 @@ export function snapshotDeviceMismatch(saved: DeviceSnapshots, present: Record<D
  * Why a machine with `cpus` CPUs cannot resume `saved`, or null if it can:
  * a task stays on the CPU it ran on (kernel/smp.md), so a restore needs
  * every CPU the snapshot had, and no more (an SMP kernel never starts CPUs
- * after its boot).
+ * after its boot). Both counts are taken at most MAX_CPUS, as the kernel
+ * runs on.
  */
 export function snapshotCpuMismatch(saved: KernelSnapshot, cpus: number): string | null {
-	const had = saved.cpus ?? 1;
+	const had = Math.min(saved.cpus ?? 1, MAX_CPUS);
+	cpus = Math.min(cpus, MAX_CPUS);
 	if (had === cpus) return null;
 	return `the snapshot has ${had} CPU${had === 1 ? "" : "s"}, this machine has ${cpus}`;
 }
@@ -350,11 +383,15 @@ const MAGIC = "KWSNAP1\n";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-// Int32 words: about 4x faster than BigUint64 (no BigInt per word).
-function isZero(u8: Uint8Array, off: number): boolean {
-	const w = new Int32Array(u8.buffer, u8.byteOffset + off, CHUNK / 4);
-	for (let i = 0; i < w.length; i += 8) if (w[i]! | w[i + 1]! | w[i + 2]! | w[i + 3]! | w[i + 4]! | w[i + 5]! | w[i + 6]! | w[i + 7]!) return false;
+function isZeroChunk(mem: Uint8Array, off: number): boolean {
+	const words = new Int32Array(mem.buffer, mem.byteOffset + off, CHUNK / 4);
+	for (let i = 0; i < words.length; i += 8)
+		if (words[i]! | words[i + 1]! | words[i + 2]! | words[i + 3]! | words[i + 4]! | words[i + 5]! | words[i + 6]! | words[i + 7]!) return false;
 	return true;
+}
+
+function isZeroUnindexedChunk(mem: Uint8Array, off: number): boolean {
+	return isZeroBytes(mem, off, CHUNK);
 }
 
 /**
@@ -386,6 +423,8 @@ export function restoreSnapshotMemory(dst: Uint8Array, src: Uint8Array, dstUsedE
 		return;
 	}
 	const known = usedOf(src);
+	// With a chunk map, scan just the marked pages and keep the cheap JS exit.
+	const isZero = !known && hasSimd() ? isZeroUnindexedChunk : isZeroChunk;
 	const used = new Uint8Array(src.byteLength / CHUNK);
 	let runStart = -1;
 	const flush = (end: number) => {
@@ -399,7 +438,7 @@ export function restoreSnapshotMemory(dst: Uint8Array, src: Uint8Array, dstUsedE
 			continue;
 		}
 		flush(off);
-		if (off < dstUsedEnd && !isZero(dst, off)) dst.fill(0, off, off + CHUNK);
+		if (off < dstUsedEnd && !isZeroChunk(dst, off)) dst.fill(0, off, off + CHUNK);
 	}
 	flush(src.byteLength);
 	usedChunks.set(dst, used);
@@ -416,6 +455,7 @@ export function encodeSnapshot(s: KernelSnapshot): Uint8Array {
 	if (mem.byteLength % CHUNK || mem.byteOffset % 4) throw new Error("snapshot memory must be whole 64 KiB pages");
 	const chunks: number[] = [];
 	const known = usedOf(mem);
+	const isZero = !known && hasSimd() ? isZeroUnindexedChunk : isZeroChunk;
 	for (let off = 0, c = 0; off < mem.byteLength; off += CHUNK, c++) if ((!known || known[c]) && !isZero(mem, off)) chunks.push(c);
 	const header = encoder.encode(JSON.stringify({
 		version: s.version, fingerprint: s.fingerprint, cpus: s.cpus ?? 1, memory64: s.memory64, memoryBytes: mem.byteLength,

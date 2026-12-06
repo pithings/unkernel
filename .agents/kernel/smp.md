@@ -1,7 +1,8 @@
 # SMP kernel
 
 The `CONFIG_SMP` build of the same tree: `make kw_defconfig kw_smp.config`
-(`arch/wasm/configs/kw_smp.config`: SMP, `NR_CPUS` 16), linked with
+(`arch/wasm/configs/kw_smp.config`: SMP, `NR_CPUS` 16, and the options
+of a Kubernetes node, config.md), linked with
 `--shared-memory`, with kwemu built by `zig build -Dkwemu-atomics=true`.
 `kernel/build.sh smp` builds it into `vendor/build/kernel-smp` (kernel.md,
 Two kernels). Every SMP piece is `#ifdef CONFIG_SMP` or compiles away, so
@@ -19,9 +20,34 @@ The host side: js.md, CPU threads.
   (setup_arch) makes them possible and present, capped by `nr_cpus=`, and
   takes kwemu's 9 MiB state for each from memblock (CPU 0's is static).
 - `__cpu_up()` calls `wasm_cpu_start(cpu, idle)`: the host starts a thread
-  with a new instance, which enters the export `kw_secondary_entry(idle)`
+  with a new instance, or lets the one it started with the first CPU run
+  (js.md, CPU threads), which enters the export `kw_secondary_entry(idle)`
   (entry.S), then `kw_secondary_start()` (smp.c). `__cpu_up()` waits up to
   30 s for it to come online.
+- **After boot.** By default `smp_init()` brings up CPU 0 only
+  (`kw_smp_init_cpus()` sets `setup_max_cpus` to 1 unless `maxcpus=` is
+  given), and the first time CPU 0 idles for 20 ms or more once init
+  runs (`SYSTEM_RUNNING`, `kw_smp_idle()` in `kw_idle()`), or idles at all
+  a second after its first idle then, a work item brings up the rest with
+  `cpu_device_up()`, which needs no `HOTPLUG_CPU`. Shorter idles are boot
+  waiting for the host: in a browser the disk's reads are asynchronous,
+  and with the first idle as the trigger the CPUs came up in the middle of
+  Alpine's boot. Each CPU's kwemu has its own decoded and compiled code,
+  so boot's short programs ran colder spread over several CPUs, even with
+  the threads started early (js.md, CPU threads): Alpine's prompt on 4
+  CPUs came about 0.43 s after the kernel's start with the bring-up in
+  `smp_init()`, 0.24 s after (one CPU: 0.24 s; Node, cold, median of 9,
+  2026-12-05). A
+  console shell right at the prompt may still see one CPU; `kwtty serve`
+  listens only once every present CPU is online and active (`nproc` counts
+  the affinity mask, and a CPU is online before it is active), so `exec()`
+  sees every CPU. kwparkd brings up what is left before a park cycle
+  (`kw_smp_bringup_sync()`): a CPU that came up after a snapshot would
+  find no state to resume. `kw.smp=boot` brings them up in `smp_init()`;
+  `kw.smp=NS` sets the idle in ns (0: the first). `kwtty serve` polls
+  every 25 ms, longer than that idle, and does not wait with `nosmp`,
+  `kw.smp=boot` or a `maxcpus=` other than NR_CPUS (the kernel brings up
+  what it will before init then).
 - **The data-segment flag.** With a shared memory every instance's start
   function initialises the passive data segments unless the word
   `__wasm_init_memory_flag` is 2. wasm-ld places it past `_end`, in memory
@@ -47,7 +73,11 @@ the arch side is in process.c). `thread.stack_cpu` is the CPU whose host
 holds the task's stack. `__ret_from_fork()` holds the task there with
 `migrate_disable()` from its first run, which the scheduler honours
 everywhere (`cpus_ptr` becomes that CPU once it switches out;
-`sched_getaffinity()` still shows the user's mask). A fork child starts
+`sched_getaffinity()` still shows the user's mask). Nothing may take
+`cpus_ptr` for a task's affinity: `cpuset_fork()` gives a child that stays
+in its parent's cpuset (not the root one) the parent's `cpus_mask` (its own
+patch, cgroup/cpuset; kwtest's `cpuset fork:`), where `cpus_ptr` would pin
+it to one CPU (`nproc` 1 under systemd). A fork child starts
 unheld (`copy_thread()` resets the copied hold), so new tasks spread at
 fork. A held task is let go (`sched_stay_release()`, kernel/sched/core.c:
 `migrate_enable()`, plus a move to an allowed CPU if its affinity excludes
@@ -89,8 +119,10 @@ The CPU that holds a moved task's old stack learns it from a per-CPU list
 could switch to that task (or a new task at the same address) again, calls
 `wasm_stack_drop(task)`; its host unwinds the stack (its suspended import
 throws `STACK_DROPPED`, js/core/wasi.ts, as for an exited task's), which
-frees it at once: left parked it would wait for a garbage collection, and
-Firefox allows a thread about 2000 stacks ("too many continuation stacks").
+frees it at once: left parked it would stay until the kernel ends (the
+host keeps its resumer, and V8 keeps a suspended stack as a
+garbage-collection root anyway), and Firefox allows a thread about 2000
+stacks ("too many continuation stacks").
 A full list only leaks that stack until the task next starts fresh on that
 CPU. A task picked again on its own CPU resumes its stack rather than
 starting fresh: preemptions are frequent and moves rare, and a fresh start
@@ -346,15 +378,34 @@ if one is called there (js.md). So:
     handler sends it.
   - kwinput: the open/close callbacks update the open mask inside the
     call, which serialises them.
-  - kwsnd: open, prepare and close send their event through it. The timer
-    is pinned to CPU 0 (`HRTIMER_MODE_REL_PINNED`). A trigger (atomic) on
+  - kwserial: startup, shutdown, set_termios, break_ctl and tx_empty. A
+    start_tx, set_mctrl or unthrottle (atomic) on another CPU raises
+    `WASM_IRQ_SERIAL` on CPU 0, whose handler sends the output signals and
+    the bytes waiting in the transmit FIFO; its retry work item runs on CPU
+    0.
+  - kwbt: hdev open and close. A send on another CPU (the hci
+    workqueue's kworkers run anywhere) queues the packet and raises
+    `WASM_IRQ_BT` on CPU 0, whose handler sends the queue; the attach and
+    receive work items run on CPU 0.
+  - kwusb: no process-context calls. An enqueue, a dequeue or a port
+    reset (any context) on another CPU queues its URB, cancel or reset and
+    raises `WASM_IRQ_USB` on CPU 0, whose handler sends them in order (an
+    endpoint's URBs keep their order: CPU 0 itself submits behind a
+    non-empty queue); its port work item runs on CPU 0.
+  - kwsnd: open, prepare and close send their event through it. Each
+    stream's timer (playback, capture) is pinned to CPU 0 (`HRTIMER_MODE_REL_PINNED`). A trigger (atomic) on
     another CPU leaves its start or stop in the stream and queues a work
     item on CPU 0 (`system_highpri_wq`), which sends it and starts the
     timer. Whatever sends an event first sends those left (between two
     prepares a stream starts and stops at most once), and the tick sends a
     start before its frames, so the host sees them in order.
+  - kwcam: STREAMON and STREAMOFF send the stream call and start or cancel
+    the frame timer in one `kw_host_call()`, so the timer is pinned to CPU
+    0 and its frame imports are made there. The H.264 controls (an ioctl
+    on any CPU) leave their values and a key frame asked for in the
+    device (WRITE_ONCE, xchg), which CPU 0's tick passes to the host.
 - The host reads and writes these devices' memory (block data, pixels, shm
-  pages, PCM, input events) while other CPUs run, as a DMA engine would:
+  pages, PCM, camera frames, input events) while other CPUs run, as a DMA engine would:
   block data belongs to its request until it ends, and framebuffer tearing
   is as on UP. WASI's scratch buffers for the clock and writes are per CPU;
   the rest is CPU 0's.

@@ -16,9 +16,9 @@ users.
 
 `web/index.html`: the inline error bootstrap, the wallpaper's first paint
 (from localStorage `kw.wallpaper-hint`, before any module runs) and a
-static copy of the desktop as App.tsx first draws it (the console's
-window, the Dock, the top bar with the boot indicator), which React
-replaces in the same frame. In `web/src/` (most files are described at
+splash (a small ring on the page's background, the same under every
+desktop theme; it turns red for a failure before the page module runs),
+which React replaces with the desktop. In `web/src/` (most files are described at
 their top):
 
 - Entry and state: `main.tsx` (entry: config, renders the app, preflight
@@ -31,30 +31,48 @@ their top):
   `hooks.ts`, `format.ts`.
 - The machine: `boot.ts` (terminal and boot, a separate chunk loaded only
   after the preflight passes), `sdk.ts`, `net.ts` (Wisp, and the
-  plain-HTTP hosts answered with `fetch()`), `apk.ts` (apk index
+  plain-HTTP hosts answered with `fetch()`), `tailscale.ts` (the Tailscale
+  option: its saved keys, login link and status), `apk.ts` (apk index
   prefetch), `download.ts` (files the page fetches for the guest),
   `drop.ts` and `upload.ts` (host files dropped on the page, into the guest),
+  `transfers.ts` (the record of what moves between the host and the guest),
   `sudo.ts` (root in the guest: `SUDO_SH`, `execAsRoot()`), `data.ts` (the
   data disk), `session.ts` (the suspended session), `autosuspend.ts`
   (suspending in the background and the question on leaving: when,
   decided without a DOM), `display.ts` (the guest display's window, the
   mode offered, keyboard routing), `stats.ts` (the resource sampler),
+  `ports.ts` (the guest's listening TCP servers, from the sampler's read),
   `preview.ts` and `preview-ws.ts` (the guest preview's page side),
   `open.ts` (the guest's `open` and `xdg-open`, host commands: a URL on the
   guest's own address in the preview, any other http(s) URL in a new tab,
-  each only after the user confirms), `wayland.ts` and `wayland/` (the guest's Wayland apps: wland
+  each only after the user confirms), `serial.ts` (Web Serial devices on the
+  guest's `/dev/ttyACM0..3`), `bluetooth.ts` (the adapter behind the guest's
+  hci0: Web Bluetooth's devices through an emulated LE controller), `wayland.ts` and `wayland/` (the guest's Wayland apps: wland
   on vsock and kwshm), `sw.ts` (the service worker's registration and the
   update check), `profile.ts` (`/profile.html`).
-- The desktop: `wm.ts` (the window manager), `wmsnap.ts` (the tiles'
-  geometry), `wmfx.ts` (the windows' effects), `appwindows.ts` (which
+- Desktop themes (`themes/`, `types.ts` tells what one is): the page's
+  own look (`unkernel`), `gnome/` and `kde/`, each a stylesheet under
+  `:root[data-desktop="<id>"]` and React parts that take the place of the
+  top bar, the Dock, the launcher and a window's title bar (`App.tsx`,
+  `Window.tsx`). `themes/index.ts` lists them and switches without a
+  reload: Settings, Desktop, kept as `kw.desktop-theme`; `?desktop=<id>` for one
+  load; without a choice, by the device (`DEFAULT_THEME`): iOS on an iPhone or iPad, Android on an Android device, else KDE. The colour theme (dark or light, `data-theme`) is apart from it.
+- The desktop's headless core (`core/`: window manager, commands and
+  shortcuts, app registry, Dock pins, stores; no React, no CSS, nothing of
+  the SDK but types, so `test/desktop.test.ts` runs it under plain Node).
+- The desktop: `wm.ts` (the window manager: the headless core's, `core/`, on
+  the page's `desktop`, bound to React and the page's DOM), `wmsnap.ts`
+  (the tiles' geometry, re-exported from `core/snap.ts`), `wmfx.ts` (the windows' effects), `appwindows.ts` (which
   launcher app a window stands for, and what the chrome calls it),
   `winmenu.tsx` (a window's menu items, shared by its Dock tile and the
   top bar's app menu), `desktop.ts` (the wallpaper), `pins.ts` (the Dock's
-  pins), `keys.ts` (the shortcut table and its dispatch), `terminals.ts`
+  pins: the desktop's, `core/pins.ts`, in the page's types; `apps/index.ts`
+  registers the apps in the desktop's registry), `keys.ts` (the page's commands, registered in the desktop's command
+  registry, and its dispatch: the core's `desktop.shortcuts`), `terminals.ts`
   (the terminal actions), `termtabs.ts` (the Terminal windows and their
-  tabs), `wterms.ts` (terminals 1-9), `bottom.ts` (keeps a terminal at
-  its bottom when it gets shorter), `autohide.ts` (the console minimizing
-  itself after boot), `sysapps.ts` (the Settings and System windows),
+  tabs), `wterms.ts` (terminals 1-9), `bottom.ts` (keeps a terminal, or
+  System's Kernel log, at its bottom when it gets shorter, and tells the
+  log whether to follow new lines), `sysapps.ts` (the Settings and System windows),
   `launcher.ts` (how an app runs), `docs.ts` (the Docs window: the docs
   site in a credentialless iframe, in the page's theme), `installer.ts` (an app's install, out
   of sight), `showcase.ts`.
@@ -67,11 +85,20 @@ their top):
   `Window.tsx` (a window's frame), `SnapPreview.tsx`, `Wallpaper.tsx`,
   `DesktopMenu.tsx` (the bare desktop's menu), `Dock.tsx`,
   `DockStack.tsx` (a pinned group's popover), `TopBar.tsx`,
-  `BootIndicator.tsx`, `ControlCenter.tsx`, `Glance.tsx` (its
-  resources), `Charts.tsx`, `Launcher.tsx`, `Installer.tsx`,
+  `BootIndicator.tsx`, `ControlCenter.tsx` (the Control Center and
+  `BarPopover`), `applets/` (the top bar's applets: `Applet.tsx`, what
+  they share; `Cpu.tsx`, `Memory.tsx`, `Disk.tsx` and `Resource.tsx`,
+  their shared parts; `Network.tsx`; `Ports.tsx`; `Display.tsx` and `Gpu.tsx`, its GPU
+  renderers' sections; `Media.tsx` (sound, microphone, camera); `Bluetooth.tsx`,
+  `Serial.tsx`, `Usb.tsx` and `Devices.tsx`, their shared parts;
+  `Transfers.tsx`),
+  `TailscalePanel.tsx` (Tailscale's part of the Network applet),
+  `Glance.tsx` (resource helpers the Overview, the widget and the
+  applets share), `Charts.tsx`, `Launcher.tsx`, `Installer.tsx`,
   `TerminalTabs.tsx` and `Tabs.tsx`, `KeysHud.tsx`, `KeyHint.tsx`,
   `Keys.tsx` (the key bar), `Menu.tsx`, `Apps.tsx` and `AppShell.tsx` (the
-  system apps' portals and frame), `Settings.tsx`, `Options.tsx`,
+  system apps' portals and frame), `SplitView.tsx` (a sidebar that
+  collapses to a drawer in narrow windows), `Settings.tsx`, `Options.tsx`,
   `DesktopSettings.tsx`, `SystemInfo.tsx`, `Overview.tsx`, `About.tsx`,
   `Display.tsx` and `Pad.tsx` (the display's content: rotation, mouse and
   touch input, touch controls), `Preview.tsx` (the Browser's content), `Docs.tsx` (the Docs window's),
@@ -104,7 +131,7 @@ it with a read-only distro image (`alpine.erofs`, `debian.erofs`) that it
 attaches by URL and reads lazily with Range requests (the SDK's
 `createKernel({ distro })`, js.md, Disks). `pageSource()` in
 `web/scripts/kernel.ts` (described at its top) picks both when the dev
-server starts or a page build begins (the `unkernel:kernel` plugin's
+server starts or a page build begins (the `unkernel:build-info` plugin's
 `config` hook in `vite.config.ts`, before anything is served or built), and
 logs which and why (a build between two lines of `=`). Building or
 deploying the page needs no kernel toolchain.
@@ -200,7 +227,7 @@ deploying the page needs no kernel toolchain.
     cached. Checked 2026-11-19 in the build output only, not on a
     deployment.
   - The dev server answers `/distros/<name>.erofs` itself (the
-    `unkernel:kernel` plugin's middleware; Nitro's dev handler answers
+    `unkernel:kernel` plugin's middleware, `scripts/kernel-plugin.ts`; Nitro's dev handler answers
     public files br-compressed, in full and without Range support) from
     the files the list names, wherever they are. A local image is rebuilt
     in place, so these plain names are `cache-control: no-cache` with an
@@ -217,9 +244,9 @@ deploying the page needs no kernel toolchain.
     `cache: "no-cache"` (the one request that revalidates), then reads the
     prefetch the image's distro header names (Alpine: the whole image, one
     plain GET; Debian: one streamed Range request of its first 4 MiB), the
-    background tier it names once the guest has read the image and the
-    boot is quiet (Debian: the warm set, apt's files, from 4 to 27 MiB, in
-    4 MiB Range requests one at a time),
+    background tier it names once the guest first reads in it (Debian: the
+    warm set, apt's files, from 4 MiB, in 4 MiB Range requests one at a
+    time),
     and lazy and read-ahead ranges (256 KiB-aligned; read-ahead up to 4 MiB),
     all `cache: "force-cache"`, comparing each response's
     ETag with the opening one's and fetching a mismatch again with
@@ -252,12 +279,12 @@ deploying the page needs no kernel toolchain.
   local kernel `vendor/build/gl-wasm/` (`gl/wasm/build.sh`), else the
   release's on the mirror (`page.json`'s `gl`; none there, and the page
   builds without GL). The build log's `GL renderer:` line says which. `virtual:unkernel-kernel`'s
-  `glUrl` (null without one; `src/sdk.ts` passes it to `webPlatform()`):
+  `glUrl` (null without one; `src/sdk.ts` passes it to `webKernel()`):
   a release's is the mirror's `virgl.mjs`; a local one's, in a build,
   both files emitted under fixed names into
   `/assets/virgl-<16 hex digits of their sha256>/` (virgl.mjs loads
   `./virgl.wasm` next to itself, so neither may be renamed alone); the dev
-  server answers `/_gl/virgl.mjs` and `/_gl/virgl.wasm` itself (`serveGl()`,
+  server answers `/_gl/virgl.mjs` and `/_gl/virgl.wasm` itself (`serveGl()` in `scripts/kernel-plugin.ts`,
   `no-cache` with an ETag, untransformed: Vite would rewrite the module).
   Either is fetched only by a load with GL on, on the guest's first GL use
   (the SDK imports the module then; Guest GL, below).
@@ -276,13 +303,13 @@ deploying the page needs no kernel toolchain.
 
 - Settings live in localStorage `kw.settings` (config.ts `SETTINGS_KEY`:
   the parameter names and values, only those that differ from the
-  defaults). Reboot saves the options there and loads the bare URL; a URL
+  defaults; secrets are no settings: Tailscale's, below). Reboot saves the options there and loads the bare URL; a URL
   parameter of the same name overrides the saved one for that load (the
   browser tests use that), and the page never writes the URL (where
   localStorage refuses, Reboot puts them in the URL instead). Every saved
   setting except `?shared` has a control in Settings (`Options.tsx`'s
   groups, shown in Settings' sections; the store's `options`,
-  `nextSettings()`); `?simulate`, `?showcase`, `?routes` and `?autohide`
+  `nextSettings()`); `?simulate`, `?showcase` and `?routes`
   are URL only, and so are the this-load-only `?gpu`, `?shm`, `?wlgpu`,
   `?glload` and `?glwait`. A new setting needs a control too. The desktop
   test checks the mapping. The fields are controlled, and also read by
@@ -335,8 +362,12 @@ deploying the page needs no kernel toolchain.
   refuses the allocation the runtime retries with
   `DEFAULT_MEMORY_FALLBACK_MIB` (1024 down to 64, `js/web/memory.ts`).
   Alpine boots in 48 MiB.
-- Keyboard shortcuts (`keys.ts`, described at its top; its `COMMANDS`
-  table is what Settings' Keyboard section and the shortcuts HUD list):
+- Keyboard shortcuts (`keys.ts`, described at its top: the page's
+  commands in the desktop's registry, `core/commands.ts`, dispatched
+  by its `desktop.shortcuts`; the core has no keys of its own, so `wm.ts`
+  gives the desktop the prefix, its rules and the window commands' arrows;
+  `COMMANDS`, the page's and the desktop's window commands, is what
+  Settings' Keyboard section and the shortcuts HUD list):
   Ctrl-A is a prefix as in GNU screen, ⌘J on Apple devices (where Ctrl-A
   always reaches the guest and ⌘A is select all; "Ctrl-A" in these docs
   stands for either); Ctrl-A
@@ -346,7 +377,7 @@ deploying the page needs no kernel toolchain.
   and browsers leave unused), and the arrows snap the focused window, so
   new shortcuts use letters. A new tab is n or c (as in tmux), a new
   Terminal window N, x closes the current terminal; the launcher is o,
-  also ⌘K on Apple devices (a `meta` code in COMMANDS; Ctrl-K is
+  also ⌘K on Apple devices (a command's `meta` code; Ctrl-K is
   readline's kill-line, so not that elsewhere) and Ctrl-Shift-O; p the
   Browser, d the Display, w the Wayland windows, z Suspend, r Reboot, y
   Copy diagnostics, and s, g, i, l, e, ?, `,` and a open the system apps
@@ -404,18 +435,177 @@ deploying the page needs no kernel toolchain.
   off; `?worker=0` / `?worker=1` pick; implied by several CPUs) boots through the SDK's worker mode (js.md):
   the page compiles the kernel and passes the `WebAssembly.Module`; disks
   and the network are specs built in the worker. The data disk in worker
-  mode follows data-disk.md (Persistence in the browser). `KW.kernel` and
+  mode follows data-disk.md (Persistence in the browser): in OPFS by
+  default where OPFS works (`?datastore=idb|opfs` for one load, config.ts
+  `datastoreFor()`), with the migration prompt for a saved IndexedDB disk
+  before the boot, one way (a required question: Migrate, with its
+  progress on the boot line and in toasts, or Start fresh; then the
+  IndexedDB blocks are removed in the background, the fenced meta kept),
+  and no data disk in a tab that starts without it (the next item); the jobs outside the kernel worker (a
+  migration, an import, the removal) run in `data-worker.ts`. `KW.kernel` and
   `globalThis.kernel` stay unset, so the browser tests (whose
   `page.type()` uses `kernel.sendInput()`) run inline only: lib.mjs
-  `goto()` adds `?worker=0&cpus=1` unless the URL has them. A default
+  `goto()` adds `?worker=0&cpus=1` unless the URL has them (and
+  `?desktop=unkernel`: the tests are written against the page's own
+  desktop theme). A default
   worker (no `?worker=`) that does not start (a `support` BootError, or
   no report within 20 s) reloads once on the page's thread
   (`bootUpOnce(..., inline)`, sessionStorage `kw-inline-once`); every
   other way an asked worker can fail ends in `ui.fail`.
+- The data disk open in another tab (boot.ts claimDisk(), first in the
+  boot; data-disk.md, Persistence in the browser): a required question
+  (`#confirm`: "Open in another tab", Start without the disk or Close this
+  tab; only its buttons answer). Without the disk the tab boots with no
+  `/data` in either mode, and Settings' Storage says "No data disk: open in
+  another tab" in amber, with Disk size disabled. Close this tab calls
+  `window.close()`; where the browser refuses, `#other-tab-card`
+  (Overlays.tsx OtherTabCard, over the desktop like the Resume card) says
+  the system runs in the other tab and has Try again (`#other-tab-retry`),
+  and nothing boots behind it. The question and the card go, and the boot
+  goes on with the disk, once the other tab let go of it (Web Locks only).
+  No question with `?data=0` or in the tab that has the disk (a reload or
+  Reboot there takes it back). The browser tests open a second tab only in
+  `data.mjs`, which answers Start without the disk; `lib.mjs` `waitFor()`
+  names an open dialog when it times out.
+- Serial ports (`serial.ts`, described at its top; js.md, Serial ports):
+  every boot offers the guest `/dev/ttyACM0..3` (`serial: true`, nothing
+  until a program opens one; not one of the session's devices, since a
+  restore does not check it). Settings > Serial ports, a section of its own
+  (`#serial-status`, `#serial-connect`, `#serial-ports` with
+  `#serial-port-N`): Connect… calls `navigator.serial.requestPort()` from
+  the click and attaches the port to the first free ttyACM (a toast names
+  it); a guest program that opens a port with no device (`vm.serial.onWanted()`)
+  gets a toast with a Connect… button for the same chooser (once in 20 s,
+  not while a device is attached); each attached port shows its ttyACM, `USB vvvv:pppp` from
+  `getInfo()` and its use (the guest's speed and framing while open), with
+  Disconnect (detach, a hangup for a program using it, and
+  `SerialPort.forget()`). Once the machine runs, the ports `getPorts()`
+  gives that are plugged in are attached, and navigator.serial's `connect`
+  attaches one plugged in later; unplugging is the SDK's hangup and frees
+  the slot. Without Web Serial (not Chromium-based, an insecure context, a
+  permissions policy without `serial`; `webSerialBlocker()`) the section
+  says why and has no button. The page sends no Permissions-Policy, so
+  `serial` keeps its default allowlist (`self`); COOP/COEP do not affect
+  it. Checked 2026-11-28 on the built server and the dev server with
+  headless Chromium (a scratch script, not in `web/test/`; inline,
+  `?worker=1`, `?cpus=2`): the section, a SerialBackend object of the
+  page's attached through `KW.vm.serial`, bytes through the guest's
+  `/dev/ttyACM0`, detach. `requestPort()` with a real device: by hand only.
+  A port's Terminal button runs the Serial Monitor app on it
+  (`apps/tools/serialmon.ts`, Tools folder; `serialTerminal()`): picocom in
+  a terminal (Debian and Alpine, where picocom is in community), escape key
+  Ctrl-B; its serial.sh takes a port and a speed, else the first ttyACM
+  with a device. Checked 2026-11-29 under Node on a loopback port (Debian);
+  the button not in a browser.
+  The GTKTerm app (`apps/tools/gtkterm.ts`, Tools folder) is a serial
+  terminal started on the first ttyACM with a device; not run yet
+  (2026-11-29).
+  The Thonny app (`apps/tools/thonny.ts`, Tools folder, described at its
+  top; Debian, X through xwayland-satellite; `needs.serial`) is for
+  MicroPython boards on these ports (ESP32, Raspberry Pi Pico): its
+  thonny.sh waits until a port has a device (Connect… in Settings), and its
+  kwthonny.py points Thonny's interpreter at one (Thonny lists the four
+  ttyACM ports itself, through pyserial, attached or not); esptool and
+  picocom come with it. Checked 2026-11-29 with a loopback for a board (no REPL, so
+  Thonny gave its connection advice): on the CLI (a fresh data disk, Xvfb
+  in place of the page's X, `--serial`) its packages (137, 88 MB to
+  download) installed in 5.6 min; in the page (headless Chromium, the dev
+  server, a fresh profile, a SerialBackend object attached through
+  `KW.vm.serial` while thonny.sh waited) the tile's install took 8 min,
+  and Thonny's window mapped 8 s after the port was attached, its ESP32
+  interpreter on `/dev/ttyACM0` (open at 115200, DTR and RTS up). The tile
+  is dimmed, with why, on an insecure page. With a board: by hand only.
+- Bluetooth (`bluetooth.ts`, described at its top; js.md): every boot
+  offers kwbt (`bluetooth: true`; no hci0 until a controller is attached,
+  not one of the session's devices), and once the machine runs (each new
+  one, a resumed session's too) the chosen adapter is attached to
+  `vm.bluetooth`. The choice is a page preference (`kw.bt-adapter`, not a
+  setting: it applies at once, a detach and an attach) from `ADAPTERS`,
+  a table of controller kinds (each a label, a blocker and a factory), or
+  Off; the one kind is Browser Bluetooth (BLE devices), a
+  `VirtualLeController` over `WebBluetoothCentral` (js/web/bluetooth.ts)
+  at a BD_ADDR made once per browser profile (`kw.bt-address`). Settings >
+  Bluetooth, a section of its own (`#bt-status`, `#bt-adapter`, `#bt-add`,
+  `#bt-devices` with `#bt-device-N`, `#bt-uuids`): the state (attached,
+  powered, scanning, links), Add device… (`requestDevice()` from the click,
+  `acceptAllDevices` with the built-in services plus the custom service
+  UUIDs, `kw.bt-uuids`, which apply to the next Add device), the devices
+  (connected or in range, Forget: `device.forget()`). The devices allowed
+  before come back where the browser has `getDevices()`, and their
+  advertisements are watched while the guest scans where it has
+  `watchAdvertisements()` (both behind flags in Chrome in places). A guest
+  scan with no device added gets a toast with an Add Bluetooth device
+  button for the same chooser (once in 20 s). Without Web Bluetooth (not
+  Chromium-based, an insecure context, a permissions policy without
+  `bluetooth`; `webBluetoothBlocker()`) nothing is attached and the
+  section says why; `getAvailability()` false is a warning under the
+  state. Not run against a real device yet (2026-11-29).
+  The Bluetooth app (`apps/tools/bluetooth.ts`, Tools folder, described at
+  its top; Debian and Alpine; `needs.bluetooth`) installs BlueZ and runs
+  bt.sh, a walk with bluetoothctl: it starts dbus and bluetoothd where
+  nothing has, waits for hci0, scans (which brings up the toast when no
+  device is added), connects to the device picked, prints its services and
+  characteristics with their flags, the readable values, and one
+  characteristic's notifications; `./bt.sh shell` is bluetoothctl and
+  `./bt.sh mon` btmon. Checked 2026-11-29 under Node on a fake peripheral
+  (Debian and Alpine, without a terminal); not run in a browser.
+  The section's Terminal buttons (`#bt-terminal`, and one per device) run
+  the app as `./bt.sh shell [ADDR]` (`bluetoothShell()`): bluetoothctl,
+  after a scan and a connect to the device's guest address
+  (`deviceAddress(id)`) when it is a device's button. An app runs once at a
+  time, so with the app's terminal open a button shows that terminal.
 - Sound is the SDK's `createAudioOut()` (js.md): an AudioWorklet fed by
   postMessage, because the kernel calls the import from a busy main thread
   (inline); scheduled buffers are the fallback where there is no secure
   context. On the page itself it is checked by hand only.
+- The microphone (Settings, Display and sound: Microphone, `#opt-mic`;
+  `?mic=0` turns it off, saved only then; it needs Sound, and `?sound=0`
+  turns it off too) is the SDK's `createAudioIn()` (js.md) as the sound
+  card's capture source: the guest has `/dev/snd/pcmC0D0c` from boot, but
+  the browser asks for the microphone only when a program starts
+  recording, and lets it go when the program closes the device (or the
+  machine stops: Suspend, Reboot); the
+  guest records silence until it is granted, and after a refusal (asked
+  again at the next open). Its worklet writes the capture ring (the page
+  is cross-origin isolated). `node test/mic-check.mjs` (the dev server on
+  port 8093, headless Chromium with a fake microphone playing a 440 Hz
+  tone) records it with kwrec and `/dev/dsp` in worker mode, worker mode
+  with `?shared=0` and inline.
+- The camera (Settings, Display and sound: Camera, `#opt-cam`; `?cam=0`
+  turns it off, saved only then) is the SDK's `createCamera()` (js.md) as
+  the kernel's camera source: the guest has `/dev/video0` (kwcam) from
+  boot, but the browser asks for the camera only when a program starts
+  streaming, and lets it go (the tracks stop, its indicator goes off) at
+  STREAMOFF, when the program closes the device or when the machine
+  stops; the guest gets black
+  frames until it is granted, and after a refusal (asked again at the next
+  start). A resumed session keeps the camera it was saved with (as kwshm;
+  Suspend and resume; one saved with H.264 offered resumes only where the
+  browser's encoder makes it again). In worker mode its frames reach the kernel through
+  the frame mailbox (the page is cross-origin isolated), with `?shared=0`
+  as messages. Where the browser's `VideoEncoder` makes H.264 at kwcam's
+  three sizes (probed before the boot), the guest is offered H.264 too:
+  the browser encodes the camera, the guest copies the stream (`ffmpeg -f
+  v4l2 -input_format h264 -i /dev/video0 -c:v copy out.mkv`), black frames
+  through the same encoder until the camera is granted, tagged with the
+  camera's colour space as the page last saw it (localStorage
+  `kw.camera-colour`, from createCamera's `onColorSpace`), so the stream's
+  SPS stays the same when the camera starts; its chunks go
+  through the chunk ring (js.md, Compressed camera streams). Headless
+  Chromium 151 here has OpenH264 (software only, no-preference;
+  2026-11-29). `node test/camera-check.mjs` (the dev server on port 8094,
+  headless Chromium's fake camera) streams it with kwcap in YUYV, NV12 and
+  I420 in worker mode, worker mode with `?shared=0`, inline, inline without
+  MediaStreamTrackProcessor (a `<video>` element's frames as VideoFrames)
+  and inline without MediaStreamTrackProcessor and VideoFrame (the `<video>`
+  and canvas path of other browsers), and, but in the last, H.264: 45
+  chunks copied in the guest, then decoded by the page's VideoDecoder
+  (Chromium's fake camera gives 20 fps for 30 asked; the raw formats and
+  the H.264 stream repeat frames), every SPS of that stream with the same
+  colour description through the switch from black to the camera. Both checks start Chromium with
+  `--disable-dev-shm-usage`: a container's 64 MiB `/dev/shm` runs out by
+  the second page load, and the kernel worker's script then fails with
+  `net::ERR_INSUFFICIENT_RESOURCES` (2026-11-29).
 - Every response carries COOP/COEP. A secure context is therefore
   cross-origin isolated, which worker mode's shared transport needs (the
   kernel's own memory is not shared). Anything cross-origin that the page
@@ -443,6 +633,56 @@ deploying the page needs no kernel toolchain.
   `Access-Control-Allow-Origin: *` (2026-11-28), so apt needs no build
   setting of its own. A `ws://`
   server is blocked as mixed content on an `https://` page.
+- Tailscale (`?tailscale=1`, off by default; Settings, Network;
+  `tailscale.ts`, described at its top): the network becomes a spec with
+  the SDK's `tailscale` in both modes (js.md, Network), the node on the
+  page's thread. Its client is a chunk of its own, which only a load with
+  the option fetches (`tailscaleSpec()`, before the boot): web/src imports
+  only its types and `loadTailscale()`. `?tsserver=`, `?tsserverkey=` and
+  `?tshost=` are settings; the auth key, the node's keys
+  (`onTailscale`'s state) and the exit node are not: localStorage `kw.tailscale` only, never
+  the URL, a log (the login link is replaced there too) or a session, each
+  kept for the login server (origin) it belongs to and given only to that
+  one (a node per server; one auth key, saved by Reboot only with Tailscale
+  on and dropped when it is turned off, the server changes or a login
+  succeeds). Unlike the other settings, a URL parameter alone does not turn
+  Tailscale on or change its server or key (config.ts `tailscaleAsk`): that
+  load starts no node, and the status line and a toast offer "Enable and
+  reboot", which names the server and asks first. The login link is linked
+  and opened only when it is http(s). A login server the page cannot reach
+  (config.ts `tailscaleBlocker()`: plain http from an https page, loopback
+  excepted) or a client that does not load boots with Wisp only and says
+  why. Settings' section (`TailscaleSettings.tsx`, described at its top)
+  is a setup form (the box, then the login server, its key only for a
+  custom server, an optional auth key, and Reboot and join) until
+  Tailscale was on this boot or a device is saved, then the node's status,
+  the box, the exit node and the server and keys under a disclosure; a
+  change that takes a reboot is named there with Reboot now. The exit node
+  (Settings' select, `#opt-tsexit-select`: None, the peers that offer
+  themselves once this load's node knows them, the other devices shown but
+  disabled, an unlisted choice as the value with its problem, and without
+  a list a name typed instead; the panel's list, below) is kept per login server and given
+  to its node at boot (the SDK's `exitNode`), applied at once to a running
+  node of the server chosen (`setExitNode()`, which saves it), else saved
+  by Reboot; Log out keeps it. While it cannot be used the guest's internet
+  traffic is refused rather than sent through Wisp: the item needs
+  attention, the panel's pill says "Internet blocked" and a toast says why.
+  Checked 2026-11-29 with headless Chromium (a scratch script) on a built
+  page over http on 127.0.0.1, inline and worker mode, against the SDK
+  tests' headscale with a real tailscaled offering itself as an exit node: a
+  name typed before the first boot, then the list, switching and clearing
+  in the panel (HTTP through the exit node or Wisp, by the guest's net
+  stats and the target's log), an unknown name and an offline exit node
+  (refused at once), the saved choice after a reload.
+  Checked 2026-11-28 with headless Chromium (scratch scripts, not in
+  `web/test/`) on a built page over http on 127.0.0.1: off (the chunk not
+  fetched), a login server with nothing behind it (inline and worker mode:
+  the guest boots with Wisp), a blocked server, `?net=0`; and against the
+  SDK tests' headscale (`test/tailscale-fixture.ts`, embedded DERP) with
+  saved settings: the interactive login, the same node after a reload, a
+  URL naming another server (no request reached it until the prompt was
+  accepted), Log out, and an auth key typed in Settings through Reboot. Not
+  against Tailscale's own server, nor on an https page.
 - The distro (above): `?distro=<name>` (default `debian`, else the first
   image; an unknown name boots the default, with a warning line, a toast,
   the Distro row in System's Environment and the option's note; `none` attaches
@@ -528,7 +768,8 @@ deploying the page needs no kernel toolchain.
 
 ## The desktop
 
-- Window manager (`wm.ts`, described at its top; React only draws it:
+- Window manager (`core/wm.ts`, described at its top, and the page's
+  additions at the top of `wm.ts`; React only draws it:
   Workspace.tsx, Window.tsx, Dock.tsx). The modules that own windows open
   and drive them through `wm` (termtabs.ts, display.ts, preview.ts,
   sysapps.ts, installer.ts, wayland/), never through React, each with a
@@ -555,7 +796,7 @@ deploying the page needs no kernel toolchain.
   Dock hides itself and the workspace goes on to the page's bottom; the
   pointer at the bottom edge (`#dock-edge`, `useReveal` in Dock.tsx) brings
   it back over the windows.
-- Snapping (`wmsnap.ts`): a window dragged by its title bar to the
+- Snapping (`core/snap.ts`): a window dragged by its title bar to the
   workspace's sides or corners tiles to a half or a quarter (to the top
   edge: maximized), with a preview under it (SnapPreview.tsx); Ctrl-A and
   an arrow does the same from the keyboard. A window's own geometry is
@@ -570,8 +811,10 @@ deploying the page needs no kernel toolchain.
   hidden tab and for the first render's windows.
 - Terminal windows (`termtabs.ts`, `terminals.ts`): a Terminal window (id
   `terminal-K`, Dock tile `#dock-terminal-K`) holds an ordered set of
-  tabs, one per terminal (`#term-tab-N` in its title bar,
-  TerminalTabs.tsx), and a terminal is a tab of exactly one window. The
+  tabs, one per terminal (`#term-tab-N`, TerminalTabs.tsx: in its title
+  bar, or under it as the desktop theme's terminal has them, Konsole's
+  toolbar and tab bar, Ptyxis's header bar and AdwTabBar), and a terminal
+  is a tab of exactly one window. The
   console's window (`terminal-1`) is opened by Workspace.tsx when it
   loads, with `#term` in it, and never goes: its tab cannot be closed or
   moved, and it has no close button or Close Window entry (only minimize). Any
@@ -586,7 +829,8 @@ deploying the page needs no kernel toolchain.
   one, `#dock-terminal-1` for Terminal, else `#dock-app-<id>`), then a
   tile per other open window (`#dock-terminal-K`, `#dock-display`,
   `#dock-preview`, ...), and while wland's relay is connected
-  `#dock-wayland` (Ctrl-A w). Pins (`pins.ts`): localStorage `kw.pins`, an
+  `#dock-wayland` (Ctrl-A w). Pins (`pins.ts`, the core's on the page's
+  `desktop`, configured in `wm.ts`): localStorage `kw.pins`, an
   ordered list of app ids and `group:<id>` (by default Terminal, Settings
   and Docs; a default added later, Docs, goes into a stored list once,
   `kw.pins-added`), changed from the
@@ -623,14 +867,36 @@ deploying the page needs no kernel toolchain.
   boot indicator (BootIndicator.tsx, `#tb-boot`: a ring with the boot's
   progress and the step, red with the failure's title, a press opens
   System); on the right Errors (`#tb-errors`) while there are any, the
-  resource meters (`#tb-cpu`, `#tb-mem`, from sm up `#tb-disk`, `#tb-net`,
-  and `#tb-gpu` while guest GL's or guest Vulkan's renderer is loaded: its
-  bar the share of the page's time the two renderers took together, its
-  tooltip each one's figures), which open
-  Resources, and the Control Center's item (`#tb-status`,
-  `#tb-status-label`). The bar always shows.
-- Control Center (`ControlCenter.tsx`, `#tb-cc`), opened by hovering or
-  clicking `#tb-status`:
+  applets (`applets/`, each a status item `#tb-<id>` and its own panel
+  `#tb-<id>-panel`), left to right CPU (`#tb-cpu`), Memory (`#tb-mem`),
+  from sm up Disk (`#tb-disk`, with a data disk), Network (`#tb-net`), from
+  sm up Ports (`#tb-ports`, while a server listens), from sm up Display (`#tb-display`, always: a monitor, and while guest GL's or
+  guest Vulkan's renderer is loaded a bar of the share of the page's time
+  the two took together, red while one is lost), Sound and media (`#tb-media`, from sm up, and always while a
+  program has the microphone or the camera open), Bluetooth (`#tb-bt`), Serial (`#tb-serial`) and USB
+  (`#tb-usb`; the three device items only where the browser has the API, Bluetooth also only where the
+  browser sees a Bluetooth adapter on the computer),
+  Transfers (`#tb-transfers`, also available when idle),
+  then the Control Center's item (`#tb-status`, `#tb-status-label`). The
+  resource items are an icon and a slim bar (amber from 85 %, red from
+  95 %, the figures in the tooltip). The right side sits on a plate over
+  the wallpaper (`.tb-right::before`: a tint, `--tb-plate`, over a backdrop
+  blur; a light tint with dark icons over a light wallpaper; none while the
+  bar is solid), its icons at full strength, 16 px, strokes a little
+  heavier. The bar always shows.
+- The bar's popovers (`ControlCenter.tsx` `BarPopover`, `data-tb-pop`,
+  which `TopBar.tsx` and `focus.ts` look for): the Control Center or one
+  applet's panel at a time, lightly glassy as the menus are (`.popover`:
+  the `--popover-*` tokens, a nearly opaque tint over a backdrop blur,
+  solid without backdrop-filter). Every item opens its own the same way: under
+  the mouse after 130 ms (`HOVER_DELAY`; a sweep across the bar opens
+  nothing), gone 300 ms after the mouse has left the items and the popover;
+  with one open, the mouse on another item switches at once; a click or
+  a key pins it, a second click closes it (the mouse resting there does not
+  reopen it). Esc gives the focus back as the menus do. An applet's panel
+  whose item goes (the data disk, a device API) closes.
+- Control Center (`ControlCenter.tsx`, `#tb-cc`), opened from
+  `#tb-status`:
   the state and the uptime, quick buttons for what applies at once (full
   screen, the next random wallpaper, the Display window), Settings…, System…
   (`#tb-cc-system`), the kernel log, the shortcuts and About, and the
@@ -638,19 +904,128 @@ deploying the page needs no kernel toolchain.
   `#tb-resume`, `#tb-reboot`: "Reboot to apply" while Settings' options
   differ from this boot's, and it asks first; Leave safe mode in safe
   mode). Boot options stay in Settings.
-- Resources popover (`ControlCenter.tsx`, `#tb-res`), opened by clicking
-  a meter (that resource's row marked), under the last meter:
-  every resource's sparkline and facts (`Glance.tsx`; `#tb-gpu` marks both
-  GPU rows, GPU for guest GL and Vulkan), then System…
-  (`#tb-res-system`). One of the two popovers is open at a time.
+- An applet's panel (`applets/Applet.tsx` `AppletPanel`): a header with
+  the icon, the name, the state as a pill (`#tb-<id>-state`) and two icon
+  buttons, Monitor (`#tb-<id>-monitor`: System's Overview, or for the
+  device applets the kernel log, so named, with its icon) and Settings
+  (`#tb-<id>-settings`: the applet's Settings section); the applet's
+  content; a footer with its own actions (text buttons) when it has some.
+  The resource panels sample at the full rate while open:
+  - CPU: the busy history, each CPU's share with several, load averages,
+    CPUs, tasks, context switches, JIT compiles (and kwemu's instruction
+    rate on a stats kernel), the busiest processes; Settings is Machine.
+  - Memory: the in-use history, one bar of in use, cache and free, in use,
+    available, cache, free, shared, swap, the machine's memory, the
+    largest processes; Settings is Machine.
+  - Disk: /data's use (df, else the blocks written), the root's own
+    changes, the block I/O history and rates (all disks), where the data
+    disk is kept and its state, the root image; Settings is Storage.
+  - Display (`Display.tsx`): the theme as a segmented control
+    (`#tb-display-theme-auto`, `-dark`, `-light`: at once, the panel
+    stays), the guest display (its mode while a program has `/dev/fb0`
+    open, with Show or Minimize for the Display window,
+    `#tb-display-window`; else a line why not), then a section each for
+    guest GL and Vulkan while loading or loaded (`Gpu.tsx` `GlSection`,
+    `VkSection`: the state, the activity history, the renderer's share of
+    the page's time and its figures, errors and device losses in red), a
+    quiet line for one off this boot or not loaded yet (`#tb-display-gl`,
+    `#tb-display-vk`); Settings is Display and sound, and the footer's
+    Theme and wallpaper… (`#tb-display-desktop`) opens Settings' Desktop.
+  - Sound and media (`Media.tsx`, `#tb-media`; `media.ts` makes the SDK's
+    sink and sources and follows their state as it happens: AudioOut's
+    `playing` and onPlaying, AudioIn's and Camera's onChange): in the bar a
+    speaker, dim without a sound card, with waves while the guest plays
+    (more than silence), crossed while muted; while a program has the
+    microphone or the camera open its glyph follows, with an orange
+    (`warn`) or green (`ok`) dot while the host stream is live, and the
+    item shows under sm too. The panel: Sound (`#tb-media-sound-state`,
+    Mute `#tb-media-mute`, at once, kept in `kw.sound-muted`; the stream's
+    and the output's format), Microphone and Camera (`#tb-media-mic-state`,
+    `#tb-media-cam-state`: the state, the site's permission, the device's
+    name, formats; Allow… `#tb-media-mic-allow`, `#tb-media-cam-allow`
+    from the click: the source's `retry()` for a program refused, else
+    asked and let go at once while the site is undecided); a device off
+    this boot is a quiet line. Monitor is the kernel log, Settings is
+    Display and sound.
+  - Network (`Network.tsx`): a pill only while eth0 is down (Link down);
+    the mode (`#tb-net-mode`, radios `#tb-net-mode-wisp`, `-off`,
+    `-tailscale`: Wisp tunnel is the network on and Tailscale off, Off no
+    network device, Tailscale both on, its segment with a dot in the
+    node's state and amber while an exit node blocks the internet). They
+    are boot options: this boot's mode is drawn filled, a different one
+    picked for the next boot is checked with a dashed amber outline, a note
+    and Reboot to apply (`#tb-net-reboot`, `ui.confirmReboot()`); a pick
+    sets the same options as Settings, Network (`ui.setOption()`) and the
+    panel stays; Tailscale not set up opens its setup in Settings. Under it
+    a sketch of the traffic's path (`#tb-net-path`: Guest, Page, the Wisp
+    host, Internet; a branch to the tailnet with Tailscale on; through the
+    exit node when one is in use, cut in amber when it blocks; the guest
+    alone when off; `PATH_SKETCH = false` gives a line, `#tb-net-via`,
+    instead); the traffic (rates, history, interfaces, totals since boot,
+    the HTTP mirrors); then Tailscale's section
+    (`TailscalePanel.tsx` `TailscaleSection`, `#tb-net-ts`: a compact row
+    with Set up… while off and not set up; else its state pill
+    `#tb-ts-state`, a label/value grid with copy buttons
+    `#tb-ts-copy-<key>`, the devices `#tb-ts-devices`, the exit node
+    `#tb-ts-exit` with its rows `#tb-ts-exit-none`, `#tb-ts-exit-<node
+    id>`, `#tb-ts-exit-chosen` that switch at once, and its actions:
+    Tailscale settings… `#tb-ts-settings`, Log out… `#tb-ts-logout`, the
+    state's action `#tb-ts-login`, `#tb-ts-ignore`, `#tb-ts-accept`). In
+    the bar, Tailscale's mark follows the globe and the bars (a span with
+    `data-ts`, its kind) while it is set up and not off; the item takes
+    the warn tone while Tailscale needs the user (then also under sm) and
+    the err tone on its error. Nothing of the client loads for it.
+  - Ports (`Ports.tsx`, `#tb-ports`, from sm up, only while a TCP server
+    listens in the guest; `ports.ts` parses): the item a broadcast glyph
+    and the count; the panel a row per port (`#tb-ports-port-<port>`): the
+    owner's process name (another user's process is not visible to the
+    sampler: its uid instead), the port, all interfaces (the tailnet too
+    while Tailscale runs), loopback only or the addresses, the port in the
+    Browser now (else the one opened last), and Open (`#tb-ports-open-<port>`,
+    `openPreview()`, closes the panel) and Copy URL (`#tb-ports-copy-<port>`,
+    `previewUrl()` on this page); only for ports the Browser reaches (it
+    connects to the guest's 127.0.0.1: not ::1 or eth0's address only) and
+    not a well-known non-HTTP service (SSH, PostgreSQL, HTTPS, ...: its
+    label instead). The guest's own helpers listen on vsock and unix
+    sockets, so nothing is filtered. Monitor is the Overview, Settings is
+    Network.
+  - Bluetooth (`Bluetooth.tsx`): a "Bluetooth" row with an on/off switch
+    (`#tb-bt-power`, `role="switch"`; off shows only the switch and a
+    hint), when on the adapter (`#tb-bt-adapter`, a select with more than
+    one kind) and its status (`#tb-bt-status`), the devices added
+    (`#tb-bt-dev-<id>`: a quiet Terminal icon button and Forget), Add
+    device… (`#tb-bt-add`) in the footer.
+  - Serial (`Serial.tsx`) and USB (`Usb.tsx`): the attached devices
+    (`#tb-serial-dev-<slot>`, `#tb-usb-dev-<slot>`: what they are doing,
+    Disconnect; serial ports also a Terminal icon button) and Connect…
+    (`#tb-serial-connect`, `#tb-usb-connect`) in the footer, which opens
+    the browser's chooser and keeps the panel open.
+  - Transfers (`Transfers.tsx`, `#tb-transfers`; the record is
+    `transfers.ts`, in memory, the last 20 finished): uploads
+    (`drop.ts` `uploadFiles()`: drops, Wayland drags, pasted files, Send
+    files…), an install's downloads (`launcher.ts`) and saves to the host
+    (`wayland/copyout.ts`). The item shows, on phones too, while one or an
+    install runs (a bar of the overall share, a count with more than one)
+    and for 2 min after one finishes until the panel was open (a tick, red
+    after a failure). At rest, the icon remains visible. The
+    panel: Now (each with its bar, rate and Cancel where that stops it: an
+    install's download cancels the install; the installs, Show), Recent
+    (where it went, selectable, with a copy button; errors in red),
+    Clipboard (whether wland's bridge is on, what the guest's clipboard
+    holds, read while open: an app's text as a one-line preview, Copy to
+    the host; Paste into the terminal…, the key bar's Paste), and Clear
+    and Send files… (a file picker, into `~/Downloads`) in the footer.
 - Resource widget (`Widget.tsx`, `#desk-res`), on the wallpaper in the
   workspace's top right corner, under the windows: a sparkline and a value
   per resource, hidden until its button (`#desk-res-toggle`) shows it (kept
   in `kw.widget`, `widget.ts`); none in compact mode.
-- Resources (`stats.ts`): one sampler for the meters, the resource
-  widget, the Resources popover and System's Overview, never two reads at once: a `vm.exec()` of a POSIX
-  sh snippet of builtins only (no program started, nothing read from the
-  image) that prints the guest's `/proc` (every few samples also `df`),
+- Resources (`stats.ts`): one sampler for the applets' items and panels,
+  the resource widget and System's Overview, never two reads at once: a `vm.exec()` of a POSIX
+  sh snippet of builtins only (nothing read from the image) that prints
+  the guest's `/proc`, the listening sockets of `/proc/net/tcp` and `tcp6`
+  included (every few samples also `df`, and once per new listening socket
+  an `ls -ln` of `/proc/<pid>/exe` and `fd/` for its owner, as the
+  default user),
   with the SDK's host counters, guest GL's (`vm.gl`) and guest Vulkan's
   (`vm.vk`: status and stats, read only, never `load()`; without `vm.vk`,
   the option off or no WebGPU, no Vulkan row or panel, as for GL; before
@@ -660,37 +1035,30 @@ deploying the page needs no kernel toolchain.
   and the renderer's share of the page's time (its parse, translate and
   encode ms); a new renderer after a device loss gives no rates across it.
   Its errors and device losses show in red. A light sample every 5 s
-  for the meters and the widget, a full one every 2 s while the Resources popover or the
-  Overview shows; only while the page is visible and the machine runs; the
+  for the bar's items and the widget, a full one every 2 s while a
+  resource applet's panel or the Overview shows; only while the page is visible and the machine runs; the
   last 90 samples kept for the charts.
 - Shortcuts HUD (`KeysHud.tsx`): 180 ms after the prefix is armed, a
   drawn keyboard with every bound key lit (its word and its group's
   colour; a click runs it through `keys.ts` `runKey()`), a list on compact
   screens; it takes no focus and no keys. While the prefix is armed the
   Dock, the top bar and the tabs show each control's key (KeyHint.tsx).
-- Console auto-hide (`autohide.ts`, described at its top): once per load,
-  3 s after the console went quiet following user space's first output,
-  the console's window minimizes itself into its Dock tile, so the desktop
-  is what the page rests on. Only when that window is as it opened
-  (focused, not maximized, snapped or minimized, the console its only tab,
-  no other window shown), outside compact mode, with the system running
-  and nothing up (launcher, question, prefix, display program, an error
-  about the machine); any input on the page before then cancels it, and a
-  notice on the console, the machine stopping, safe mode or the base shell
-  bring it back. Not on a resumed session. Off with `?autohide=0`,
-  Settings > Desktop's "Hide the console after boot" (localStorage
-  `kw.hideConsole`, default on), in a browser driven by automation
-  (`navigator.webdriver`: the browser tests drive the console),
-  `?showcase`, `?verbose=1`, safe mode and `?distro=none`; `?autohide=1`
-  turns it on despite the toggle and automation.
 - Settings and System (`sysapps.ts`): one window each, their content
   (Settings.tsx, SystemInfo.tsx, in AppShell.tsx's frame: a sidebar of
-  sections, or segments on narrow windows, as ARIA tabs) rendered once for
+  sections as ARIA tabs; under 600 px of window width, SplitView.tsx's
+  header with a menu button, `#settings-menu` or `#system-menu`, and the
+  section's name, the sections in a drawer over the window that Esc, the
+  scrim, a swipe or a choice closes; the themes style its `split-*`
+  classes, listed at its top) rendered once for
   the page's life through a portal, into the window's body while it is
   open and the hidden `#apps-parked` while not, so their ids (`#opt-*`,
   `#data-status`, `#copy-area`, `#reboot`...) are always in the document.
-  Settings: Machine, Distro, Storage (the data disk and its actions),
-  Network (Wisp, the preview), Display and sound (and the font size),
+  Settings: Machine, Distro, Storage (the data disk, its size in whole GiB
+  up to what the site's storage can hold, one block with the disk's state
+  and the site's storage quota as a bar with the disk's share, the size and
+  why the size is limited (StorageQuota.tsx), and the disk's actions),
+  Network (Wisp, the preview), Display and sound (the microphone, the camera, the serial ports,
+  Bluetooth and the font size),
   Desktop (DesktopSettings.tsx), Session, Keyboard, About; its footer
   says what changed and has Suspend (`#suspend`, Resume once suspended)
   and Reboot (`#reboot`). System: Overview (a resource monitor: the
@@ -869,7 +1237,7 @@ external buffer), else as wl_shm windows (frames read back).
   `/_vk/kwvk-naga.wasm` (`serveGl()`), a build emits
   `/assets/kwvk-naga-<16 hex digits of its sha256>.wasm`;
   `virtual:unkernel-kernel`'s `vkShaderUrl`, which `src/sdk.ts` passes to
-  `webPlatform()` with the renderer's modules. The build log's `Vulkan
+  `webKernel()`. The build log's `Vulkan
   translator:` line says which.
 - `showVk()` (boot.ts): "on, not loaded yet" (`vm.vk.status` idle),
   "loading", then the WebGPU adapter (`status.adapter`), the load time and
@@ -1793,8 +2161,9 @@ deletes it: the fresh boot changes the disk; autosuspend.ts
   kernel URL (a hashed asset: another release cannot
   resume), the distro image's URL (`meta.distro`; a build's names its
   content, so another build of the same distro cannot resume) and the device
-  options (Display, Sound, Network, Data disk) are
-  as saved, and inline when `snapshotDiskMismatch()` passes on the opened
+  options (Display, Sound, Microphone, Network, Data disk) are
+  as saved (the camera and kwshm follow the session's instead:
+  `sessionDevicesFor()`), and inline when `snapshotDiskMismatch()` passes on the opened
   data disk. A disk that changed makes the session useless, so it is
   deleted then. In worker mode the worker checks the disk; a tab without
   the disk lock is not offered it. Any refusal (a disk, a device, another
@@ -2163,7 +2532,9 @@ page app's open window) has a dot under its tile, and picking it shows
 that window: an app runs once at a time. One being installed has a bar,
 and picking it shows its installer. One the page cannot run
 (`unavailable()`: its `needs`, display, net, sound or wayland, ruled out
-by the page's options, or `packages` that leave out this boot's distro)
+by the page's options, serial by a browser without Web Serial
+(`webSerialBlocker()`), `cpus` by a boot on fewer CPUs, or `packages`
+that leave out this boot's distro)
 is dimmed, with why. An app with `hidden` set is left out (Browser, which
 opens by itself, among them).
 
@@ -2294,6 +2665,36 @@ docker shim, kernel/guest.md) came later too: with Docker installed, its
 command pulled and ran hello-world in 6 s (Node SDK, 1 GiB, data disk, the
 host's network, 2026-11-19); the first run adds the shim's install
 (about 1 min).
+
+Kubernetes (`apps/linux/k3s.ts`, described at its top; Debian, `needs.cpus`
+2: k3s refuses to start without the cpuset controller, which only the SMP
+kernel has, kernel/config.md) is k3s's arm64 binary, which the page
+fetches from its mirror (71 MiB), and `k8s.sh`, a menu: Run a node (`k3s
+server` with traefik, servicelb, metrics-server, local-storage and the
+Gateway API CRDs left out; the node and pods, then a sample nginx
+Deployment with a NodePort Service on 30080, opened in the Browser with
+the guest's `open`) or Join a cluster (a server URL and token, then `k3s
+agent`). k3s runs in its own session (log `/var/log/k3s.log`), with its
+data directory on the data disk (`/data/distros/debian/k3s`, else a
+tmpfs). Joining: the guest only connects out, which is enough to register
+and run pods (logs and exec go through k3s's tunnel to the server); pod
+traffic between nodes is flannel's VXLAN over UDP, which Wisp does not
+carry, so it needs Tailscale (the script then sets `--node-ip` and
+`--flannel-iface tailscale0`), and the script says so. Measured with the
+CLI (2 CPUs, 2 GiB, data disk, the host's network, 2026-11-30): node Ready
+57 s after the first start (which unpacks k3s, 214 MiB), CoreDNS running
+at 63 s, the sample rolled out 28 s later; a restart 25 s to CoreDNS
+running; about 450 MiB used with the sample running (k3s-server 450 MiB
+RSS, containerd 185 MiB), 450 MiB on the data disk. In the page (headless
+Chromium, the dev server, 2 CPUs, 2 GiB, a new data disk, Wisp; a scratch
+script, not in the repository, 2026-11-30): the installer took 2 s, the
+node was Ready in 59 s, CoreDNS running at 102 s, the sample answering 20 s
+later and shown in the Browser after the `open` question. Two CLI guests (one the
+server, its 6443 forwarded to the host, `advertise-address` and `tls-san`
+set to 10.0.2.2; the other joined through the app's join): the agent
+registered in 25 s, a pod ran on it, logs and exec worked; cross-node pod
+traffic did not (both guests are 10.0.2.15 to flannel). Not tried:
+joining a real remote server, over Wisp or Tailscale.
 
 `?showcase` runs `src/showcase.ts` once the guest is up: a
 fast, hands-off tour of the apps, leaving out the web servers (described at its top).

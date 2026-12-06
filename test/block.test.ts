@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Unit tests for the CowDisk overlay logic (core/block.ts) with a fake store,
-// the kwsparse format, FileDisk, Kernel.requestSync() and the disk side of
+// the kwsparse format and its zero-block scan, FileDisk, Kernel.requestSync() and the disk side of
 // machine snapshots (write generations, sealing, snapshotDiskMismatch), and
 // HttpBase's read-ahead against a local Range server.
 //
@@ -14,10 +14,11 @@ import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { CowDisk, HttpBase, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
-import { snapshotDiskMismatch } from "../js/core/snapshot.ts";
-import { decodeKwsparse, encodeKwsparse, readKwsparse } from "../js/core/kwsparse.ts";
+import { restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
+import { decodeKwsparse, encodeKwsparse, isZeroBlock, readKwsparse } from "../js/core/kwsparse.ts";
 import { IRQ_SYNC, Kernel } from "../js/core/kernel.ts";
-import { FileDisk, createImageFromKwsparse } from "../js/node/disk.ts";
+import { isZeroBytes } from "../js/core/zero-scan.ts";
+import { FileBase, FileDisk, createImageFromKwsparse } from "../js/node/disk.ts";
 
 const B = 4096;
 
@@ -266,6 +267,22 @@ test("flushes are chained: an empty flush waits for the save in flight", async (
 	assert.ok(f1done && f2done);
 });
 
+test("discard survives replacement of a block during its first save", async () => {
+	const { d, store } = await openDisk();
+	await wr(d, 0, fill(1));
+	store.holdSaves = true;
+	const seal = d.snapshotSeal(); // takes the block synchronously
+	await wr(d, 0, fill(2));
+	await d.discard(0, B);
+	store.holdSaves = false;
+	store.releaseSave();
+	await seal.done;
+	assert.equal((await rd(d, 0, B))[0], 0);
+	await d.flush();
+	const reopened = await new CowDisk(d.base, { store }).open();
+	assert.deepEqual(await rd(reopened, 0, B), fill(0));
+});
+
 test("a block written during its save keeps the newer data (frozen buffers)", async () => {
 	const { d, store } = await openDisk();
 	await wr(d, 0, fill(1));
@@ -329,6 +346,37 @@ test("export: the disk content as kwsparse", async () => {
 	assert.equal(store.blocks.size, 2, "export does not save");
 });
 
+test("zero blocks: aligned and unaligned views only examine their own bytes", () => {
+	for (const [length, offset] of [[31, 1], [512, 4], [4096, 4], [65536, 4]] as const) {
+		const buffer = new SharedArrayBuffer(length + offset + 4);
+		const b = new Uint8Array(buffer, offset, length);
+		new Uint8Array(buffer)[offset + length] = 0xff;
+		assert.equal(isZeroBlock(b), true);
+		for (const index of [0, Math.floor(length / 2), length - 1]) {
+			b[index] = 0x80;
+			assert.equal(isZeroBlock(b), false);
+			b[index] = 0;
+		}
+		assert.equal(isZeroBlock(b), true);
+	}
+});
+
+test("zero blocks: a span outside the view is refused", () => {
+	const b = new Uint8Array(new ArrayBuffer(8192), 0, 4096);
+	assert.equal(isZeroBytes(b, 0, 4096), true);
+	for (const [offset, length] of [[0, 4100], [4, 4096], [-4, 4096], [0, -4], [0.5, 64]])
+		assert.throws(() => isZeroBytes(b, offset!, length!), RangeError);
+});
+
+test("restoreSnapshotMemory copies nonzero chunks and clears stale destination bytes", () => {
+	const chunk = 65536;
+	const src = new Uint8Array(new ArrayBuffer(3 * chunk + 4), 4);
+	const dst = new Uint8Array(src.length).fill(7);
+	src[2 * chunk - 1] = 0x80;
+	restoreSnapshotMemory(dst, src);
+	assert.deepEqual(dst, src);
+});
+
 test("kwsparse round trip (zero blocks dropped, gzip, validation)", async () => {
 	const rnd = (seed: number) => Uint8Array.from({ length: B }, (_, i) => (i * 31 + seed * 7) & 255);
 	const blocks: Array<[number, Uint8Array]> = [[7, rnd(7)], [0, rnd(0)], [1000, rnd(3)], [5, new Uint8Array(B)]];
@@ -346,6 +394,11 @@ test("kwsparse round trip (zero blocks dropped, gzip, validation)", async () => 
 	bad[0] = 0;
 	assert.throws(() => decodeKwsparse(bad), /magic/);
 	assert.throws(() => decodeKwsparse(raw.subarray(0, raw.length - 1)), /expected/);
+	const oversized = raw.slice();
+	new DataView(oversized.buffer).setBigUint64(8, (1n << 53n) + 1n, true);
+	assert.throws(() => decodeKwsparse(oversized), /image size/);
+	assert.throws(() => encodeKwsparse({ size: -1, blocks: [] }), /image size/);
+	assert.throws(() => encodeKwsparse({ size: B, blockSize: 2 ** 32 + B, blocks: [] }), /block size/);
 	assert.throws(() => encodeKwsparse({ size: 2 * B, blocks: [[5, rnd(1)]] }), /bad block index/);
 	const base = SparseBase.fromKwsparse(img);
 	assert.deepEqual(base.read(7 * B, B), rnd(7));
@@ -415,6 +468,32 @@ test("FileDisk: sizes of 4 GiB and more, flush counting; createImageFromKwsparse
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("sparse image import and file-backed reads finish short transfers", async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kwblk-short-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const file = path.join(dir, "disk.img");
+	const data = fill(5);
+	const tpl = encodeKwsparse({ size: 2 * B, blocks: [[1, data]] });
+	const write = fs.writeSync;
+	t.mock.method(fs, "writeSync", (fd: number, buf: Uint8Array, at: number, len: number, pos: number) =>
+		write(fd, buf, at, Math.min(509, len), pos));
+	await createImageFromKwsparse(file, tpl);
+	assert.deepEqual(fs.readFileSync(file).subarray(B), Buffer.from(data));
+	const read = fs.readSync;
+	t.mock.method(fs, "readSync", (fd: number, buf: Uint8Array, at: number, len: number, pos: number) =>
+		read(fd, buf, at, Math.min(509, len), pos));
+	const base = new FileBase(file);
+	try {
+		assert.deepEqual(base.read(B, B), data);
+	} finally {
+		base.close();
+	}
+	t.mock.method(fs, "writeSync", () => 0);
+	const stalled = path.join(dir, "stalled.img");
+	await assert.rejects(createImageFromKwsparse(stalled, tpl), /no progress/);
+	assert.equal(fs.existsSync(stalled), false);
 });
 
 // ---------------------------------------------------------------------------
@@ -695,25 +774,29 @@ test("readDistroHeader: a 136-byte header adds background; the 128-byte one has 
 	assert.equal(readDistroHeader(head(136, 72 * MiB, 3 * MiB, 20 * MiB).subarray(0, 128))?.background, 0);
 });
 
-test("HttpBase background: once the image was read and the boot is quiet, [prefetch, background) comes in sequential pieces; reads in it need no request", async () => {
+test("HttpBase background: only once the guest reads in it, [prefetch, background) comes in sequential pieces; reads in it need no request", async () => {
 	const MiB = 1024 * KiB;
 	const s = await rangeServer(8 * MiB);
 	try {
 		const b = await HttpBase.open(s.url, { prefetch: MiB, background: 6 * MiB, maxRequest: 2 * MiB, readAhead: false });
 		assert.equal(b.stats.background, 6 * MiB);
-		// Not before the first read (an image opened while its kernel loads), however long that takes.
+		// Not for reads in the prefetch or past the warm set (a boot, other files), however long it waits.
+		await b.read(4096, 4096);
+		await b.read(7 * MiB, 4096);
 		await new Promise((r) => setTimeout(r, 1600));
 		assert.equal(b.stats.backgroundState as string, "waiting");
-		assert.deepEqual(s.ranges, [[0, CS], [CS, MiB]]);
-		await b.read(4096, 4096);
+		assert.deepEqual(s.ranges, [[0, CS], [CS, MiB], [7 * MiB, 7 * MiB + CS]]);
+		// A read in it starts it right away: its own chunk comes lazily, the tier skips that one.
+		await b.read(MiB + 4096, 4096);
 		const t0 = Date.now();
 		while (b.stats.backgroundState !== "done") {
 			assert.ok(!["failed", "skipped"].includes(b.stats.backgroundState), b.stats.backgroundState);
 			assert.ok(Date.now() - t0 < 10000, `background: ${b.stats.backgroundState}`);
 			await new Promise((r) => setTimeout(r, 50));
 		}
-		assert.deepEqual(s.ranges, [[0, CS], [CS, MiB], [MiB, 3 * MiB], [3 * MiB, 5 * MiB], [5 * MiB, 6 * MiB]]);
-		assert.equal(b.stats.backgroundBytes, 5 * MiB);
+		assert.deepEqual(s.ranges.slice(3).sort((x, y) => x[0] - y[0]),
+			[[MiB, MiB + CS], [MiB + CS, 3 * MiB], [3 * MiB, 5 * MiB], [5 * MiB, 6 * MiB]]);
+		assert.equal(b.stats.backgroundBytes, 5 * MiB - CS);
 		const n = s.ranges.length;
 		for (const off of [MiB, 3 * MiB - 100, 6 * MiB - 4096]) {
 			const got = b.read(off, 4096);
@@ -731,26 +814,27 @@ test("HttpBase background: once the image was read and the boot is quiet, [prefe
 	}
 });
 
-test("HttpBase background: it waits while reads keep the image busy, and skips chunks a read fetched", async () => {
+test("HttpBase background: a read in it before the prefetch settled starts it after the prefetch, and the tier skips chunks reads fetched", async () => {
 	const MiB = 1024 * KiB;
-	const s = await rangeServer(8 * MiB);
+	let release!: () => void;
+	const gate = new Promise<void>((r) => (release = r));
+	const s = await rangeServer(8 * MiB, { hold: (start) => (start === CS ? gate : undefined) });
 	try {
-		const b = await HttpBase.open(s.url, { prefetch: false, background: 4 * MiB, maxRequest: 4 * MiB, readAhead: false });
-		// A read every 300 ms for 1.5 s: the tier must not start meanwhile.
-		for (let i = 0; i < 5; i++) {
-			await b.read((i + 1) * CS, 4096);
-			await new Promise((r) => setTimeout(r, 300));
-			assert.equal(b.stats.backgroundState, "waiting");
-		}
+		const b = await HttpBase.open(s.url, { prefetch: MiB, background: 4 * MiB, maxRequest: 4 * MiB, readAhead: false });
+		for (let i = 0; i < 4; i++) await b.read(MiB + i * CS, 4096);
+		await new Promise((r) => setTimeout(r, 300));
+		assert.equal(b.stats.backgroundState as string, "waiting");
+		release();
 		const t0 = Date.now();
 		while (b.stats.backgroundState !== "done") {
 			assert.ok(Date.now() - t0 < 10000, `background: ${b.stats.backgroundState}`);
 			await new Promise((r) => setTimeout(r, 50));
 		}
-		// Chunks 1-5 came lazily: the tier asks only for chunks 6-15.
-		assert.deepEqual(s.ranges.at(-1), [6 * CS, 4 * MiB]);
+		// Chunks 4-7 came lazily: the tier asks only for chunks 8-15.
+		assert.deepEqual(s.ranges.at(-1), [MiB + 4 * CS, 4 * MiB]);
 		assert.deepEqual(b.read(4 * MiB - 4096, 4096), s.img.subarray(4 * MiB - 4096, 4 * MiB));
 	} finally {
+		release();
 		await s.close();
 	}
 });

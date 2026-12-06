@@ -62,7 +62,6 @@ def get_linker_flags(max_memory, shared):
         "-no-gc-sections",  # No idea why this was written with only one -dash.
         "--no-merge-data-segments",
         "--no-entry",
-        "--export-all",
         "--import-memory",
         f"--max-memory={max_memory}",
         "--import-undefined",

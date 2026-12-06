@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // The small charts of System's Overview (components/Overview.tsx) and of the
-// top bar's Resources (components/Glance.tsx), drawn as inline SVG and
+// top bar's applets (components/applets/), drawn as inline SVG and
 // plain elements, no chart library:
 // - Spark: a time series (stats.ts's history) as a line with a faint flat
 //   area under it, one or two series, over a fixed window of time ending at
@@ -9,7 +9,7 @@
 //   a gap between samples breaks the line. Its scale is fixed (0 to 100 %)
 //   or the series' peak rounded up, written at its top left. Under a pointer
 //   a crosshair and the values at that time; its accessible name says the
-//   current value and the peak. `bare` (the popover's sparklines): only the
+//   current value and the peak. `bare` (the widget's sparklines): only the
 //   lines and the base line, no scale and no crosshair. Strokes keep their
 //   width however the chart is stretched (vector-effect), so it is crisp at
 //   any size and density.
@@ -17,7 +17,7 @@
 //   free), with its parts' names and values in its accessible name.
 // - Bars: one small vertical bar per value (each CPU's share).
 // Colours: one per resource (TONE: CPU, memory, disk, network, GPU (guest
-// GL), Vulkan), the same in the Overview and the popover, for the main
+// GL), Vulkan), the same in the Overview and the applets, for the main
 // series; the muted gray for a second one; amber and red only for a meter
 // that is nearly full.
 import { useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
