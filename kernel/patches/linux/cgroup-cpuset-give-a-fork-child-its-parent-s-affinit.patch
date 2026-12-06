@@ -21,7 +21,6 @@ Use the parent's cpus_mask, which is what the parent's affinity is and
 what sched_getaffinity() reports for it.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_014iWko6KEJFwbPhwRosaCmc
 ---
  kernel/cgroup/cpuset.c | 7 ++++++-
  1 file changed, 6 insertions(+), 1 deletion(-)

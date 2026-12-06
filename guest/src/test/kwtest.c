@@ -3792,8 +3792,8 @@ static void cpuset_fork_checks(void)
 	const char *root = "/tmp/kwcg", *child = "/tmp/kwcg/kwtest";
 	unsigned long mask = 0, want = 0;
 	struct timespec ts = { 0, 20 * 1000 * 1000 };
-	char path[64], pid[16];
-	int status = -1, ok;
+	char path[64], pid[16], ctl[256] = "";
+	int status = -1, ok, fd, had;
 	pid_t p;
 
 	if (online < 2) {
@@ -3806,6 +3806,13 @@ static void cpuset_fork_checks(void)
 		return;
 	}
 	snprintf(path, sizeof(path), "%s/cgroup.subtree_control", root);
+	fd = open(path, O_RDONLY);
+	if (fd >= 0) {
+		if (read(fd, ctl, sizeof(ctl) - 1) < 0)
+			ctl[0] = 0;
+		close(fd);
+	}
+	had = strstr(ctl, "cpuset") != NULL;
 	ok = !cg_write(path, "+cpuset") && (!mkdir(child, 0755) || errno == EEXIST);
 	snprintf(path, sizeof(path), "%s/cgroup.procs", child);
 	snprintf(pid, sizeof(pid), "%d", getpid());
@@ -3822,6 +3829,9 @@ static void cpuset_fork_checks(void)
 	snprintf(path, sizeof(path), "%s/cgroup.procs", root);
 	cg_write(path, pid);
 	rmdir(child);
+	snprintf(path, sizeof(path), "%s/cgroup.subtree_control", root);
+	if (!had)
+		cg_write(path, "-cpuset");
 	umount(root);
 	CHECK(ok && p > 0 && WIFEXITED(status) && WEXITSTATUS(status) == __builtin_popcountl(want) &&
 	      __builtin_popcountl(want) == online,

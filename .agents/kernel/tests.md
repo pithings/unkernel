@@ -87,7 +87,8 @@ What it covers beyond syscalls:
 - `cpuset fork:` (more than one CPU): in a cgroup2 cpuset it makes
   (`/tmp/kwcg/kwtest`, +cpuset), after a sleep that leaves it held on its
   CPU, a fork child's `sched_getaffinity()` must have every online CPU
-  (smp.md, Moving tasks: `cpuset_fork()` took the parent's `cpus_ptr`).
+  (smp.md, Moving tasks: `cpuset_fork()` must not take the parent's
+  `cpus_ptr`).
 - `lse smp:` (needs HWCAP_ATOMICS; on one CPU too, where preemption
   interleaves): one pinned thread per CPU (2 to 4) hammers shared counters
   with LDADDAL, STADDL, a CASAL loop, SWPAL (every value comes out exactly
