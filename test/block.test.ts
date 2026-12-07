@@ -639,17 +639,17 @@ test("snapshots: FileDisk keeps its write generation in a sidecar file once a sn
 // that answers single Range requests from a pattern image and records them.
 const KiB = 1024, CS = 256 * KiB;
 
-async function rangeServer(size: number, { fail, hold }: { fail?: (start: number, end: number) => boolean; hold?: (start: number, end: number) => Promise<void> | undefined } = {}) {
+async function rangeServer(size: number, { fail, hold, etag = () => '"img"', total = () => size }: { fail?: (start: number, end: number) => boolean; hold?: (start: number, end: number) => Promise<void> | undefined; etag?: () => string; total?: () => number } = {}) {
 	const img = new Uint8Array(size);
 	for (let i = 0; i < size; i++) img[i] = (i * 7 + (i >> 12)) & 255;
 	const ranges: Array<[number, number]> = [];
 	const server = http.createServer(async (req, res) => {
 		const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "");
-		if (!m) { res.writeHead(200, { "content-length": size, etag: '"img"' }); res.end(img); return; }
+		if (!m) { res.writeHead(200, { "content-length": size, etag: etag() }); res.end(img); return; }
 		const start = Number(m[1]), end = Math.min(size - 1, Number(m[2]));
 		ranges.push([start, end + 1]);
 		if (fail?.(start, end + 1)) { res.writeHead(500); res.end(); return; }
-		res.writeHead(206, { "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1, etag: '"img"' });
+		res.writeHead(206, { "content-range": `bytes ${start}-${end}/${total()}`, "content-length": end - start + 1, etag: etag() });
 		const wait = hold?.(start, end + 1);
 		if (wait) {
 			res.write(img.subarray(start, start + CS));
@@ -745,6 +745,36 @@ test("HttpBase read-ahead: chunks arrive streamed, so a read waits only for its 
 		await settled(b);
 	} finally {
 		gate.resolve();
+		await s.close();
+	}
+});
+
+// HttpBaseOptions.ignoreValidator (#239): a host whose edge nodes give one
+// file different ETags (GitHub Pages). The server answers open()'s request
+// with one ETag and every later one with another, like a sibling node.
+test("HttpBase ignoreValidator: ranges with another node's ETag read, strict or not; without it they fail; a changed size still fails", async () => {
+	const MiB = 1024 * KiB;
+	let first = true, size = 2 * MiB;
+	const s = await rangeServer(2 * MiB, { etag: () => (first ? ((first = false), '"6b0c9dc8-200000"') : '"6b0c9dc7-200000"'), total: () => size });
+	try {
+		for (const strict of [false, true]) {
+			first = true;
+			const b = await HttpBase.open(s.url, { prefetch: false, readAhead: false, strict });
+			await assert.rejects(async () => b.read(3 * CS, 4096), /changed since it was opened/, `strict ${strict}`);
+		}
+		for (const strict of [false, true]) {
+			first = true;
+			const b = await HttpBase.open(s.url, { prefetch: MiB, readAhead: false, strict, ignoreValidator: true });
+			await readSeq(b, s.img, 0, 2 * MiB);
+			await settled(b);
+			assert.equal(b.stats.prefetchState, "done", `strict ${strict}`);
+			assert.equal(b.identity, `${s.url} ${2 * MiB} `);
+		}
+		first = true;
+		const b = await HttpBase.open(s.url, { prefetch: false, readAhead: false, strict: true, ignoreValidator: true });
+		size = 3 * MiB;
+		await assert.rejects(async () => b.read(3 * CS, 4096), /changed since it was opened/);
+	} finally {
 		await s.close();
 	}
 });

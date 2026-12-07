@@ -1045,6 +1045,18 @@ export interface HttpBaseOptions {
 	 */
 	strict?: boolean;
 	/**
+	 * Hold ranges to the image's size only, never to the ETag or
+	 * Last-Modified open() saw, also with `strict` (which then checks the
+	 * size alone), and use the HTTP cache in its default mode. For hosts
+	 * whose edge nodes give one file different validators: GitHub Pages'
+	 * ETag is its unpack time, which can differ by a second between nodes,
+	 * so a range from another node failed although its bytes were the same.
+	 * A changed image of the same size then goes unnoticed, and the image's
+	 * identity (snapshots, saved overlays) leaves the validator out.
+	 * Default false.
+	 */
+	ignoreValidator?: boolean;
+	/**
 	 * Fetch the first `prefetch` bytes right after open(), in one streaming
 	 * request (the image's size: one plain GET of the whole image, which
 	 * HTTP caches keep). Reads inside it wait for its bytes instead of
@@ -1117,7 +1129,7 @@ export class HttpBase implements DiskBase {
 	 * prefetch, if any, starts (see HttpBaseOptions.prefetch), and the
 	 * background tier waits for its turn (HttpBaseOptions.background).
 	 */
-	static async open(url: string, { chunkSize = 256 * 1024, maxRequest = 4 * 1024 * 1024, readAhead = 4 * 1024 * 1024, strict = false, prefetch, background, log }: HttpBaseOptions = {}): Promise<HttpBase> {
+	static async open(url: string, { chunkSize = 256 * 1024, maxRequest = 4 * 1024 * 1024, readAhead = 4 * 1024 * 1024, strict = false, ignoreValidator = false, prefetch, background, log }: HttpBaseOptions = {}): Promise<HttpBase> {
 		// The one request that asks the server (a cached copy is revalidated):
 		// its validator is what every later, cached response is held to.
 		const r = await fetch(url, { headers: { range: `bytes=0-${chunkSize - 1}` }, cache: "no-cache" });
@@ -1133,7 +1145,7 @@ export class HttpBase implements DiskBase {
 		b.url = url;
 		b.size = Number(m[1]);
 		if (log) b.log = log;
-		const validator = r.headers.get("etag") ?? r.headers.get("last-modified") ?? "";
+		const validator = ignoreValidator ? "" : r.headers.get("etag") ?? r.headers.get("last-modified") ?? "";
 		b.identity = `${url} ${b.size} ${validator}`;
 		if (strict) b.validator = validator;
 		b.#seen = validator;
