@@ -120,6 +120,14 @@ rm "$stage/bin/wget"
 install -m 755 "$wget_dir/wget" "$stage/bin/wget"
 echo "standalone wget: $(stat -c %s "$stage/bin/wget") bytes"
 rm -rf "$wget_dir"
+# RAF: install an essential root CA (still missing s_client)
+cacrtdir="$stage/etc/ssl/certs"
+cacrtnme="$cacrtdir/ca-certificates.crt"
+fetch_verified "$CA_BUNDLE_URL" "$dl/$CA_BUNDLE_FILE" "$CA_BUNDLE_SHA256"
+mkdir -p "$cacrtdir"
+install -m 644 "$dl/$CA_BUNDLE_FILE" "$cacrtnme"
+ln -s certs/ca-certificates.crt "$cacrtdir/cert.pem"
+echo "CA bundle: $(stat -c %s "$cacrtnme") bytes"
 
 # Mount points and the directories /init uses.
 mkdir -p "$stage"/{dev,proc,sys,run,tmp,data,mnt,root,etc,kw/distro,kw/tmp,kw/lib,usr/bin,usr/sbin,usr/lib}
