@@ -61,15 +61,15 @@ out="$base_out"
 src="$guest/base"
 mkdir -p "$out" "$dl"
 
-fetch_verified "$BUSYBOX_STATIC_URL" "$dl/$BUSYBOX_STATIC_APK" "$BUSYBOX_STATIC_SHA256"
+fetch_verified "$BUSYBOX_AARCH_URL" "$dl/$BUSYBOX_AARCH_ARCHIVE" "$BUSYBOX_AARCH_SHA256"
 stage="$out/base-root"
 rm -rf "$stage" "$out/base-apk"
 mkdir -p "$stage/bin" "$out/base-apk"
 # An apk is gzipped tar segments (signature, control, data); tar reads them
 # as one archive and warns about apk's own pax headers.
-tar -xzf "$dl/$BUSYBOX_STATIC_APK" -C "$out/base-apk" bin/busybox.static 2>/dev/null
-install -m 755 "$out/base-apk/bin/busybox.static" "$stage/bin/busybox"
-echo "busybox: $(stat -c %s "$stage/bin/busybox") bytes"
+tar -xJf "$dl/$BUSYBOX_AARCH_ARCHIVE" -C "$out/base-apk" ./busybox
+install -m 755 "$out/base-apk/busybox" "$stage/bin/busybox"
+echo "stat busybox: $(stat -c %s "$stage/bin/busybox") bytes"
 
 rm -rf "$out/base-apk"
 # Every applet as a relative link in /bin, so /run/kw-lower/bin works after
@@ -100,26 +100,28 @@ done
 while read -r a; do ln -s busybox "$stage/bin/$a"; done < "$out/base-applets"
 rm "$out/base-applets"
 
-# RAF: add static wget with TLS support, in such a way base can https its own system
-wget_dir="$out/busybox-static"
-if [ ! -x "$wget_dir/wget" ]; then
-  if ! sha256sum "$dl/$BUSYBOX_WGET_ARCHIVE" 2>/dev/null | grep -q "$BUSYBOX_WGET_SHA256"; then
-    fetch_verified "$BUSYBOX_WGET_URL" "$dl/$BUSYBOX_WGET_ARCHIVE" "$BUSYBOX_WGET_SHA256"
-  fi
-  rm -rf "$wget_dir"
-  mkdir -p "$wget_dir"
-  tar -xJf "$dl/$BUSYBOX_WGET_ARCHIVE" -C "$wget_dir" ./wget
+if false; then
+	# RAF: add static wget with TLS support, in such a way base can https its own system
+	wget_dir="$out/busybox-static"
+	if [ ! -x "$wget_dir/wget" ]; then
+	  if ! sha256sum "$dl/$BUSYBOX_WGET_ARCHIVE" 2>/dev/null | grep -q "$BUSYBOX_WGET_SHA256"; then
+	    fetch_verified "$BUSYBOX_WGET_URL" "$dl/$BUSYBOX_WGET_ARCHIVE" "$BUSYBOX_WGET_SHA256"
+	  fi
+	  rm -rf "$wget_dir"
+	  mkdir -p "$wget_dir"
+	  tar -xJf "$dl/$BUSYBOX_WGET_ARCHIVE" -C "$wget_dir" ./wget
+	fi
+	# RAF: still might not exist for whatever reason, check
+	if [ ! -x "$wget_dir/wget" ]; then
+	  echo "base: archive does not contain executable ./wget" >&2
+	  exit 1
+	fi
+	# RAF: replacing already created link /bin/wget -> busybox
+	rm "$stage/bin/wget"
+	install -m 755 "$wget_dir/wget" "$stage/bin/wget"
+	echo "standalone wget: $(stat -c %s "$stage/bin/wget") bytes"
+	rm -rf "$wget_dir"
 fi
-# RAF: still might not exist for whatever reason, check
-if [ ! -x "$wget_dir/wget" ]; then
-  echo "base: archive does not contain executable ./wget" >&2
-  exit 1
-fi
-# RAF: replacing already created link /bin/wget -> busybox
-rm "$stage/bin/wget"
-install -m 755 "$wget_dir/wget" "$stage/bin/wget"
-echo "standalone wget: $(stat -c %s "$stage/bin/wget") bytes"
-rm -rf "$wget_dir"
 # RAF: install an essential root CA (still missing s_client)
 cacrtdir="$stage/etc/ssl/certs"
 cacrtnme="$cacrtdir/ca-certificates.crt"
