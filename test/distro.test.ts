@@ -402,6 +402,12 @@ for (const name of ["alpine", "debian"]) {
 			assert.equal(r.exitCode, 127, r.stderr);
 			// As root (through sudo): Alpine fetches its index first, Debian runs apt-get.
 			assert.match(r.stderr, name === "alpine" ? /rg: not found, fetching the apk index/ : /rg: not found, sudo apt-get install ripgrep/);
+			// A name that differs from a command in PATH only by its case is a typo (a phone's
+			// keyboard capitalises the line), not a package: named at once, the package manager
+			// not asked, so the prompt returns.
+			const typo = await vm.exec(cnf, ["Ls"], EXEC);
+			assert.equal(typo.exitCode, 127, typo.stderr);
+			assert.match(typo.stderr, name === "alpine" ? /^sh: Ls: not found \(ls: only the case differs\)\n$/ : /^bash: Ls: command not found \(ls: only the case differs\)\n$/);
 			if (name === "alpine") {
 				// A fixed version, so that the shim goes on to the library before any download.
 				const s = await vm.exec("node", ["--version"], { ...EXEC, env: { KW_NODE_VERSION: "24.0.0" } });
