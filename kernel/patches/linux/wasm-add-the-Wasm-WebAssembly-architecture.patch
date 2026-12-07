@@ -119,9 +119,8 @@ the old stacks. A task that does not park within two seconds ends the
 cycle with -EBUSY. A restored snapshot enters at the export kw_resume as
 the idle task, starts the other CPUs again (kw_secondary_resume), and
 kwparkd steps the realtime clock to the host's, reseeds the RNG
-(add_vmfork_randomness()), wipes every MADV_WIPEONFORK range as fork()
-does in a child (so that user space generators that detect a fork that
-way reseed too), runs the restore notifiers and resumes the tasks.
+(add_vmfork_randomness()), runs the restore notifiers and resumes the
+tasks.
 
 SMP:
 
@@ -248,7 +247,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/park.c                  | 1235 ++++++++++++++++++++++
  arch/wasm/kernel/process.c               |  529 +++++++++
  arch/wasm/kernel/prof.c                  |  314 ++++++
- arch/wasm/kernel/ptrace.c                |  263 +++++
+ arch/wasm/kernel/ptrace.c                |  264 +++++
  arch/wasm/kernel/random.c                |   19 +
  arch/wasm/kernel/reboot.c                |   46 +
  arch/wasm/kernel/setup.c                 |   70 ++
@@ -259,7 +258,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/syscall_table.c         |   24 +
  arch/wasm/kernel/time.c                  |  124 +++
  arch/wasm/kernel/traps.c                 |  258 +++++
- arch/wasm/kernel/vmlinux.lds.S           |  106 ++
+ arch/wasm/kernel/vmlinux.lds.S           |  110 ++
  arch/wasm/kernel/wait.c                  |  268 +++++
  arch/wasm/kernel/wasi.c                  |  382 +++++++
  arch/wasm/lib/Makefile                   |    4 +
@@ -274,7 +273,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 +++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10679 insertions(+)
+ 106 files changed, 10684 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -8108,7 +8107,7 @@ diff --git a/arch/wasm/kernel/ptrace.c b/arch/wasm/kernel/ptrace.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/ptrace.c
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,264 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ptrace and core dump register sets in arm64's layouts (based on
@@ -8156,7 +8155,8 @@ new file mode 100644
 +
 +	if (syscall_get_nr(target, regs) == NO_SYSCALL)
 +		return;
-+	if (WARN_ON_ONCE(!info))
++	/* No siginfo outside exit-stops, e.g. at a non-seized group-stop. */
++	if (!info)
 +		return;
 +	if ((info->si_code & ~0x80) == SIGTRAP &&
 +	    target->ptrace_message == PTRACE_EVENTMSG_SYSCALL_EXIT)
@@ -9644,7 +9644,7 @@ diff --git a/arch/wasm/kernel/vmlinux.lds.S b/arch/wasm/kernel/vmlinux.lds.S
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/vmlinux.lds.S
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,110 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#include <asm/asm-offsets.h>
@@ -9735,7 +9735,11 @@ new file mode 100644
 +	BSS_SECTION(0, 0, 0)
 +	_end = .;
 +
-+	MODINFO
++	/*
++	 * Not MODINFO, an (INFO) output section, which wasm-ld cannot make: a
++	 * kernel without modules has no use for the modinfo of built-in code.
++	 */
++	/DISCARD/ : { *(.modinfo) }
 +/*
 +	Not supported by wasm-ld linker script hack:
 +	STABS_DEBUG

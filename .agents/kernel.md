@@ -15,7 +15,7 @@ break. Longer topics are in `.agents/kernel/`:
 ## Tree and patch workflow
 
 `vendor/src/linux-wasm-kernel` is a git tree on branch `kw-arm64-user`:
-base `7595a62d45e` (Linux v7.3.4 from kernel.org) plus one commit per
+base `5c986616994` (Linux v7.3.8 from kernel.org) plus one commit per
 patch in `kernel/patches/linux/`, applied in the order of its `series`
 file. On a fresh clone build.sh (`prepare_kernel_tree`) creates the
 branch with `git am` on a shallow fetch (`git fetch --deepen=100` for
@@ -37,7 +37,7 @@ so new commits are too).
 ```sh
 cd vendor/src/linux-wasm-kernel
 git commit -a          # a new patch, or `git commit --fixup X` and then
-                       # GIT_SEQUENCE_EDITOR=: git -c rebase.updateRefs=false rebase -i --autosquash 7595a62d45e
+                       # GIT_SEQUENCE_EDITOR=: git -c rebase.updateRefs=false rebase -i --autosquash 5c986616994
 cd ../../..
 kernel/build.sh kernel
 kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and series
@@ -74,7 +74,7 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
   renames its file. `export-patches.sh --check TREE BASE..HEAD DIR` exits
   1 when DIR is not the export.
 - To check that the series applies to a clean base:
-  `git -C vendor/src/linux-wasm-kernel worktree add /path/x 7595a62d45e && git -C /path/x am $(sed "s|^|$PWD/kernel/patches/linux/|" kernel/patches/linux/series)`,
+  `git -C vendor/src/linux-wasm-kernel worktree add /path/x 5c986616994 && git -C /path/x am $(sed "s|^|$PWD/kernel/patches/linux/|" kernel/patches/linux/series)`,
   built with `KSRC=/path/x KOUT=vendor/build/kernel-x kernel/build.sh kernel`.
 - Kbuild runs the toolchain through
   `kernel/tools/fake-llvm/llvm-wrapper.py` (`LLVM=` is the wrapper,
@@ -497,7 +497,7 @@ the quick loop and never builds SMP.
   `kernel/tools/fake-llvm`, the zig version and the JIT and stats options)
   and `_TIMESTAMP` (the newest author date on the tree, which a fresh `git
   am` reproduces), unless the environment sets them. The banner reads
-  `Linux version 7.3.4+ (unkernel@unkernel) (clang ..., LLD ...) #<id>
+  `Linux version 7.3.8+ (unkernel@unkernel) (clang ..., LLD ...) #<id>
   [SMP] <date>`. A snapshot is matched to its kernel by `linux_banner`, so
   every build whose module may differ needs another banner; a different
   clang or wasm-ld changes it through the compiler line. Libraries given as
