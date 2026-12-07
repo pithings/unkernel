@@ -185,6 +185,8 @@ jobs:
             echo "linux=$(sed -n 's/^LINUX_BASE=//p' kernel/build.sh)"
             echo "llvm=$(sed -n 's/^LLVM_COMMIT=//p' kernel/build.sh)"
             echo "clang=$(clang --version | head -1 | sha256sum | cut -c1-16)"
+            echo "gl=$(printf '%s\n' "$(meson --version)" "$(ninja --version)" | sha256sum | cut -c1-16)"
+            echo "rust=$(rustc --version | sha256sum | cut -c1-16)"
           } >> "$GITHUB_OUTPUT"
 
       # RAF: this should faster the Linux kernel compilation by Zig
@@ -384,7 +386,7 @@ jobs:
             console.log(`ok: abi ${j.abi}, ${j.base}, ${j.distros.map((d) => `${d.file} ${d.image}`).join(", ")}`);
           '
 
-      # RAF: caching the distro for speeding up release process
+      # RAF: caching the distro build for speeding up release process
       - name: Save distro build
         if: steps.distro-out.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -392,6 +394,15 @@ jobs:
           path: |
             vendor/build/distro
           key: ${{ steps.distro-out.outputs.cache-primary-key }}
+      # RAF: caching the GL render build for speeding up release process
+      - name: Restore GL renderer build
+        id: gl-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/gl-wasm
+            vendor/src/virglrenderer-wasm
+          key: gl-${{ runner.os }}-${{ steps.keys.outputs.gl }}-${{ hashFiles('gl/wasm/**', 'gl/patches/virglrenderer/**') }}
 
       # The guest GL renderer the package carries (dist/virgl.mjs and
       # virgl.wasm): emscripten and virglrenderer, both pinned (gl/wasm/pins.sh;
@@ -400,6 +411,26 @@ jobs:
         run: |
           gl/wasm/build.sh
           ls -l vendor/build/gl-wasm/virgl.mjs vendor/build/gl-wasm/virgl.wasm
+
+      # RAF: caching the GL render build for speeding up release process
+      - name: Save GL renderer build
+        if: steps.gl-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/gl-wasm
+            vendor/src/virglrenderer-wasm
+          key: ${{ steps.gl-cache.outputs.cache-primary-key }}
+
+      # RAF: caching the Vulkan translator build for speeding up release process
+      - name: Restore Vulkan translator build
+        id: vk-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/vk/naga-target
+            vendor/build/vk/kwvk-naga.wasm
+          key: vk-naga-${{ runner.os }}-${{ steps.keys.outputs.rust }}-${{ hashFiles('vk/naga/**') }}
 
       # The guest Vulkan renderer's SPIR-V to WGSL translator the package
       # carries (dist/kwvk-naga.wasm): naga for wasm32, its crates pinned by
@@ -412,6 +443,17 @@ jobs:
           echo "Parallelising the Cargo naga build"
           CARGO_BUILD_JOBS="$(nproc)" vk/build.sh naga
           ls -l vendor/build/vk/kwvk-naga.wasm
+
+      # RAF: caching the Vulkan translator build for speeding up release process
+      - name: Save Vulkan translator build
+        if: steps.vk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/vk/naga-target
+            vendor/build/vk/kwvk-naga.wasm
+          key: ${{ steps.vk-cache.outputs.cache-primary-key }}
+
 
       - name: Save downloads
         if: steps.downloads.outputs.cache-hit != 'true'
