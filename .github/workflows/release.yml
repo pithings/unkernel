@@ -63,6 +63,10 @@ on:
         description: Run smoke tests for an internal build (releases always run them)
         type: boolean
         default: false
+      strip_symbols:
+        description: Strip DWARF symbols from the UP and SMP kernel modules before packaging
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -84,6 +88,7 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       release: ${{ steps.check.outputs.release }}
       smoke_tests: ${{ steps.check.outputs.smoke_tests }}
+      strip_symbols: ${{ steps.check.outputs.strip_symbols }}
     steps:
       - name: Refuse refs that are not main or a tag on main; pick the version
         id: check
@@ -91,6 +96,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_INPUT: ${{ inputs.release }}
           SMOKE_TESTS_INPUT: ${{ inputs.smoke_tests }}
+          STRIP_SYMBOLS_INPUT: ${{ inputs.strip_symbols }}
         run: |
           case "$GITHUB_REF" in
           refs/heads/main)
@@ -106,6 +112,7 @@ jobs:
             else
               smoke_tests="${SMOKE_TESTS_INPUT:-false}"
             fi
+            strip_symbols="${STRIP_SYMBOLS_INPUT:-true}"
             if [ "$release" = true ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --silent 2>/dev/null; then
               echo "::error::tag v$version exists already: this commit has been released"
               exit 1
@@ -121,6 +128,7 @@ jobs:
             version="${GITHUB_REF_NAME#v}"
             release=true
             smoke_tests=true
+            strip_symbols=true
             ;;
           *) echo "::error::releases run only from main or a v* tag on main, not $GITHUB_REF"; exit 1 ;;
           esac
@@ -131,6 +139,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "smoke_tests=$smoke_tests" >> "$GITHUB_OUTPUT"
+          echo "strip_symbols=$strip_symbols" >> "$GITHUB_OUTPUT"
           echo "ok: $GITHUB_REF ($GITHUB_SHA), $([ "$release" = true ] && echo "release" || echo "internal build"), smoke tests $([ "$smoke_tests" = true ] && echo "enabled" || echo "skipped"), version $version"
 
   build:
@@ -518,6 +527,41 @@ jobs:
       - name: Distro tests
         if: needs.guard.outputs.smoke_tests == 'true'
         run: pnpm test:distro
+
+      # RAF: reducing the size of the Linux kernel artifacts
+      #      STATUS=experimental, it requires even more testing
+      # The build procedure require debug, but at running time?
+      - name: Strip DWARF from lowered kernel modules
+        if: needs.guard.outputs.strip_symbols == 'true'
+        run: |
+          wasm_opt=vendor/toolchain/binaryen/bin/wasm-opt
+          [ -x "$wasm_opt" ] || {
+            echo "::error::wasm-opt not found at $wasm_opt"
+            exit 1
+          }
+          "$wasm_opt" --help | grep -q -- '--strip-dwarf' || {
+            echo "::error::pinned wasm-opt does not support --strip-dwarf"
+            exit 1
+          }
+          for f in \
+            vendor/build/kernel/vmlinux32.wasm \
+            vendor/build/kernel-smp/vmlinux32.wasm; do
+            [ -s "$f" ] || {
+              echo "::error::kernel module missing or empty: $f"
+              exit 1
+            }
+            before=$(stat -c %s "$f")
+            tmp="$f.strip.tmp"
+            rm -f "$tmp"
+            "$wasm_opt" "$f" --strip-dwarf -o "$tmp"
+            [ -s "$tmp" ] || {
+              echo "::error::stripping produced an empty module: $f"
+              exit 1
+            }
+            after=$(stat -c %s "$tmp")
+            echo "$f: $before -> $after bytes (saved $((before - after)) bytes)"
+            mv "$tmp" "$f"
+          done
 
       - name: Build the package
         env:
