@@ -480,6 +480,20 @@ console.log(stdout.trim());
 		assert.equal(stdout.trim(), "16");
 	});
 
+	test("more disks than the kernel takes closes the disks built from specs, a store-backed one through its store", async () => {
+		const [{ createKernelOn }, { nodePlatform }, { nodeDevices }, { extendDevices }] = await Promise.all([
+			import("../js/core/instance.ts"), import("../js/node/platform.ts"), import("../js/node/devices.ts"), import("../js/core/devices.ts")]);
+		const closed: string[] = [];
+		const disk = (name: string, own: "close" | "store") => ({ size: 1 << 16, readOnly: true, read: () => {},
+			...(own === "close" ? { close: () => { closed.push(name); } } : { store: { close: async () => { closed.push(name); } } }) }) as unknown as import("../js/node.ts").BlockDevice;
+		const devices = extendDevices(nodeDevices, { disks: { stub: (s: { name: string; own: "close" | "store" }) => disk(s.name, s.own) } });
+		const platform = { ...nodePlatform(new URL(`file://${kernelFile}`)), devices };
+		const specs = Array.from({ length: 17 }, (_, i) => ({ kind: "stub", name: `d${i}`, own: i % 2 ? "store" : "close" }) as unknown as import("../js/node.ts").DiskSpec);
+		await assert.rejects(createKernelOn(platform, { kernel: testKernel, disks: specs, log: () => {} }),
+			(e: Error) => e.name === "BootError" && /disks: 17 disks, and the kernel takes at most 16/.test(e.message));
+		assert.deepEqual(closed.sort(), specs.map((_, i) => `d${i}`).sort());
+	});
+
 	test("worker mode rejects device objects (naming the spec instead)", async (t) => {
 		const disk = { size: 1 << 20, read: () => {} } as unknown as import("../js/node.ts").BlockDevice;
 		await assert.rejects(createKernel({ worker: true, disks: [{ kind: "file", path: "/nonexistent" }, disk] }), (e: Error) =>
