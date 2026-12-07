@@ -416,6 +416,10 @@ for (const name of ["alpine", "debian"]) {
 			} else {
 				// A failed install fetches the lists; the update fails too, so no second install.
 				assert.match(r.stderr, /fetching the package lists/);
+				// HEAD is a package's command (libwww-perl): installed, not reported as a typo of head.
+				const head = await vm.exec(cnf, ["HEAD"], EXEC);
+				assert.equal(head.exitCode, 127, head.stderr);
+				assert.match(head.stderr, /HEAD: not found, sudo apt-get install libwww-perl/);
 				const d = await vm.exec("docker", ["ps"], EXEC);
 				assert.equal(d.exitCode, 127, d.stderr);
 				assert.match(d.stderr, /docker: sudo apt-get install docker\.io docker-cli crun/);
@@ -427,6 +431,8 @@ for (const name of ["alpine", "debian"]) {
 				// Both ran apt-get as root.
 				assert.equal(await sh(vm, "cat /tmp/kw-apt.log"), [
 					"0 install -y -q --no-install-recommends ripgrep",
+					"0 update -q",
+					"0 install -y -q --no-install-recommends libwww-perl",
 					"0 update -q",
 					"0 install -y -q --no-install-recommends docker.io docker-cli crun",
 					"0 update -q",
