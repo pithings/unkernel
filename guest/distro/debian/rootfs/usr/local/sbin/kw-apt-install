@@ -17,6 +17,16 @@
 cmd=$1
 notfound() { echo "bash: $cmd: command not found" >&2; exit 127; }
 case $cmd in ''|*[!A-Za-z0-9._+-]*) notfound ;; esac
+# Only the case differs from a command in PATH: a typo (a phone's keyboard
+# capitalises a line's first letter), not a package. Say which one, before
+# the lookup and the network, so the prompt comes back at once.
+case $cmd in *[A-Z]*)
+	lower=$(printf %s "$cmd" | tr A-Z a-z)
+	if command -v "$lower" >/dev/null 2>&1; then
+		echo "bash: $cmd: command not found ($lower: only the case differs)" >&2
+		exit 127
+	fi ;;
+esac
 awk '$2 == "00000000" { f = 1 } END { exit !f }' /proc/net/route 2>/dev/null || notfound
 line=$(grep -m1 "^${cmd//./\\.} " /usr/lib/kw-commands 2>/dev/null) || notfound
 pkg=${line#* }
