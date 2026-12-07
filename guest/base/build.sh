@@ -50,6 +50,11 @@
 # archive (rdinit=/usr/bin/kwtest, abitest, kwbench, kwrec, kwcap): base-test.cpio always
 # has them, base.cpio too unless KW_RELEASE=1. Outputs go to
 # vendor/build/initramfs, or to $KW_BASE_OUT (guest/lib/env.sh).
+#
+# KW_GL=0 omits the guest GL vtest-bridge from kwbox and its profile setup.
+# KW_VK=0 and KW_VA=0 omit the guest Vulkan ICD and VA-API driver. Their
+# defaults remain enabled for the regular distro/GPU build; the base-only
+# release opts out of all three.
 set -euo pipefail
 
 . "$(dirname "$0")/../lib/env.sh"     # root, zig, dl, base_out, cc_guest, fetch_verified, need_zig
@@ -67,7 +72,7 @@ rm -rf "$stage" "$out/base-apk"
 mkdir -p "$stage/bin" "$out/base-apk"
 # An apk is gzipped tar segments (signature, control, data); tar reads them
 # as one archive and warns about apk's own pax headers.
-tar -xJf "$dl/$BUSYBOX_AARCH_ARCHIVE" -C "$out/base-apk" ./busybox
+tar -xaf "$dl/$BUSYBOX_AARCH_ARCHIVE" -C "$out/base-apk" ./busybox
 install -m 755 "$out/base-apk/busybox" "$stage/bin/busybox"
 echo "stat busybox: $(stat -c %s "$stage/bin/busybox") bytes"
 
@@ -158,12 +163,25 @@ for t in "${tools[@]}"; do
 	"${cc_guest[@]}" -c "-Dmain=${t}_main" -o "$obj/$t.o" "$guest/src/$t.c"
 	objs+=("$obj/$t.o")
 done
+kwbox_flags=()
+kwbox_objs=()
+if [ "${KW_GL:-1}" != 0 ]; then
 "${cc_guest[@]}" -c -DVTEST_BRIDGE_STREAM_ONLY -Dmain=vtest_bridge_main -o "$obj/vtest-bridge.o" "$root/gl/bridge/vtest-bridge.c"
-"${cc_guest[@]}" -o "$layer/usr/bin/kwbox" "$guest/src/kwbox.c" "${objs[@]}" "$obj/vtest-bridge.o"
+	kwbox_objs+=("$obj/vtest-bridge.o")
+else
+	echo "base: omitting the guest GL vtest-bridge (KW_GL=0)"
+	kwbox_flags+=(-DKW_NO_GL)
+fi
+"${cc_guest[@]}" "${kwbox_flags[@]}" -o "$layer/usr/bin/kwbox" "$guest/src/kwbox.c" "${objs[@]}" "${kwbox_objs[@]}"
 rm -rf "$obj"
 ln -s /kw/layer/usr/bin/kwbox "$stage/usr/bin/kwbox"   # for the base shell
 ln -s ../../bin/kwbox "$layer/usr/lib/kw/kwwasi"
 install_tree "$src/rootfs" "$layer"
+# The GL profile only configures Mesa for the vtest-bridge above. Do not
+# ship a dead GL configuration in a base-only build without that bridge.
+if [ "${KW_GL:-1}" = 0 ]; then
+	rm -f "$layer/etc/profile.d/kw-gl.sh"
+fi
 # Guest Vulkan's ICD (vk/icd/build.sh, .agents/vk.md): the Vulkan loader's
 # driver for the SDK's `vk` option, in the layer for the reason vtest-bridge
 # is (its link protocol belongs to the SDK). Its manifest is in the
