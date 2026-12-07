@@ -187,6 +187,19 @@ jobs:
             echo "clang=$(clang --version | head -1 | sha256sum | cut -c1-16)"
           } >> "$GITHUB_OUTPUT"
 
+      # RAF: this should faster the Linux kernel compilation by Zig
+      - name: Restore Zig build cache
+        id: zig
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .zig-cache
+            zig-out
+            vendor/build/kwemu-smp
+          key: zig-${{ runner.os }}-0.16.0-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**', 'include/**') }}-jit-atomics
+          restore-keys: |
+            zig-${{ runner.os }}-0.16.0-
+
       # Patched wasm-ld. With vendor/toolchain/bin/wasm-ld present and its
       # stamp (.llvm-patches) matching kernel/patches/llvm, build.sh skips
       # the toolchain step; lld is linked statically against LLVM.
@@ -266,6 +279,17 @@ jobs:
         run: |
           zig build -Dkwemu-jit=true -Dcpu=baseline
           zig build -Dkwemu-jit=true -Dkwemu-atomics=true -Dcpu=baseline --prefix vendor/build/kwemu-smp
+
+      # RAF: speed-up the building by Zig
+      - name: Save Zig build cache, pre-build
+        if: steps.zig.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .zig-cache
+            zig-out
+            vendor/build/kwemu-smp
+          key: ${{ steps.zig.outputs.cache-primary-key }}
 
       # Both kernels of the one tree: the bundle carries the UP kernel and a
       # patch to the SMP one (kernel/build.sh, bundle.mjs --smp).
