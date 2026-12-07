@@ -440,6 +440,22 @@ console.log(stdout.trim());
 			(e: unknown) => e instanceof sdk.BootError && e.stage === "download" && e.message === "aborted");
 	});
 
+	test("loadKernelModule() refuses an HTML page in place of the kernel (a dev server's fallback, Vite's dep optimizer) with an error that says so", async (t) => {
+		const page = "﻿\n  <!doctype html><html><body></body></html>\n";
+		const isPage = (hint: RegExp) => (e: unknown) => e instanceof sdk.BootError && e.stage === "download" && /an HTML page, not the kernel/.test(e.message) && hint.test(e.message);
+		for (const smp of [false, true]) {
+			await assert.rejects(sdk.loadKernelModule(new Response(page, { headers: { "content-type": "text/html" } }), { smp }), isPage(/file it does not have/));
+			await assert.rejects(sdk.loadKernelModule(new TextEncoder().encode(page), { smp }), isPage(/^The kernel's bytes are/));
+		}
+		// What Vite's dev server before Vite 8 answers for the kernel next to its pre-bundled copy of the package.
+		const http = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end(page));
+		await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+		t.after(() => http.close());
+		const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/node_modules/.vite/deps/unkernel.wasm`;
+		for (const smp of [false, true])
+			await assert.rejects(sdk.loadKernelModule(url, { smp }), isPage(/^http:\S+\/\.vite\/deps\/unkernel\.wasm is an HTML page, not the kernel: .*optimizeDeps\.exclude/));
+	});
+
 	test("loadKernelModule() and loadBytes() read file: URLs and paths from disk; one Module boots several kernels, inline and in a worker, the SMP one on 2 CPUs", async (t) => {
 		const url = testKernel ? pathToFileURL(testKernel) : bundledKernelUrl;
 		const up = await sdk.loadKernelModule(url);
