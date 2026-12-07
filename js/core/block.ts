@@ -1051,8 +1051,9 @@ export interface HttpBaseOptions {
 	 * whose edge nodes give one file different validators: GitHub Pages'
 	 * ETag is its unpack time, which can differ by a second between nodes,
 	 * so a range from another node failed although its bytes were the same.
-	 * A changed image of the same size then goes unnoticed, and the image's
-	 * identity (snapshots, saved overlays) leaves the validator out.
+	 * A changed image of the same size then goes unnoticed (safe when the
+	 * URL names one build, such as a content hash in the file name), and the
+	 * image's identity (snapshots, saved overlays) leaves the validator out.
 	 * Default false.
 	 */
 	ignoreValidator?: boolean;

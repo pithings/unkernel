@@ -2061,11 +2061,13 @@ parts that are easy to get wrong.
   directly, read-only). `HttpBase` with `strict` refuses a range whose
   total size or ETag (or Last-Modified) differs from what `open()` saw,
   so a changed image fails reads instead of mixing two images.
-  `ignoreValidator` (also in the `http` spec; #239) drops the validator
-  from every check, strict or not, and from the identity, and leaves the
-  HTTP cache in its default mode: for hosts whose edge nodes disagree on
-  a file's ETag (GitHub Pages: its unpack time, a second apart between
-  nodes). Only the size then tells a changed image.
+  `ignoreValidator` (also in the `http` spec and `openDistroDisk()`; #239)
+  drops the validator from every check, strict or not, and from the
+  identity, and leaves the HTTP cache in its default mode: for hosts
+  whose edge nodes disagree on a file's ETag (GitHub Pages: its unpack
+  time, a second apart between nodes). Only the size then tells a
+  changed image, so it is safe with a URL that names one build (a
+  content hash in the file name).
 - `HttpBase` `prefetch` (default: the image's distro header, distro.ts;
   a number overrides it, `false` turns it off; the `http` spec's and
   `openDistroDisk()`'s `prefetch`): `open()` starts one streaming request
