@@ -309,11 +309,29 @@ jobs:
           ls -l vendor/build/bundle/unkernel.wasm vendor/build/initramfs/base.cpio vendor/build/initramfs/base-test.cpio
           sha256sum vendor/build/bundle/unkernel.wasm
 
+      # RAF: caching also the distro for speeding up release process
+      - name: Cache key files
+        id: distro-key
+        run: |
+          bundle="$(sha256sum vendor/build/bundle/unkernel.wasm | cut -d' ' -f1)"
+          echo "bundle=$bundle" >> "$GITHUB_OUTPUT"
+
+      - name: Restore distro build
+        id: distro-out
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/distro
+          key: distro-out-${{ runner.os }}-${{ steps.distro-key.outputs.bundle }}-${{ hashFiles('guest/**') }}
+          restore-keys: |
+            distro-out-${{ runner.os }}-${{ steps.distro-key.outputs.bundle }}-
+
       # alpine.erofs and debian.erofs (and .ext4, not released), their ids
       # and distros.json, after the base bundle: the Debian image boots on it
       # to make apt's source cache, and distros.json takes its ABI and base
       # id from it. Network only for the pinned downloads.
       - name: Build the distro images
+        if: steps.distro-out.outputs.cache-hit != 'true'
         run: |
           echo "Building distro build with parallel jobs (info)"
           JOBS="$(nproc)" kernel/build.sh distro 2>&1 | tee distro.log
@@ -341,6 +359,15 @@ jobs:
             }
             console.log(`ok: abi ${j.abi}, ${j.base}, ${j.distros.map((d) => `${d.file} ${d.image}`).join(", ")}`);
           '
+
+      # RAF: caching the distro for speeding up release process
+      - name: Save distro build
+        if: steps.distro-out.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/distro
+          key: ${{ steps.distro-out.outputs.cache-primary-key }}
 
       # The guest GL renderer the package carries (dist/virgl.mjs and
       # virgl.wasm): emscripten and virglrenderer, both pinned (gl/wasm/pins.sh;
