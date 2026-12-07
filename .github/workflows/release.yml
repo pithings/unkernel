@@ -59,6 +59,10 @@ on:
         description: Tag this commit v<version>-<YYMMDD>-<commit> and publish a GitHub release (unchecked = smoke run)
         type: boolean
         default: true
+      smoke_tests:
+        description: Run smoke tests for an internal build (releases always run them)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -79,12 +83,14 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       release: ${{ steps.check.outputs.release }}
+      smoke_tests: ${{ steps.check.outputs.smoke_tests }}
     steps:
       - name: Refuse refs that are not main or a tag on main; pick the version
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_INPUT: ${{ inputs.release }}
+          SMOKE_TESTS_INPUT: ${{ inputs.smoke_tests }}
         run: |
           case "$GITHUB_REF" in
           refs/heads/main)
@@ -95,6 +101,11 @@ jobs:
             # like 0123456 is fine, and same-base versions sort by date.
             version="$base-$date-${GITHUB_SHA::7}"
             release="${RELEASE_INPUT:-true}"
+            if [ "$release" = true ]; then
+              smoke_tests=true
+            else
+              smoke_tests="${SMOKE_TESTS_INPUT:-false}"
+            fi
             if [ "$release" = true ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --silent 2>/dev/null; then
               echo "::error::tag v$version exists already: this commit has been released"
               exit 1
@@ -109,6 +120,7 @@ jobs:
             esac
             version="${GITHUB_REF_NAME#v}"
             release=true
+            smoke_tests=true
             ;;
           *) echo "::error::releases run only from main or a v* tag on main, not $GITHUB_REF"; exit 1 ;;
           esac
@@ -118,7 +130,8 @@ jobs:
             { echo "::error::$version is not a semver version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
-          echo "ok: $GITHUB_REF ($GITHUB_SHA), $([ "$release" = true ] && echo "release" || echo "smoke run") of $version"
+          echo "smoke_tests=$smoke_tests" >> "$GITHUB_OUTPUT"
+          echo "ok: $GITHUB_REF ($GITHUB_SHA), $([ "$release" = true ] && echo "release" || echo "internal build"), smoke tests $([ "$smoke_tests" = true ] && echo "enabled" || echo "skipped"), version $version"
 
   build:
     name: Build and smoke-test
@@ -359,17 +372,20 @@ jobs:
       # The kernel tests boot the base bundle's kernel with base-test.cpio
       # (no distro image): the test program is PID 1.
       - name: kwtest (JIT)
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           node js/cli.ts --timeout 600 --kernel vendor/build/bundle/unkernel.wasm --initrd base-test \
             --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee kwtest.log
           grep -q 'kwtest: 0 failure(s)' kwtest.log
       - name: kwtest (no JIT)
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           node js/cli.ts --timeout 900 --no-jit --kernel vendor/build/bundle/unkernel.wasm --initrd base-test \
             --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee kwtest.log
           grep -q 'kwtest: 0 failure(s)' kwtest.log
 
       - name: kwtest (SMP, 2 CPUs)
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           node js/cli.ts --timeout 900 --smp 2 --kernel vendor/build/bundle/unkernel.wasm --initrd base-test \
             --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee kwtest.log
@@ -378,6 +394,7 @@ jobs:
       # The arm64 user ABI without a libc (guest/src/test/abitest.c), on the
       # UP kernel and on the SMP kernel with 2 CPUs.
       - name: abitest (UP, SMP)
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           for cpus in 1 2; do
             node js/cli.ts --timeout 300 --smp "$cpus" --kernel vendor/build/bundle/unkernel.wasm --initrd base-test \
@@ -386,15 +403,18 @@ jobs:
           done
 
       - name: Typecheck
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           pnpm typecheck
           pnpm typecheck:web
       - name: Kernel patch tests
+        if: needs.guard.outputs.smoke_tests == 'true'
         env:
           KPATCH_UP: vendor/build/kernel/vmlinux32.wasm
           KPATCH_SMP: vendor/build/kernel-smp/vmlinux32.wasm
         run: pnpm test:kpatch
       - name: SDK unit tests
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           pnpm test:tty
           pnpm test:http
@@ -403,6 +423,7 @@ jobs:
       # The base bundle with each image (createKernel({ distro })): boot,
       # the root overlay on a data disk, snapshots.
       - name: Distro tests
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: pnpm test:distro
 
       - name: Build the package
@@ -419,6 +440,7 @@ jobs:
       # as the sources, plus the packaging (its distro tests read
       # vendor/build/distro/alpine.erofs).
       - name: Test the built package
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           node dist/cli.mjs --timeout 600 --kernel dist/unkernel.wasm --initrd vendor/build/initramfs/base-test.cpio \
             --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee kwtest.log
