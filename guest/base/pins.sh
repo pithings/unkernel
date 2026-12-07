@@ -11,3 +11,6 @@ BUSYBOX_STATIC_SHA256=677be92640c267bb276d96701dbda9c771fcfea7a08a8b7b43d3b2c67e
 BUSYBOX_WGET_ARCHIVE="busybox-aarch64-linux.tar.xz"
 BUSYBOX_WGET_URL="https://github.com/pkgforge-dev/busybox-static/releases/download/1.38.0/busybox-aarch64-linux.tar.xz"
 BUSYBOX_WGET_SHA256=073731479e894d78c44c5fd37d2fcb7915d36fb4c31b370d08b85ceed142453b
+CA_BUNDLE_FILE="cacert.pem"
+CA_BUNDLE_URL="https://curl.se/ca/cacert.pem"
+CA_BUNDLE_SHA256=e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12
