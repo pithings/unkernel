@@ -2595,6 +2595,40 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		assert.equal((await vm2.exited).code, 0);
 	});
 
+	test("snapshot() restored with a host directory mount served from another directory: the mount's root and a shell's working directory there work",
+		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+		const a = mkdtempSync(path.join(tmpdir(), "unkernel-api-")), b = mkdtempSync(path.join(tmpdir(), "unkernel-api-"));
+		t.after(() => (rmSync(a, { recursive: true, force: true }), rmSync(b, { recursive: true, force: true })));
+		writeFileSync(path.join(a, "a.txt"), "");
+		writeFileSync(path.join(b, "b.txt"), "");
+		const vm = await boot(t, { log: () => {}, mounts: { "/mnt/h": nodeFs(a) } });
+		assert.ok(vm instanceof sdk.KernelInstance);
+		const s = screen(vm);
+		await s.waitFor(PROMPT);
+		await vm.exec("true"); // createKernel's mounts are done
+		assert.equal((await vm.exec("ls", ["/mnt/h"])).stdout, "a.txt\n");
+		// The shell's working directory is the mount's root across the snapshot.
+		vm.write("cd /mnt/h && while [ ! -e /tmp/go ]; do usleep 20000; done; ls >/tmp/cwd.out 2>&1; echo done >/tmp/done\n");
+		await new Promise((r) => setTimeout(r, 300));
+		const snap = sdk.decodeSnapshot(sdk.encodeSnapshot(await vm.snapshot({ stop: true })));
+		const vm2 = await boot(t, { log: () => {}, restore: snap, mounts: { "/mnt/h": nodeFs(b) } });
+		assert.ok(vm2 instanceof sdk.KernelInstance);
+		await new Promise((r) => setTimeout(r, 1200)); // past the guest's 1 s attribute cache
+		const r = await vm2.exec("sh", ["-c", "ls /mnt/h 2>&1 && cd /mnt/h 2>&1 && echo new > n.txt 2>&1 && ls 2>&1"]);
+		assert.equal(r.stdout, "b.txt\nb.txt\nn.txt\n");
+		assert.equal(readFileSync(path.join(b, "n.txt"), "utf8"), "new\n");
+		await vm2.exec("touch", ["/tmp/go"]);
+		let out = "";
+		for (let i = 0; !/done/.test(out); i++) {
+			if (i > 100) assert.fail(`the shell did not finish: ${out}`);
+			await new Promise((r) => setTimeout(r, 50));
+			out = (await vm2.exec("sh", ["-c", "cat /tmp/done 2>/dev/null; true"])).stdout;
+		}
+		assert.equal((await vm2.exec("cat", ["/tmp/cwd.out"])).stdout, "b.txt\nn.txt\n");
+		vm2.write("poweroff\n");
+		assert.equal((await vm2.exited).code, 0);
+	});
+
 	test("worker mode: snapshot({ commit }) keeps host file systems, and a process's open file on them, resumed in a worker; refused without commit",
 		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
 		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-api-"));

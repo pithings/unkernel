@@ -30,7 +30,7 @@
 // - Names are UTF-8: a name that is not (in a walk, create, rename, ...)
 //   is answered EILSEQ, never decoded lossily, so two names cannot alias.
 // - Inode numbers (qid.path) are the backend's (dev, ino), else a hash of
-//   the path. qid.version is the backend's `version`, else from mtime and
+//   the path; the export root's is always the hash (inode()). qid.version is the backend's `version`, else from mtime and
 //   size; 0 makes the guest read the file uncached (computed files).
 // - A fid holds the path it was walked to, and the backend resolves that
 //   path one name at a time. A name is only below the export while every
