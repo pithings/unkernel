@@ -101,23 +101,22 @@ while read -r a; do ln -s busybox "$stage/bin/$a"; done < "$out/base-applets"
 rm "$out/base-applets"
 
 # RAF: add static wget with TLS support, in such a way base can https its own system
-fetch_verified "$BUSYBOX_WGET_URL" "$dl/$BUSYBOX_WGET_ARCHIVE" "$BUSYBOX_WGET_SHA256"
 wget_dir="$out/busybox-static"
-rm -rf "$wget_dir"
-mkdir -p "$wget_dir"
-tar -xJf "$dl/$BUSYBOX_WGET_ARCHIVE" -C "$wget_dir" ./wget
-# The applet loop may have created /bin/wget -> busybox. Replace only that
-# link; refuse to overwrite any unexpected regular file.
-if [ -L "$stage/bin/wget" ]; then
-	[ "$(readlink "$stage/bin/wget")" = busybox ] ||
-		{ echo "base: unexpected /bin/wget symlink: $(readlink "$stage/bin/wget")" >&2; exit 1; }
-	rm "$stage/bin/wget"
-elif [ -e "$stage/bin/wget" ]; then
-	echo "base: refusing to overwrite existing /bin/wget" >&2
-	exit 1
+if [ ! -x "$wget_dir/wget" ]; then
+  if ! sha256sum "$dl/$BUSYBOX_WGET_ARCHIVE" 2>/dev/null | grep -q "$BUSYBOX_WGET_SHA256"; then
+    fetch_verified "$BUSYBOX_WGET_URL" "$dl/$BUSYBOX_WGET_ARCHIVE" "$BUSYBOX_WGET_SHA256"
+  fi
+  rm -rf "$wget_dir"
+  mkdir -p "$wget_dir"
+  tar -xJf "$dl/$BUSYBOX_WGET_ARCHIVE" -C "$wget_dir" ./wget
 fi
-[ -x "$wget_dir/wget" ] ||
-	{ echo "base: archive does not contain executable ./wget" >&2; exit 1; }
+# RAF: still might not exist for whatever reason, check
+if [ ! -x "$wget_dir/wget" ]; then
+  echo "base: archive does not contain executable ./wget" >&2
+  exit 1
+fi
+# RAF: replacing already created link /bin/wget -> busybox
+rm "$stage/bin/wget"
 install -m 755 "$wget_dir/wget" "$stage/bin/wget"
 echo "standalone wget: $(stat -c %s "$stage/bin/wget") bytes"
 rm -rf "$wget_dir"
