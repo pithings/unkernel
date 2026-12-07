@@ -428,13 +428,13 @@ their GC runs, and a module costs more memory than the GC is told about
 (JavaScriptCore counts the kernel's wasm memory in its heap, so with 512
 MiB of RAM it waits for about 3 GB of further allocation; V8 in Chromium
 waits for about as much as the external memory it holds; Node for 64
-MiB). So `jit.ts` tracks modules with a FinalizationRegistry, on their
-instances: SpiderMonkey's instance does not keep its Module object alive,
-so a registered Module is collected while its code is still in the table
-(#28). While 256 or
-more freed modules are uncollected (`RETAINED_NUDGE`), it allocates and
-detaches an ArrayBuffer on every compile (not on a free, which is outside
-the compile window). The nudge starts at 64 MiB, doubles up to 4 GiB
+MiB). So `jit.ts` tracks modules with a FinalizationRegistry on their
+instances, which the table's functions keep alive until a free
+(SpiderMonkey's instance does not keep its Module object alive, so a
+Module can be collected while its code is still in the table). While 256
+or more freed modules are uncollected (`RETAINED_NUDGE`), it allocates
+and detaches an ArrayBuffer on every compile (not on a free, which is
+outside the compile window). The nudge starts at 64 MiB, doubles up to 4 GiB
 whenever nudges have seen no collection for 250 ms, and halves when an
 allocation fails. At 2048 uncollected (`RETAINED_LIMIT`) it refuses
 compiles, and kwemu interprets those blocks. Measured 2026-11-13: a
