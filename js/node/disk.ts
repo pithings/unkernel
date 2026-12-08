@@ -70,7 +70,7 @@ export class FileDisk implements BlockDevice {
 		if (!readOnly) {
 			try {
 				const j = JSON.parse(fs.readFileSync(this.sidecar, "utf8")) as { uid?: unknown; gen?: unknown };
-				if (typeof j.uid === "string" && Number.isSafeInteger(j.gen)) {
+				if (typeof j?.uid === "string" && Number.isSafeInteger(j.gen)) {
 					this.uid = j.uid;
 					this.gen = j.gen as number;
 				}
@@ -83,10 +83,10 @@ export class FileDisk implements BlockDevice {
 		return `${this.path}.kwsnap`;
 	}
 
-	#writeSidecar(): void {
+	#writeSidecar(gen: number): void {
 		const fd = fs.openSync(this.sidecar, "w");
 		try {
-			fs.writeSync(fd, JSON.stringify({ uid: this.uid, gen: this.gen }) + "\n");
+			fs.writeFileSync(fd, JSON.stringify({ uid: this.uid, gen }) + "\n");
 			fs.fdatasyncSync(fd);
 		} finally {
 			fs.closeSync(fd);
@@ -104,7 +104,7 @@ export class FileDisk implements BlockDevice {
 		if (!this.readOnly) {
 			this.flush();
 			this.uid ??= randomBytes(16).toString("hex");
-			this.#writeSidecar();
+			this.#writeSidecar(this.gen);
 			this.#sealed = true;
 		}
 		return { state: this.snapshotState(), done: Promise.resolve() };
@@ -129,9 +129,9 @@ export class FileDisk implements BlockDevice {
 	write(off: number, views: Uint8Array[]): void {
 		if (this.#sealed) {
 			// A new generation, durable before the data it covers.
-			this.#sealed = false;
+			if (this.uid !== undefined) this.#writeSidecar(this.gen + 1);
 			this.gen++;
-			if (this.uid !== undefined) this.#writeSidecar();
+			this.#sealed = false;
 		}
 		for (const v of views) {
 			writeAt(this.fd, v, off);

@@ -54,8 +54,8 @@ parts that are easy to get wrong.
   each entry (not a shared chunk) computes
   `new URL("./unkernel.wasm", import.meta.url)`, and that `dist/node.mjs`
   and `dist/cli.mjs` compute the package root (`new URL("..",
-  import.meta.url)`, for `fetchDistro()`) themselves. `dist/web.mjs` (not a
-  chunk) computes `new URL("./virgl.mjs", import.meta.url)`, no entry
+  String(import.meta.url))`, for `fetchDistro()`) themselves. `dist/web.mjs`
+  (not a chunk) computes `new URL("./virgl.mjs", import.meta.url)`, no entry
   imports `virgl.mjs` statically (only `createKernel({ gl })` imports it,
   by that URL), `dist/web.mjs` computes `new URL("./virgl.wasm",
   import.meta.url)` too, which it hands to virgl.mjs (`locateFile`) so
@@ -770,7 +770,16 @@ parts that are easy to get wrong.
   performance.now() - epochMs`, is CPU 0's (one clock across Node's
   threads: a worker's value never ran ahead of the main thread's,
   2026-11-16). In worker mode the kernel worker starts the CPU threads
-  itself (`ServeKernelOptions.spawnCpu`). Exit terminates them.
+  itself (`ServeKernelOptions.spawnCpu`). The first `wasm_cpu_start`
+  also starts the threads of the CPUs after it, which instantiate the
+  module and wait on their `CpuInit.go` (a SharedArrayBuffer: the flag,
+  then the idle task) for their turn: the kernel brings its CPUs up one
+  after another, and a thread takes tens of milliseconds to start (about
+  75 ms for a Node worker from source, 2026-12-04). One that fails while
+  it waits (no JSPI in a worker) sets the flag to 2 instead of stopping
+  CPU 0; the host drops it and starts that CPU afresh at its turn (the
+  kernel may never ask: `maxcpus=`). Exit terminates them, waiting ones
+  too.
 - Defaults: the SDK and the CLI boot one CPU on the calling thread (the
   kwtest and abitest runs of testing.md expect the UP kernel), except a
   restore, which takes the snapshot's CPU count. For a host that serves other work, `worker:
@@ -1488,8 +1497,10 @@ parts that are easy to get wrong.
   and answers EILSEQ for such a link target.
 - Inode numbers: qid.path is the backend's (dev, ino) (dev << 40 xor ino),
   else a 63-bit hash of the path with the top bit set, which a rename
-  changes. Readdir entries carry the same numbers (nodeFs lstats each
-  entry, so `ls -i` matches `stat`). qid.version is the backend's
+  changes. The export root always gets the hash: Linux keeps a mount's root
+  inode, so a guest restored onto another host directory keeps its root.
+  Readdir entries carry the same numbers (nodeFs lstats each entry, so
+  `ls -i` matches `stat`). qid.version is the backend's
   `FsAttr.version`, else from mtime and size; a revalidation that sees it (or
   the size or mtime) change drops the file's cached pages. 0 makes the
   guest open the file P9L_DIRECT (no page cache; `fs/9p/fid.h`), which
@@ -2136,9 +2147,9 @@ parts that are easy to get wrong.
   fails. Everything written goes to a unique name first and is renamed into
   place. Errors are `DistroFetchError` (`offline` when the
   network failed and nothing usable was cached). The package root and
-  version come from the entry's `new URL("..", import.meta.url)`. The web
-  entry has no downloader: GitHub release assets send no CORS headers, so a
-  page hosts its images and passes their URLs.
+  version come from the entry's `new URL("..", String(import.meta.url))`.
+  The web entry has no downloader: GitHub release assets send no CORS
+  headers, so a page hosts its images and passes their URLs.
 - `CowDisk` with a store loads lazily: memory holds only the blocks written
   since their last committed save. Writes to one block apply in submission
   order, so a stale fetch never overwrites a newer write.

@@ -524,7 +524,7 @@ diff --git a/mm/vmscan.c b/mm/vmscan.c
  #include <linux/freezer.h>
  #include <linux/memcontrol.h>
  #include <linux/migrate.h>
-@@ -7494,10 +7495,10 @@ static void kswapd_try_to_sleep(pg_data_t *pgdat, int alloc_order, int reclaim_o
+@@ -7499,10 +7500,10 @@ static void kswapd_try_to_sleep(pg_data_t *pgdat, int alloc_order, int reclaim_o
   * If there are applications that are active memory-allocators
   * (most normal use), this basically shouldn't matter.
   */
@@ -537,7 +537,7 @@ diff --git a/mm/vmscan.c b/mm/vmscan.c
  	pg_data_t *pgdat = (pg_data_t *)p;
  	struct task_struct *tsk = current;
  
-@@ -7519,9 +7520,21 @@ static int kswapd(void *p)
+@@ -7524,9 +7525,21 @@ static int kswapd(void *p)
  	WRITE_ONCE(pgdat->kswapd_order, 0);
  	WRITE_ONCE(pgdat->kswapd_highest_zoneidx, MAX_NR_ZONES);
  	atomic_set(&pgdat->nr_writeback_throttled, 0);
@@ -559,7 +559,7 @@ diff --git a/mm/vmscan.c b/mm/vmscan.c
  		alloc_order = reclaim_order = READ_ONCE(pgdat->kswapd_order);
  		highest_zoneidx = kswapd_highest_zoneidx(pgdat,
  							highest_zoneidx);
-@@ -7529,6 +7542,8 @@ static int kswapd(void *p)
+@@ -7534,6 +7547,8 @@ static int kswapd(void *p)
  kswapd_try_sleep:
  		kswapd_try_to_sleep(pgdat, alloc_order, reclaim_order,
  					highest_zoneidx);
