@@ -224,7 +224,7 @@ test("concurrent imports replace an incomplete Docker image cache entry", async 
 	}
 });
 
-test("Docker CLI saves through stdout and only pulls when the local arm64 image is missing", (t) => {
+test("Docker CLI saves through stdout and only pulls when the local arm64 image is missing (also Podman's Docker CLI)", (t) => {
 	const dir = mkdtempSync(join(temp, "docker-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const data = archive({ layers: [], entrypoint: [] });
@@ -246,6 +246,10 @@ case "$1 $2" in
         if [ "$3" = --platform ]; then printf '"--platform" requires API version 1.49\\n' >&2; exit 1; fi
         printf 'linux/amd64 ${id}\\n'
         ;;
+      podman)
+        if [ "$3" = --platform ]; then printf 'Error: unknown flag: --platform\\n' >&2; exit 125; fi
+        printf 'linux/arm64 ${"a".repeat(64)}\\n'
+        ;;
     esac
     exit 0
     ;;
@@ -255,7 +259,7 @@ esac
 exit 2
 `, { mode: 0o755 });
 	const module = new URL("../js/node/docker-image.ts", import.meta.url).href;
-	for (const local of ["arm64", "missing", "amd64", "legacy"]) {
+	for (const local of ["arm64", "missing", "amd64", "legacy", "podman"]) {
 		writeFileSync(log, "");
 		rmSync(state, { force: true });
 		const result = execFileSync(process.execPath, ["--input-type=module", "--eval", `
@@ -274,12 +278,14 @@ exit 2
 		assert.equal(basename(disk), `unkernel-${hash}.erofs`);
 		const inspect = "image inspect --platform linux/arm64 --format {{.Os}}/{{.Architecture}} {{.Id}} -- sample:latest";
 		const inspectAlias = inspect.replace("sample:latest", "sample:alias");
+		const inspectPlain = "image inspect --format {{.Os}}/{{.Architecture}} {{.Id}} -- sample:latest";
+		const noPlatform = local === "legacy" || local === "podman";
 		assert.deepEqual(readFileSync(log, "utf8").trimEnd().split("\n"), [
 			inspect,
-			...(local === "legacy" ? ["image inspect --format {{.Os}}/{{.Architecture}} {{.Id}} -- sample:latest"] : []),
+			...(noPlatform ? [inspectPlain] : []),
 			...(local === "missing" || local === "amd64" ? ["pull --platform linux/arm64 -- sample:latest", inspect] : []),
-			local === "legacy" ? "image save -- sample:latest" : "image save --platform linux/arm64 -- sample:latest",
-			...(local === "legacy" ? [] : [inspect]),
+			noPlatform ? "image save -- sample:latest" : "image save --platform linux/arm64 -- sample:latest",
+			...(local === "legacy" ? [] : [noPlatform ? inspectPlain : inspect]),
 			...(local === "arm64" ? [inspectAlias, inspectAlias] : []),
 		]);
 	}

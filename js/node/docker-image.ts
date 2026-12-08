@@ -273,8 +273,10 @@ async function inspectDockerImage(image: string, platform: string[]): Promise<{ 
 	try {
 		const { stdout } = await execDocker("docker", ["image", "inspect", ...platform, "--format", "{{.Os}}/{{.Architecture}} {{.Id}}", "--", image]);
 		const [osArch, id] = stdout.trim().split(/\s+/);
-		if (!osArch || !id || !/^sha256:[0-9a-f]{64}$/.test(id)) throw new Error(`Docker returned an invalid image ID for ${image}`);
-		return { platform: osArch, id };
+		// Podman's Docker CLI prints the ID without the sha256: prefix.
+		const hex = /^(?:sha256:)?([0-9a-f]{64})$/.exec(id ?? "")?.[1];
+		if (!osArch || !hex) throw new Error(`Docker returned an invalid image ID for ${image}`);
+		return { platform: osArch, id: hex };
 	} catch (e) {
 		const err = e as NodeJS.ErrnoException & { stderr?: string };
 		if (err.code === "ENOENT") throw new Error("Docker CLI not found; install Docker or use --image-tar with a saved archive", { cause: e });
@@ -361,7 +363,7 @@ async function dockerInput(ref: string, exportPath: () => string): Promise<Image
 	}
 	if (local?.platform !== dockerPlatform) return archiveInput(await save());
 	const { id } = local;
-	return { kind: "docker", id: id.slice("sha256:".length), readArchive: async () => {
+	return { kind: "docker", id, readArchive: async () => {
 		const archive = await save();
 		if ((await inspectDockerImage(image, platform))?.id !== id) throw new Error(`Docker tag changed while exporting ${image}; retry the import`);
 		return archive;
