@@ -16,6 +16,9 @@
 //
 // Backends (all share one interface, BlockDevice):
 //   * FileDisk (node/disk.ts): a disk image file, pread/pwrite (Node).
+//   * OpfsDisk (opfs-disk.ts): a disk in a directory of extent files with
+//     synchronous handles (OPFS in a dedicated worker, web/opfs.ts), no
+//     write cache, as FileDisk.
 //   * CowDisk: copy-on-write overlay (4 KiB blocks) over a read-only base.
 //     Without a store the overlay lives in memory. With a store (IdbStore
 //     in web/disk.ts keeps it in IndexedDB) it is persisted and loaded
@@ -52,7 +55,8 @@ export const IRQ_BLOCK = 3;
 const OP_READ = 0, OP_WRITE = 1, OP_FLUSH = 2, OP_DISCARD = 3, OP_WRITE_ZEROES = 4;
 export const F_RO = 1, F_FLUSH = 2, F_DISCARD = 4, F_WRITE_ZEROES = 8;
 const EIO = 5, EROFS = 30, ENODEV = 19, EOPNOTSUPP = 95;
-const MAX_DEVS = 16;
+/** The most disks the kernel takes (KWBLK_MAX_DEVS): /dev/wda to /dev/wdp. */
+export const MAX_DEVS = 16;
 
 // struct kwblk_req (packed): dev u32 @0, op u32 @4, sector u64 @8, bytes u64 @16,
 // nr_segs u32 @24, status s32 @28, segs[] {addr u64, len u64} @32.
@@ -83,7 +87,7 @@ export interface BlockDevice {
 	writeZeroes?(off: number, len: number): MaybePromise<unknown>;
 	/**
 	 * Flushes reach storage that outlives the host process or page (a file,
-	 * IndexedDB). Kernel.requestSync() waits only for such disks, which must
+	 * IndexedDB, OPFS). Kernel.requestSync() waits only for such disks, which must
 	 * also provide flushSeq and whenFlushed.
 	 */
 	readonly persistent?: boolean;
@@ -788,8 +792,8 @@ export class CowDisk implements BlockDevice {
 	/** Block b becomes all zeros. */
 	#zero(b: number): void {
 		this.#dropAhead(b);
-		const cur = this.mem.get(b);
-		if (this.base.zero && !this.stored.has(b) && !(cur && this.frozen.has(cur))) {
+		// An earlier version of a resident block may still be on its way to the store.
+		if (this.base.zero && !this.stored.has(b) && !(this.saving && this.mem.has(b))) {
 			// Already zeros in the base and not being saved: nothing to store or delete.
 			this.mem.delete(b);
 			this.dirty.delete(b);
@@ -989,7 +993,7 @@ export interface DistroHeader {
 	size: number;
 	/** Bytes from the start of the image that a boot reads (= size: the whole image; 0: no hint). */
 	prefetch: number;
-	/** The end of what to fetch in the background once the boot is done, [prefetch, background): the warm set (0: none). */
+	/** The end of the warm set, [prefetch, background), fetched in the background once the guest first reads in it (0: none). */
 	background: number;
 	/** The distro's name (/usr/lib/kw-distro) and image id (/usr/lib/kw-image). */
 	distro: string;
@@ -998,11 +1002,20 @@ export interface DistroHeader {
 
 const HEADER_MAGIC = "KWDISTRO";
 
-/** The total size in a 206 response's Content-Range. */
-const totalOf = (r: Response): number | undefined => {
-	const m = /\/(\d+)\s*$/.exec(r.headers.get("content-range") ?? "");
-	return m ? Number(m[1]) : undefined;
-};
+/**
+ * The total size in a 206 response to a Range request for [start, end),
+ * after checking that its Content-Range is that interval (cut at the end of
+ * the image), so that no other part of the image is kept as this one.
+ */
+function rangeSize(r: Response, start: number, end: number, url: string): number {
+	const header = r.headers.get("content-range");
+	const m = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(header ?? "");
+	const size = Number(m?.[3]);
+	if (r.status === 206 && m && Number.isSafeInteger(size) && size > start &&
+		Number(m[1]) === start && Number(m[2]) === Math.min(end, size) - 1) return size;
+	void r.body?.cancel().catch(() => {});
+	throw new Error(`${url}: range ${start}-${end - 1}: HTTP ${r.status}, Content-Range ${header ?? "missing"}`);
+}
 
 /** The distro header at offset 0 of an image, or null (none, another version, or another size than `size`). */
 export function readDistroHeader(head: Uint8Array, size?: number): DistroHeader | null {
@@ -1042,6 +1055,19 @@ export interface HttpBaseOptions {
 	 */
 	strict?: boolean;
 	/**
+	 * Hold ranges to the image's size only, never to the ETag or
+	 * Last-Modified open() saw, also with `strict` (which then checks the
+	 * size alone), and use the HTTP cache in its default mode. For hosts
+	 * whose edge nodes give one file different validators: GitHub Pages'
+	 * ETag is its unpack time, which can differ by a second between nodes,
+	 * so a range from another node failed although its bytes were the same.
+	 * A changed image of the same size then goes unnoticed (safe when the
+	 * URL names one build, such as a content hash in the file name), and the
+	 * image's identity (snapshots, saved overlays) leaves the validator out.
+	 * Default false.
+	 */
+	ignoreValidator?: boolean;
+	/**
 	 * Fetch the first `prefetch` bytes right after open(), in one streaming
 	 * request (the image's size: one plain GET of the whole image, which
 	 * HTTP caches keep). Reads inside it wait for its bytes instead of
@@ -1052,10 +1078,9 @@ export interface HttpBaseOptions {
 	prefetch?: number | false;
 	/**
 	 * Then fetch [prefetch, background) in the background (the warm set:
-	 * what the first commands after the boot read): once the prefetch has
-	 * settled, the image has been read from (the guest runs: an image is
-	 * often opened while its kernel still loads) and then neither read nor
-	 * requested for a second (the boot is done),
+	 * the files of a command a user may run next, Debian's apt): once the
+	 * prefetch has settled and the guest has first read in that range (it
+	 * runs one of them; a guest that never does fetches none of it),
 	 * in sequential streamed pieces of `maxRequest` bytes, one at a time, so
 	 * a read waits at most for its own bytes of the piece in flight and
 	 * fetches chunks of a later piece itself. Not with the browser's Save-Data
@@ -1078,7 +1103,7 @@ export interface HttpBaseStats {
 	prefetch: number;
 	prefetchBytes: number;
 	prefetchState: "none" | "running" | "done" | "failed";
-	/** The background tier [prefetch, background) fetched after the boot settles: its end (0: none), the bytes it brought, and how it went. */
+	/** The background tier [prefetch, background), fetched once the guest reads in it: its end (0: none), the bytes it brought, and how it went (waiting: for that read). */
 	background: number;
 	backgroundBytes: number;
 	backgroundState: "none" | "waiting" | "running" | "done" | "failed" | "skipped";
@@ -1097,8 +1122,8 @@ export class HttpBase implements DiskBase {
 	chunks: Map<number, Uint8Array> = new Map();
 	/** Chunk index -> fetch in flight (a prefetched chunk: until its bytes arrived). */
 	pending: Map<number, Promise<void>> = new Map();
-	/** read() calls so far (the background tier waits for the first, then for a second without one). */
-	#reads = 0;
+	/** The background tier's chunks [c0, c1) and what starts it, until the first read in them (HttpBaseOptions.background). */
+	#warm: { c0: number; c1: number; go: () => void } | null = null;
 	stats: HttpBaseStats = {
 		requests: 0, bytes: 0, lazyRequests: 0, prefetch: 0, prefetchBytes: 0, prefetchState: "none",
 		background: 0, backgroundBytes: 0, backgroundState: "none", aheadRequests: 0, aheadBytes: 0,
@@ -1115,23 +1140,22 @@ export class HttpBase implements DiskBase {
 	 * prefetch, if any, starts (see HttpBaseOptions.prefetch), and the
 	 * background tier waits for its turn (HttpBaseOptions.background).
 	 */
-	static async open(url: string, { chunkSize = 256 * 1024, maxRequest = 4 * 1024 * 1024, readAhead = 4 * 1024 * 1024, strict = false, prefetch, background, log }: HttpBaseOptions = {}): Promise<HttpBase> {
+	static async open(url: string, { chunkSize = 256 * 1024, maxRequest = 4 * 1024 * 1024, readAhead = 4 * 1024 * 1024, strict = false, ignoreValidator = false, prefetch, background, log }: HttpBaseOptions = {}): Promise<HttpBase> {
 		// The one request that asks the server (a cached copy is revalidated):
 		// its validator is what every later, cached response is held to.
 		const r = await fetch(url, { headers: { range: `bytes=0-${chunkSize - 1}` }, cache: "no-cache" });
 		if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-		const cr = r.headers.get("content-range");
-		const m = cr && /\/(\d+)\s*$/.exec(cr);
-		if (r.status !== 206 || !m) {
+		if (r.status !== 206) {
 			void r.body?.cancel().catch(() => {});
 			throw new Error(`${url}: server does not support Range requests`);
 		}
+		const size = rangeSize(r, 0, chunkSize, url);
 		const head = new Uint8Array(await r.arrayBuffer());
 		const b = new HttpBase();
 		b.url = url;
-		b.size = Number(m[1]);
+		b.size = size;
 		if (log) b.log = log;
-		const validator = r.headers.get("etag") ?? r.headers.get("last-modified") ?? "";
+		const validator = ignoreValidator ? "" : r.headers.get("etag") ?? r.headers.get("last-modified") ?? "";
 		b.identity = `${url} ${b.size} ${validator}`;
 		if (strict) b.validator = validator;
 		b.#seen = validator;
@@ -1140,14 +1164,8 @@ export class HttpBase implements DiskBase {
 		b.#aheadMax = readAhead ? Math.max(1, Math.floor(readAhead / chunkSize)) : 0;
 		b.stats.requests++;
 		b.stats.bytes += head.length;
-		if (head.length === Math.min(chunkSize, b.size)) {
-			let c0 = head;
-			if (c0.length < chunkSize) {
-				c0 = new Uint8Array(chunkSize);
-				c0.set(head);
-			}
-			b.chunks.set(0, c0);
-		}
+		// A body of another length than its Content-Range is not kept (read again lazily).
+		if (head.length === Math.min(chunkSize, b.size)) b.#put(0, head);
 		b.header = readDistroHeader(head, b.size);
 		const n = prefetch === false ? 0 : Math.min(b.size, Math.max(0, prefetch ?? b.header?.prefetch ?? 0));
 		const boot = n > 0 ? b.#prefetch(n, validator) : Promise.resolve();
@@ -1158,9 +1176,13 @@ export class HttpBase implements DiskBase {
 	}
 
 	read(off: number, len: number): MaybePromise<Uint8Array> {
-		this.#reads++;
 		const cs = this.chunkSize;
 		const c0 = Math.floor(off / cs), c1 = Math.floor((off + len - 1) / cs);
+		const w = this.#warm;
+		if (w && c1 >= w.c0 && c0 < w.c1) {
+			this.#warm = null;
+			w.go();
+		}
 		const waits: Promise<void>[] = [];
 		let runStart = -1, miss = -1;
 		const flushRun = (end: number) => {
@@ -1298,9 +1320,7 @@ export class HttpBase implements DiskBase {
 			if (ahead) this.stats.aheadRequests++;
 			else this.stats.lazyRequests++;
 			const r = await this.#get({ range: `bytes=${start}-${end - 1}` }, (r) => {
-				if (r.status !== 206) throw new Error(`${this.url}: ${what}: HTTP ${r.status}`);
-				if (this.validator !== null || this.#seen)
-					this.#check(r, totalOf(r) ?? -1, what, this.validator ?? this.#seen);
+				this.#check(r, rangeSize(r, start, end, this.url), what, this.validator ?? this.#seen);
 			});
 			if (!r.body) throw new Error(`${this.url}: ${what}: no response body`);
 			reader = r.body.getReader();
@@ -1365,10 +1385,9 @@ export class HttpBase implements DiskBase {
 
 	/**
 	 * The background tier (HttpBaseOptions.background): [from, to) once
-	 * `boot` (the prefetch) has settled, the first read() has come and then
-	 * no read() and no request for a second, in pieces of maxChunks chunks,
-	 * one after the other. A failed
-	 * piece ends it (what is left is read lazily).
+	 * `boot` (the prefetch) has settled and a read() has asked for a chunk
+	 * of it, in pieces of maxChunks chunks, one after the other, from
+	 * `from`. A failed piece ends it (what is left is read lazily).
 	 */
 	async #background(from: number, to: number, validator: string, boot: Promise<void>): Promise<void> {
 		this.stats.background = to;
@@ -1377,14 +1396,9 @@ export class HttpBase implements DiskBase {
 			this.stats.backgroundState = "skipped";
 			return;
 		}
+		const cs = this.chunkSize;
+		await new Promise<void>((go) => { this.#warm = { c0: Math.floor(from / cs), c1: Math.ceil(to / cs), go }; });
 		await boot;
-		const nap = (ms: number) => new Promise<void>((r) => (setTimeout(r, ms) as unknown as { unref?: () => void }).unref?.());
-		while (!this.#reads) await nap(250);
-		for (let seen = this.stats.requests + this.#reads, quiet = 0; quiet < 1000;) {
-			await nap(250);
-			const now = this.stats.requests + this.#reads;
-			if (now !== seen || this.pending.size) { seen = now; quiet = 0; } else quiet += 250;
-		}
 		this.stats.backgroundState = "running";
 		const piece = this.maxChunks * this.chunkSize;
 		try {
@@ -1439,8 +1453,7 @@ export class HttpBase implements DiskBase {
 					const len = r.headers.get("content-encoding") ? null : r.headers.get("content-length");
 					this.#check(r, len === null ? undefined : Number(len), "GET", validator);
 				} else {
-					if (r.status !== 206) throw new Error(`HTTP ${r.status}`);
-					this.#check(r, totalOf(r) ?? -1, `${what} ${from}-${to - 1}`, validator);
+					this.#check(r, rangeSize(r, from, to, this.url), `${what} ${from}-${to - 1}`, validator);
 				}
 			});
 			if (!r.body) throw new Error("no response body");

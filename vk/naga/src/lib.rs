@@ -41,6 +41,15 @@ mod virt;
 use naga::{AddressSpace, ImageClass, ImageDimension, ScalarKind, StorageAccess, TypeInner};
 use std::fmt::Write as _;
 
+// The passes' maps and sets, with a fixed hasher: std's RandomState seeds
+// each map differently (on wasm32 from a count of the maps made before), and
+// iteration order reaches the output in places (ids, declaration order), so
+// the same module translated twice gave different WGSL. With a fixed seed the
+// output depends on the input alone (vk/naga/test/run.ts checks).
+type FixedState = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
+pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
+pub(crate) type HashSet<K> = std::collections::HashSet<K, FixedState>;
+
 #[no_mangle]
 pub extern "C" fn kwvk_alloc(len: usize) -> *mut u8 {
 	let mut v: Vec<u8> = Vec::with_capacity(len.max(1));
@@ -228,6 +237,8 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 		_ => words,
 	};
 	let words = spirv::lower_umul_extended(words);
+	let words = spirv::int_ext_inst_signedness(words);
+	let words = spirv::select_vector_logical_ops(words);
 	let words = spirv::lower_isinf_isnan(words);
 	let words = spirv::output_sample_mask(words);
 	let words = spirv::localize_subgroup_operands(words);
@@ -239,7 +250,7 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 	let words = spirv::subpass_inputs(words);
 	let words = spirv::flatten_io_arrays(words)?;
 	let (words, flats) = spirv::flatten_descriptor_arrays(words, &o.arrays)?;
-	let fixed: std::collections::HashMap<u32, u32> = flats.iter().map(|f| (f.var, f.wgsl_binding)).chain(texel.fixed.iter().copied()).collect();
+	let fixed: crate::HashMap<u32, u32> = flats.iter().map(|f| (f.var, f.wgsl_binding)).chain(texel.fixed.iter().copied()).collect();
 	let words = spirv::split_combined_samplers(words, &fixed)?;
 	let words = spirv::wrap_strided_arrays(words)?;
 	let words = spirv::split_misaligned_vectors(words);
@@ -645,7 +656,7 @@ fn struct_paddings(module: &mut naga::Module) -> Result<Vec<Padding>, String> {
 	let handles: Vec<_> = module.types.iter().map(|(h, _)| h).collect();
 	// A struct array's ArrayStride (std140 rounds struct sizes up to 16)
 	// sets the size the struct must have.
-	let mut want: std::collections::HashMap<naga::Handle<naga::Type>, u32> = Default::default();
+	let mut want: crate::HashMap<naga::Handle<naga::Type>, u32> = Default::default();
 	for (_, t) in module.types.iter() {
 		if let TypeInner::Array { base, stride, .. } = t.inner {
 			if matches!(module.types[base].inner, TypeInner::Struct { .. }) {

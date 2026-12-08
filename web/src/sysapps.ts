@@ -3,7 +3,7 @@
 // The page's two system apps as desktop windows (wm.ts), in place of the old
 // modal System dialog: Settings (what the user changes or acts on: the
 // options grouped as Machine, Distro, Storage, Network, Display and sound and
-// Session, the desktop's look (Desktop, applied at once), the data disk's actions, the preview, the keyboard shortcuts,
+// Session, the serial ports and Bluetooth (applied at once), the desktop's look (Desktop, applied at once), the data disk's actions, the preview, the keyboard shortcuts,
 // About) and System (information only: the state and boot stages,
 // the environment checks, the kernel log, the errors and Copy diagnostics).
 // Their components are components/Settings.tsx and SystemInfo.tsx, rendered by
@@ -27,7 +27,8 @@
 // - useFocusedSection(): the section of the app that has the WM's focus
 //   (shown), for the pressed state of the top bar's buttons (Errors).
 // - Focus: opened from the keyboard (not on touch, unless from a Dock button
-//   activated by keyboard) the selected section's tab takes the focus; the
+//   activated by keyboard) the selected section's tab takes the focus (in a
+//   narrow window the section menu's button, AppShell.tsx); the
 //   Dock or top bar button it was opened from gets it back when Esc closes the window
 //   (keys.ts). A window that gets the WM's focus (a click on its title
 //   bar, its Dock tile) takes the DOM focus too, so keys stop going to the
@@ -44,7 +45,7 @@ import { isVisible, useWm, wm, wm$ } from "./wm.ts";
 export type AppId = "settings" | "system";
 
 export const SECTION_APP: Record<Tab, AppId> = {
-	boot: "settings", distro: "settings", storage: "settings", network: "settings", display: "settings", desktop: "settings", session: "settings",
+	boot: "settings", distro: "settings", storage: "settings", network: "settings", display: "settings", serial: "settings", bluetooth: "settings", usb: "settings", desktop: "settings", session: "settings",
 	keys: "settings", about: "settings", guest: "settings",
 	status: "system", env: "system", log: "system", errors: "system",
 };
@@ -107,11 +108,12 @@ export function useAppVisible(app: AppId): boolean {
 /** The Dock or top bar button each app was opened from with the keyboard: it gets the focus back on Esc. */
 const openers: Record<AppId, HTMLElement | null> = { settings: null, system: null };
 
-/** Focus the app's selected section tab (keyboard users land in the window). */
+/** Focus the app's selected section tab, or in a narrow window the menu button of its closed section drawer (keyboard users land in the window). */
 function focusInto(app: AppId): void {
 	const el = els[app];
 	if (el.contains(document.activeElement) && document.activeElement !== el) return;
-	(el.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? el).focus({ preventScroll: true });
+	const tab = el.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+	(tab && !tab.closest("[inert]") ? tab : el.querySelector<HTMLElement>(".split-menu") ?? el).focus({ preventScroll: true });
 }
 
 /** The window got the WM's focus: take the DOM focus too, unless it is in the window already. */

@@ -12,14 +12,16 @@ kernel (SMP, below).
 
 - **Trigger**: a write to `/proc/kwpark` (asynchronous: the writer parks
   too) wakes `kwparkd`. Reading it gives `requests N done N result R users
-  U kthreads K us T blocker comm[pid]:state free F drop D` (the last cycle's
-  counts, request-to-resume time, for a restore from kwparkd's restore
-  work on, the task that blocked it, `-` if none, the free pages its
-  snapshot left out, 0 if it took none, and the µs its sync and cache drop
-  took, which T leaves out; 0 without them).
+  U kthreads K us T blocker comm[pid]:state free F drop D wiped W` (the
+  last cycle's counts, request-to-resume time, for a restore from
+  kwparkd's restore work on, the task that blocked it, `-` if none, the
+  free pages its snapshot left out, 0 if it took none, the µs its sync
+  and cache drop took, which T leaves out, 0 without them, and for a
+  restore the MADV_WIPEONFORK ranges it wiped, below).
 - **Phases**: user tasks first (`kw_park_users`), while kernel threads still
   run, so a user task in a D-state wait for a journal commit or writeback
-  finishes it; then kernel threads (`kw_park_kthreads`); then kwparkd parks
+  finishes it; on SMP, until busy workqueue workers are idle (Settling,
+  below); then kernel threads (`kw_park_kthreads`); then kwparkd parks
   itself and sets `kw_park_final`. A task that has not parked after 2 s
   (stopped or traced, in a D-state sleep, a kernel thread without a park
   point, created but never woken) ends the cycle: every parked task is
@@ -32,7 +34,19 @@ kernel (SMP, below).
   poll and futex timeouts); the few that do not restart after SIGSTOP and
   SIGCONT either (epoll_wait, sigtimedwait, sockets with a timeout) return
   EINTR once per cycle. Parked tasks sleep in `TASK_IDLE`, so signals (even
-  SIGKILL) and tty wakeups wait for the resume.
+  SIGKILL) and tty wakeups wait for the resume. A task the cgroup v2
+  freezer holds sleeps in its trap inside `get_signal()` and never reaches
+  that point: while `kw_park_users_pending()` (linux/kw_park.h) it leaves
+  the trap with no signal (kernel/signal.c, patch `signal: let a task in
+  the cgroup freezer's trap leave it for a park cycle`) and parks, and
+  `kw_park_user()` sets `TIF_SIGPENDING` again, so it traps again on its
+  way out (after the cycle, a park called off, or a restore). A cycle
+  that fails sets it again too, as `cgroup_freeze_task()` does, for a
+  frozen task that left its trap but had not parked yet
+  (`kw_park_abort()`), which would otherwise run on in user mode. It stays
+  counted frozen while parked (`cgroup.events` keeps `frozen 1`). Without
+  this a frozen cgroup (Android freezes every cached app) made every cycle
+  fail with -EBUSY naming one of its tasks.
 - **Kernel threads**: kwparkd wakes those sleeping in `TASK_INTERRUPTIBLE`
   or `TASK_IDLE` (never plain D-state sleeps: `kthread()`'s wait for its
   first wakeup has no loop). Each loop has a `kw_park_point(fn, arg)` where
@@ -42,7 +56,10 @@ kernel (SMP, below).
   `woke_up`, idle), `rescuer_thread`, `smpboot_thread_fn`, devtmpfsd
   (`devtmpfs_work_fn`), oom_reaper, kcompactd (`kcompactd_loop`), kswapd
   (`kswapd_loop`), khvcd, kjournald2 (`kjournald2_loop`), ext4lazyinit
-  (`ext4_lazyinit_thread`, at its loop top) and on SMP the TREE_RCU
+  (`ext4_lazyinit_thread`, at its loop top), psimon (`psi_rtpoll_loop`: the
+  PSI poll worker, which exists while a privileged task holds a trigger on
+  `/proc/pressure/*` or a cgroup's pressure file, as systemd does) and on
+  SMP the TREE_RCU
   grace-period kthread (`rcu_gp_kthread_loop`). Waits that a wakeup does not
   end (`wait_event*()`) also end on `kw_park_pending()`, and the loop then
   skips its work. **A new kernel thread (a driver, a config option) needs
@@ -121,8 +138,9 @@ kernel (SMP, below).
   resumes only kwparkd. kwparkd steps the realtime clock to the host's
   (`do_settimeofday64`), reseeds the RNG (`add_vmfork_randomness()`, built
   for KW_PARK by the generic random patch, so that two restores of one
-  snapshot differ), runs the park restore notifiers and then resumes
-  everything else. A parked task woken before that (a timer, a work item
+  snapshot differ), wipes every MADV_WIPEONFORK range (below), runs the
+  park restore notifiers and then resumes everything else. A parked task
+  woken before that (a timer, a work item
   queued meanwhile) has no stack left to resume: the mark makes it start
   on a fresh one, where `kw_park_resume()` sees it still `KW_PARK_PARKED`
   and waits until kwparkd resumes it, as in `kw_park_self()`. The host
@@ -130,6 +148,23 @@ kernel (SMP, below).
   continue from the saved value. On UP, restarting the idle task at
   `cpu_startup_entry()` is fine with TINY_RCU and no CPU_IDLE or
   CONTEXT_TRACKING_IDLE; SMP restarts it exactly (SMP, below).
+- **Wipe on fork at restore** (`kw_park_wipe_on_fork()`): every machine
+  restored from one snapshot runs its processes on, as a fork's children
+  do, so kwparkd gives each MADV_WIPEONFORK range the child's empty slate
+  (`zap_vma()` in each mm under the mmap read lock, as `dup_mmap()` leaves
+  it in a child; the mm of any live thread, so a process whose main thread
+  exited is not missed): the next read sees zeros. Random generators that keep
+  their state in process memory detect a fork that way and then reseed
+  from the kernel, which the restore has just reseeded: BoringSSL's fork
+  flag page, glibc's getrandom states. Without it every restore of one
+  snapshot repeated the same TLS ClientHello random and key shares from a
+  BoringSSL client (2026-11-24). No mmap lock can be held there (user
+  tasks park outside the kernel, kernel threads at lock-free park points).
+  `/proc/kwpark` counts the ranges (`wiped W`); the console gets no line.
+  Not reached: a random call half done at the
+  snapshot (it finishes from the old state), generators that detect a
+  fork otherwise (bionic's arc4random compares the pid), keys made before
+  the snapshot.
 - **Restore notifiers** (`kw_park_register_restore_notifier()`,
   linux/kw_park.h) are for a driver whose host side did not survive. They
   run while every other task is parked, so they must not wait for one.
@@ -137,7 +172,15 @@ kernel (SMP, below).
   on TRANSPORT_RESET after a live migration) except the established ones
   the host keeps (`wasm_driver_vsock_keep(guest_port, host_port)` > 0: the
   9p sessions of host file systems, whose state the host saved, js.md);
-  listeners stay. The other devices need no kernel help: their host side
+  listeners stay. kwserial hangs up every port that was open (the host
+  keeps no port state), so its users see EOF and EIO and open it again.
+  kwbt makes its hci_dev stale and leaves it to its work item to
+  unregister and to register what the new machine attached (a detach and
+  an attach: connected sockets fail).
+  kwusb gives every URB back with -ESHUTDOWN and disconnects every port
+  that had a device; a work item on CPU 0 reads the ports from the new
+  host.
+  The other devices need no kernel help: their host side
   restores what the kernel told it (js.md, Devices in snapshots).
 
 ## Cost
@@ -207,12 +250,24 @@ CPUs).
   off their CPUs, so all on fresh stacks), then ends the round.
 - **Park points only SMP has**: the TREE_RCU grace-period kthread
   (`rcu_gp_kthread_loop`, at the top of its loop, where no grace period is
-  in progress; its wait for a request also ends on `kw_park_pending()`,
-  so no grace period starts while kernel threads park). A grace period in
-  flight finishes first, which takes 1-2 jiffies: the kernel-thread phase
-  is then most of a cycle's time (below). The rcu expedited workers and
-  `pool_workqueue_release` are kthread workers; migration, cpuhp and
-  ksoftirqd are smpboot threads.
+  in progress or requested; its wait for a request also ends on
+  `kw_park_pending()`). A grace period in flight or requested finishes
+  first, so that a kernel thread in `synchronize_rcu()` or `rcu_barrier()`
+  can reach its own park point; that takes 1-2 jiffies each, and the
+  kernel-thread phase is then most of a cycle's time (below). The rcu
+  expedited workers and `pool_workqueue_release` are kthread workers;
+  migration, cpuhp and ksoftirqd are smpboot threads.
+- **Settling** (`kw_park_settle_work()`): between the user and the
+  kernel-thread phases kwparkd waits, at most HZ/2, until every workqueue
+  worker is idle (sleeping in `TASK_IDLE`). A worker in the middle of an
+  item may wait for other kernel threads, and once they have parked it
+  never reaches its park point: a netns teardown's `cleanup_net()` waits
+  for grace periods, the expedited grace-period worker and other work
+  items. Without it, a cycle started right after an `unshare -n` exit
+  ended -EBUSY naming that `kworker/u*` 13 times in 15 on 2 CPUs, and 22 of
+  30 beside a loop of netns teardowns; with it none did, and the wait took
+  60-220 ms when a teardown was under way, nothing otherwise (2026-11-28,
+  base shell).
 - **The snapshot point**: every CPU but 0 is held in `arch_cpu_idle()`
   (interrupts off, RCU not watching, tick perhaps stopped) with its idle
   task's stack live in its host. For a snapshot each held CPU drains its

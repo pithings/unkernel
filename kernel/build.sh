@@ -11,7 +11,11 @@
 # distros.json (guest/build.sh distro).
 # ./setup.sh at the repository root checks the prerequisites and runs `all`.
 #
-#   kernel/build.sh [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|all]  (default: all)
+#   kernel/build.sh [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|all]  (default: all)
+#
+# `patches` exports the commits of the kernel tree ($KSRC, what it has
+# checked out) on $LINUX_BASE to kernel/patches/linux
+# (kernel/tools/export-patches.sh).
 #
 # `all` is idempotent: finished steps are skipped or rebuilt incrementally.
 # It builds both kernels (KW_SMP=0: the UP kernel only), the data disk
@@ -107,11 +111,11 @@ jobs="${JOBS:-$(nproc)}"
 what="${1:-all}"
 use_real_host_tools
 
-# Kernel base: Linux v7.3.4 from kernel.org, fetched by exact commit (shallow).
+# Kernel base: Linux v7.3.8 from kernel.org, fetched by exact commit (shallow).
 # arch/wasm is based on Joel Severin's linux-wasm (joelseverin/linux, branch
 # wasm-7.0); see .agents/kernel.md.
 LINUX_REPO="${LINUX_REPO:-https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git}"
-LINUX_BASE=7595a62d45ee1a2297eafa5f2ef5d0a45142d84d
+LINUX_BASE=5c986616994475d0e5f56f22dfddd2fadcd2c07b
 LLVM_REPO=https://github.com/llvm/llvm-project.git
 LLVM_TAG=llvmorg-22.1.8
 LLVM_COMMIT=ca7933e47d3a3451d81e72ac174dcb5aa28b59d1
@@ -161,9 +165,24 @@ build_toolchain() {
 		fi
 		mv "$src.tmp" "$src"
 	fi
-	if ! git -C "$src" log --oneline -3 | grep -q "linker scripts"; then
-		git_am "$src" "$root"/kernel/patches/llvm/*.patch
-	fi
+	# Each patch the checkout lacks (by its subject's first line), in order:
+	# a checkout from before a new patch gets it, local commits stay. One it
+	# has by subject but with other content (a patch changed since) stops
+	# the build: the stamp below must not claim it.
+	local p s have ids missing=()
+	have=$(git -C "$src" log --format=%s "$LLVM_COMMIT..HEAD")
+	ids=$(git -C "$src" log -p "$LLVM_COMMIT..HEAD" | git patch-id --stable | cut -d' ' -f1)
+	for p in "$root"/kernel/patches/llvm/*.patch; do
+		s=$(sed -n 's/^Subject: \(\[PATCH[^]]*\] \)\{0,1\}//p' "$p" | head -1)
+		if ! grep -qF -- "$s" <<< "$have"; then
+			missing+=("$p")
+		elif ! grep -qxF -- "$(git patch-id --stable < "$p" | cut -d' ' -f1)" <<< "$ids"; then
+			echo "$p differs from the commit of its subject in $src:" >&2
+			echo "  git -C $src reset --hard $LLVM_COMMIT, then kernel/build.sh toolchain" >&2
+			exit 1
+		fi
+	done
+	[ ${#missing[@]} = 0 ] || git_am "$src" "${missing[@]}"
 	if [ ! -f "$out/build.ninja" ]; then
 		cmake -G Ninja -S "$src/llvm" -B "$out" -DCMAKE_BUILD_TYPE=Release \
 			-DLLVM_ENABLE_PROJECTS=lld -DLLVM_TARGETS_TO_BUILD=WebAssembly \
@@ -177,6 +196,14 @@ build_toolchain() {
 		ln -sf "$(real_bin $t)" "$toolchain/$t"
 	done
 	ln -sf "$out/bin/lld" "$toolchain/wasm-ld"
+	llvm_patches_sum > "$toolchain/.llvm-patches"
+}
+
+# The wasm-ld patches a toolchain was built with (build_toolchain's stamp):
+# a kernel build rebuilds one from before a patch was added or changed,
+# instead of linking with a wasm-ld that lacks it.
+llvm_patches_sum() {
+	cat "$root"/kernel/patches/llvm/*.patch | sha256sum | cut -d' ' -f1
 }
 
 prepare_kernel_tree() {
@@ -192,25 +219,25 @@ prepare_kernel_tree() {
 	fi
 	if ! git -C "$ksrc" rev-parse -q --verify kw-arm64-user >/dev/null; then
 		git -C "$ksrc" checkout -q --detach "$LINUX_BASE"
-		git_am "$ksrc" "$root"/kernel/patches/linux/*.patch
+		git_am "$ksrc" $(sed "s|^|$root/kernel/patches/linux/|" "$root/kernel/patches/linux/series")
 		git -C "$ksrc" checkout -q -b kw-arm64-user
 	fi
 	# An existing branch is never re-applied: say so when what is checked
 	# out (kw-arm64-user, or the branch of a KSRC worktree) no longer
 	# matches the series (an older series, or commits not yet exported).
 	local npatch ncommit
-	npatch=$(ls "$root"/kernel/patches/linux/*.patch | wc -l)
+	npatch=$(wc -l <"$root/kernel/patches/linux/series")
 	ncommit=$(git -C "$ksrc" rev-list --count "$LINUX_BASE..HEAD" 2>/dev/null || echo "?")
 	if [ "$npatch" != "$ncommit" ]; then
 		echo "warning: $ksrc has $ncommit commits on $LINUX_BASE, kernel/patches/linux has $npatch patches;" >&2
-		echo "  export your commits, or rename the branch (git -C $ksrc branch -m kw-arm64-user old) to re-apply the series" >&2
+		echo "  export your commits (kernel/build.sh patches), or rename the branch (git -C $ksrc branch -m kw-arm64-user old) to re-apply the series" >&2
 	fi
 	# The emulator contract (include/kw_emu.h) is the source of truth; the
 	# kernel tree has a copy (arch/wasm/include/asm/kw_emu.h). Keep the build consistent if they
 	# drift, and say so: the kernel patch needs updating.
 	if ! cmp -s "$root/include/kw_emu.h" "$ksrc/arch/wasm/include/asm/kw_emu.h"; then
 		echo "warning: include/kw_emu.h differs from the kernel tree's arch/wasm/include/asm/kw_emu.h;" >&2
-		echo "  copying it (commit it on kw-arm64-user and re-export kernel/patches/linux)" >&2
+		echo "  copying it (commit it on kw-arm64-user and run kernel/build.sh patches)" >&2
 		cp "$root/include/kw_emu.h" "$ksrc/arch/wasm/include/asm/kw_emu.h"
 	fi
 }
@@ -333,7 +360,8 @@ build_kernel() {
 		out="$kout_smp"
 		frags+=(kw_smp.config)
 	fi
-	[ -x "$toolchain/wasm-ld" ] || build_toolchain
+	[ -x "$toolchain/wasm-ld" ] && [ "$(cat "$toolchain/.llvm-patches" 2>/dev/null)" = "$(llvm_patches_sum)" ] ||
+		build_toolchain
 	prepare_kernel_tree
 	kernel_stamps
 	kwemu="$(kwemu_obj "$variant")" || exit 1
@@ -537,6 +565,7 @@ refresh_index() {
 }
 
 case "$what" in
+patches) "$root/kernel/tools/export-patches.sh" "$ksrc" "$LINUX_BASE..HEAD" "$root/kernel/patches/linux" ;;
 toolchain) build_toolchain ;;
 binaryen) fetch_binaryen ;;
 kernel) build_kernel up; refresh_bundle ;;
@@ -566,5 +595,5 @@ all)
 	bundle_base
 	"$root/guest/build.sh" distro   # every distro, then distros.json
 	;;
-*) echo "usage: $0 [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|all]" >&2; exit 2 ;;
+*) echo "usage: $0 [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|all]" >&2; exit 2 ;;
 esac

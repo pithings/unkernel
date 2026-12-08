@@ -32,8 +32,10 @@
 // images' user, the guest's default), and chown is accepted and ignored,
 // since host and guest ids mean different users.
 // Permission bits, sizes, times, hard link counts and inode numbers
-// (st_dev, st_ino, in readdir too) are the host's. Names that are not
-// UTF-8 are left out of listings (the guest could not name them).
+// (st_dev, st_ino, in readdir too) are the host's, except that a Windows
+// host's files and directories get the execute bits (hostMode). Names
+// that are not UTF-8 are left out of listings (the guest could not name
+// them).
 
 import { constants, realpathSync } from "node:fs";
 import * as fsp from "node:fs/promises";
@@ -48,10 +50,27 @@ const WINDOWS = path.sep === "\\";
 
 type BigStats = Awaited<ReturnType<typeof fsp.lstat>> & { ino: bigint; dev: bigint; mtimeNs: bigint; atimeNs: bigint; ctimeNs: bigint; size: bigint; nlink: bigint; mode: bigint };
 
+/**
+ * The permission bits the guest sees for a host file of this type and
+ * st_mode. Node on Windows (libuv) reports no execute bits at all: 0o666,
+ * or 0o444 for a read-only file, directories included. Without x on a
+ * directory the guest cannot enter it (EACCES), and without it on files
+ * no script or binary in the folder runs, while the guest's chmod cannot
+ * add it (Windows keeps only the read-only attribute). So on win32 both
+ * get x where they have r, as WSL's drvfs shows them. Elsewhere the
+ * host's bits stand: a directory without x is one its owner made so.
+ */
+export function hostMode(type: FsAttr["type"], mode: number, platform: NodeJS.Platform = process.platform): number {
+	mode &= 0o7777;
+	if (platform !== "win32" || type === "symlink") return mode;
+	return mode | ((mode & 0o444) >> 2);
+}
+
 function attrOf(st: BigStats): FsAttr {
+	const type = st.isDirectory() ? "dir" : st.isSymbolicLink() ? "symlink" : "file";
 	return {
-		type: st.isDirectory() ? "dir" : st.isSymbolicLink() ? "symlink" : "file",
-		mode: Number(st.mode) & 0o7777,
+		type,
+		mode: hostMode(type, Number(st.mode)),
 		size: Number(st.size),
 		nlink: Number(st.nlink),
 		atimeMs: Number(st.atimeNs) / 1e6,

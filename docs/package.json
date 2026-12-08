@@ -6,7 +6,7 @@
     "dev": "undocs dev"
   },
   "devDependencies": {
-    "undocs": "npm:undocs-nightly@0.10.1-20261127-212958-adfe045"
+    "undocs": "npm:undocs-nightly@0.10.1-20261128-204624-1160e71"
   },
   "packageManager": "pnpm@12.14.0"
 }

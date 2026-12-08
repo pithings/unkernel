@@ -24,12 +24,34 @@
 // reach (the subnet, the gateway without hostLoopback), gets ICMP port
 // unreachable. Replies come only from the flow's remote address and port.
 //
+// With a tunnel (NetTunnel, e.g. a Tailscale node), IPv4 packets from the
+// guest to destinations the tunnel routes bypass all of this and go to the
+// tunnel, so the guest's own stack serves inbound connections, UDP and
+// ping there. Once the guest owns the tunnel address itself
+// (NetTunnel.guestAddress: the Tailscale node gives it a tailscale0 and
+// routes, tailscale/guest.ts) packets from and to that address pass
+// unrewritten; packets from 10.0.2.15 have it rewritten to the tunnel's
+// address and back (net-tunnel.ts), always before that and for the flows
+// that started so. Packets from any other source are dropped. The stack's own ranges (ownRange: its subnet, loopback,
+// multicast, the backends' name ranges) never go to the tunnel nor come
+// from it; what the tunnel claims while it has no address gets ICMP host
+// unreachable. DNS asks the tunnel's names first (also at
+// 100.100.100.100, Tailscale's resolver address), and a name the tunnel
+// owns never reaches the backend. With an exit node (NetTunnel.exitDNS
+// set; the tunnel then routes everything beyond the stack's own ranges)
+// no name does: the others (but AAAA) are forwarded as they are through
+// the tunnel to its DNS servers, and fail (SERVFAIL) while it has none;
+// the backends' name addresses (198.18.0.0/15, 198.51.100.0/24) handed
+// out before are refused then.
+//
 // Not implemented: IPv6, IP fragments (so no datagram larger than the MTU
-// leaves the guest), ICMP other than echo, TCP
+// leaves the guest; the tunnel passes them), ICMP other than echo, TCP
 // options beyond MSS and window scale (no SACK, no timestamps), inbound
-// connections and datagrams.
+// connections and datagrams (except through a tunnel).
 
 import type { Kernel, NetDevice } from "./kernel.ts";
+import { fold, sum16 } from "./net-checksum.ts";
+import { FRAG_NEEDED, RewrittenFlows, TUNNEL_MTU, newTunnelStats, tunnelEgress, tunnelIngress, tunnelPass, type NetTunnelStats } from "./net-tunnel.ts";
 import { errorText } from "./output.ts";
 
 /** Events a backend reports for one TCP connection. */
@@ -101,8 +123,61 @@ export interface NetBackend {
 	close?(): void;
 }
 
+/**
+ * A layer-3 tunnel beside the backend (e.g. a Tailscale node, loaded only
+ * when asked for): IPv4 packets from the guest to destinations it routes
+ * skip the TCP terminator and go to sendPacket() with the guest's
+ * 10.0.2.15 rewritten to `ipv4`; its packets for `ipv4` reach the guest
+ * rewritten back (net-tunnel.ts).
+ */
+export interface NetTunnel {
+	/** The guest's address on the tunnel (IPv4 as a number), 0 while it has none (nothing is routed then). */
+	readonly ipv4: number;
+	/** Whether packets to this IPv4 destination (a number) belong to the tunnel. */
+	routesIPv4(dst: number): boolean;
+	/** One IPv4 packet for the tunnel; false when it has no route for it (the guest gets ICMP host unreachable). */
+	sendPacket(ip: Uint8Array): boolean;
+	/** Set by NetStack: packets from the tunnel for `ipv4`. */
+	onPacket: ((ip: Uint8Array) => void) | null;
+	/**
+	 * A name (lower case) the tunnel answers (MagicDNS): its addresses; []
+	 * for one of its names that does not exist (NXDOMAIN); null for one it
+	 * cannot answer yet (SERVFAIL); undefined to ask the backend.
+	 */
+	resolve?(name: string): string[] | null | undefined;
+	/**
+	 * The address the guest itself owns (`ipv4`, configured in the guest;
+	 * 0 or absent when it does not): packets from it go to the tunnel and
+	 * packets for it reach the guest unrewritten, except those of flows
+	 * that were rewritten before.
+	 */
+	readonly guestAddress?: number;
+	/** NetStack saw the guest set its network up again (a DHCP discover): whatever configured the address must do it again. */
+	guestReset?(): void;
+	/** The tunnel's MTU, default 1280: TCP MSS is clamped to fit, larger packets are segmented, fragmented or refused. */
+	readonly mtu?: number;
+	/**
+	 * With an exit node selected (the tunnel then routes every destination
+	 * beyond the stack's own ranges): the DNS servers that a name the
+	 * tunnel does not answer itself (resolve() undefined) is asked through
+	 * it, in order, DNS_FORWARD_MS each, as UDP from `ipv4`; [] while it
+	 * cannot carry them (SERVFAIL, never the backend). Absent or null: no
+	 * exit node, the backend resolves.
+	 */
+	readonly exitDNS?: readonly NetTunnelResolver[] | null;
+	close?(): void | Promise<void>;
+}
+
+/** A DNS server reached through a tunnel (NetTunnel.exitDNS): an IPv4 address as a number, and its port. */
+export interface NetTunnelResolver {
+	ip: number;
+	port: number;
+}
+
 export interface NetStackOptions {
 	backend: NetBackend;
+	/** A layer-3 tunnel beside the backend (NetTunnel). */
+	tunnel?: NetTunnel;
 	log?: (msg: string) => void;
 	/** TCP and UDP to the gateway (10.0.2.2) go to 127.0.0.1. Default false. */
 	hostLoopback?: boolean;
@@ -119,6 +194,8 @@ export interface NetStats {
 	/** UDP flows opened (DHCP and DNS are not flows). */
 	udpOpened: number;
 	dns: number;
+	/** With a tunnel: its path's counters. */
+	tunnel?: NetTunnelStats;
 }
 
 const ETH_ARP = 0x0806, ETH_IP = 0x0800;
@@ -130,19 +207,6 @@ export const ip4str = (n: number): string => `${n >>> 24}.${(n >>> 16) & 255}.${
 
 function parseMac(s: string): Uint8Array {
 	return Uint8Array.from(s.split(":").map((h) => parseInt(h, 16)));
-}
-
-// Internet checksum helpers.
-function sum16(u8: Uint8Array, off: number, len: number, s = 0): number {
-	const end = off + len;
-	let i = off;
-	for (; i + 1 < end; i += 2) s += (u8[i]! << 8) | u8[i + 1]!;
-	if (i < end) s += u8[i]! << 8;
-	return s;
-}
-function fold(s: number): number {
-	while (s > 0xffff) s = (s & 0xffff) + Math.floor(s / 65536);
-	return ~s & 0xffff;
 }
 
 const seqLt = (a: number, b: number) => ((a - b) | 0) < 0;
@@ -195,7 +259,21 @@ export const UDP_IDLE_MS = 60_000;
 const UDP_MAX_FLOWS = 256;
 /** Datagrams a backend queues for a UDP flow until it can send them (more are dropped). */
 export const UDP_QUEUE = 64;
+/** Tailscale's resolver address: DNS to it is answered like DNS to 10.0.2.3 while a tunnel is attached. */
+const QUAD100 = 0x64646464;
 const PING_TIMEOUT_MS = 3000, MAX_PINGS = 64; // echo requests through the backend; more in flight are dropped
+/** How long a DNS query forwarded through the tunnel (NetTunnel.exitDNS) waits for one server before it asks the next. */
+export const DNS_FORWARD_MS = 2000;
+/** At most this many forwarded queries in flight (more get SERVFAIL); their tunnel-side ports are above the guest's ephemeral range (Linux: up to 60999). */
+const DNS_FORWARD_MAX = 256, DNS_FORWARD_PORT = 61000;
+
+/** A DNS query forwarded through the tunnel, by its tunnel-side port. */
+interface DnsForward {
+	id: number;
+	servers: readonly NetTunnelResolver[];
+	timer: ReturnType<typeof setTimeout> | undefined;
+	done: (reply: Uint8Array | null) => void;
+}
 
 interface Segment {
 	sport: number;
@@ -498,6 +576,10 @@ interface UdpFlow {
  */
 export class NetStack implements NetDevice {
 	backend: NetBackend;
+	/** The layer-3 tunnel beside the backend, if any. */
+	tunnel: NetTunnel | undefined;
+	/** The tunnel flows whose guest side is 10.0.2.15 (they stay rewritten once the guest owns the tunnel address). */
+	rewritten = new RewrittenFlows();
 	log: ((msg: string) => void) | undefined;
 	hostLoopback: boolean;
 	mtu: number | undefined;
@@ -518,6 +600,8 @@ export class NetStack implements NetDevice {
 	udpError: string | null;
 	/** Echo requests waiting for backend.ping. */
 	pings: number;
+	/** DNS queries forwarded through the tunnel (NetTunnel.exitDNS), by their tunnel-side port. */
+	dnsForwards = new Map<number, DnsForward>();
 	ipId: number;
 	/** Where frames for the guest go (set by attach()). */
 	output: (frame: Uint8Array) => void;
@@ -525,6 +609,7 @@ export class NetStack implements NetDevice {
 
 	constructor(opts: NetStackOptions) {
 		this.backend = opts.backend;
+		this.tunnel = opts.tunnel;
 		this.log = opts.log;
 		this.hostLoopback = opts.hostLoopback ?? false;
 		this.mtu = opts.mtu;
@@ -544,6 +629,10 @@ export class NetStack implements NetDevice {
 		this.ipId = 1;
 		this.output = () => {};
 		this.stats = { rx: 0, tx: 0, tcpOpened: 0, udpOpened: 0, dns: 0 };
+		if (this.tunnel) {
+			this.stats.tunnel = newTunnelStats();
+			this.tunnel.onPacket = (ip) => this.tunnelInput(ip);
+		}
 	}
 
 	/** Hook up to a Kernel (core/kernel.ts); called when the guest's driver initialises. */
@@ -561,8 +650,11 @@ export class NetStack implements NetDevice {
 		}
 	}
 
-	/** Reset every TCP connection and drop every UDP flow (the backend stays usable). */
+	/** Reset every TCP connection and drop every UDP flow (the backend and the tunnel stay usable; the tunnel's packets are no longer taken). */
 	close(): void {
+		if (this.tunnel?.onPacket) this.tunnel.onPacket = null;
+		for (const fw of this.dnsForwards.values()) clearTimeout(fw.timer);
+		this.dnsForwards.clear();
 		for (const c of [...this.tcp.values()]) c.close();
 		for (const fl of [...this.udp.values()]) this.udpClose(fl);
 	}
@@ -572,8 +664,22 @@ export class NetStack implements NetDevice {
 		this.output(frame);
 	}
 
+	/**
+	 * Addresses this stack serves or that are never remote: its subnet (the
+	 * gateway, DNS and the guest; with hostLoopback the gateway is the
+	 * host), 0/8, loopback, multicast and above, Tailscale's resolver
+	 * address, and the backends' name ranges (Wisp's 198.18.0.0/15,
+	 * fetchRoutes' 198.51.100.0/24). None goes into a tunnel or comes out
+	 * of one.
+	 */
+	ownRange(ip: number): boolean {
+		return ((ip & this.mask) >>> 0) === this.net || ip >>> 24 === 0 || ip >>> 24 === 127 || ip >>> 28 >= 14
+			|| ip === QUAD100 || ip >>> 17 === 0x6309 || ip >>> 8 === 0xc63364;
+	}
+
 	backendHost(ip: number): string | null {
 		if (ip === this.gw) return this.hostLoopback ? "127.0.0.1" : null;
+		if (ip === QUAD100 && this.tunnel) return null; // the tunnel's resolver: DNS only, answered here
 		if (((ip & this.mask) >>> 0) === this.net) return null;
 		if (ip === 0xffffffff || ip >>> 28 === 14 || ip >>> 24 === 0 || ip >>> 24 === 127) return null;
 		return ip4str(ip);
@@ -609,16 +715,174 @@ export class NetStack implements NetDevice {
 		if (f.length < 34 || f[14]! >> 4 !== 4) return;
 		const ihl = (f[14]! & 15) * 4;
 		const total = dv.getUint16(16);
-		if ((dv.getUint16(20) & 0x3fff) !== 0) return; // fragments: unsupported
 		const proto = f[23];
 		const src = dv.getUint32(26), dst = dv.getUint32(30);
 		const l4 = 14 + ihl;
 		const end = Math.min(f.length, total ? 14 + total : f.length);
 		if (end < l4) return;
+		const t = this.tunnel;
+		// The stack's own ranges never go to the tunnel; the rest it claims does, up or not, from
+		// 10.0.2.15 (rewritten) or from the tunnel address itself (as it is), and from nothing else.
+		if (t && !this.ownRange(dst) && t.routesIPv4(dst)) {
+			this.guestMac = f.slice(6, 12);
+			if (src === this.guest) return this.tunnelOutput(t, f, l4, end, src);
+			if (t.ipv4 && src === t.ipv4) return this.tunnelOutput(t, f, l4, end, src);
+			this.stats.tunnel!.badSource++;
+			return;
+		}
+		// An exit node chosen: the backends' name addresses (handed out before it was) are refused too.
+		if ((dst >>> 17 === 0x6309 || dst >>> 8 === 0xc63364) && t?.exitDNS) {
+			this.stats.tunnel!.noRoute++;
+			if (proto === PROTO_TCP && end - l4 >= 20 && (f[l4 + 13]! & (SYN | ACK)) !== SYN) {
+				// A connection opened before: closed, and the guest gets a reset (tcpInput finds none).
+				this.tcp.get(`${dv.getUint16(l4)}/${dst}/${dv.getUint16(l4 + 2)}`)?.close();
+				return this.tcpInput(f, dv, src, dst, l4, end);
+			}
+			return this.icmpUnreachable(f.subarray(14, Math.min(end, l4 + 8)), src, this.gw, 1);
+		}
+		if ((dv.getUint16(20) & 0x3fff) !== 0) return; // fragments: unsupported
 		this.guestMac = f.slice(6, 12);
 		if (proto === PROTO_TCP) this.tcpInput(f, dv, src, dst, l4, end);
 		else if (proto === PROTO_UDP) this.udpInput(f, dv, src, dst, l4, end);
 		else if (proto === PROTO_ICMP) this.icmpInput(f, dv, src, dst, l4, end);
+	}
+
+	// --- the tunnel ---------------------------------------------------------------
+
+	/** A guest packet for the tunnel (net-tunnel.ts tunnelEgress). */
+	/**
+	 * A guest packet for the tunnel (net-tunnel.ts tunnelEgress), from
+	 * `src`: 10.0.2.15, rewritten to the tunnel address (and its flow
+	 * remembered), or the tunnel address itself, sent as it is (checksums,
+	 * MSS and size are dealt with alike).
+	 */
+	tunnelOutput(t: NetTunnel, f: Uint8Array, l4: number, end: number, src: number): void {
+		const st = this.stats.tunnel!;
+		const mtu = t.mtu ?? TUNNEL_MTU;
+		const quote = f.subarray(14, Math.min(end, l4 + 8));
+		if (!t.ipv4) {
+			// Claimed but not up (before its first netmap, after a logout): host unreachable, not the backend.
+			st.noRoute++;
+			return this.icmpUnreachable(quote, src, this.gw, 1);
+		}
+		const rewrite = src === this.guest;
+		const out = tunnelEgress(f.slice(14, end), t.ipv4, mtu, st);
+		if (out === null) return;
+		if (out === FRAG_NEEDED) {
+			st.fragNeeded++;
+			return this.icmpUnreachable(quote, src, this.gw, 4, mtu);
+		}
+		// The guest's own tunnel address from 10.0.2.15: back to the guest, from that address (a hairpin).
+		const self = rewrite && (f[30]! << 24 | f[31]! << 16 | f[32]! << 8 | f[33]!) >>> 0 === t.ipv4;
+		if (rewrite && !self) this.rewritten.note(out[0]!);
+		else if (!rewrite) st.passed += out.length;
+		for (const p of out) {
+			if (self) {
+				this.tunnelInput(p, true);
+				continue;
+			}
+			if (!t.sendPacket(p)) {
+				st.noRoute++;
+				return this.icmpUnreachable(quote, src, this.gw, 1); // host unreachable
+			}
+			st.tx++;
+			st.txBytes += p.length;
+		}
+	}
+
+	/**
+	 * A packet from the tunnel: to the guest, if it is for the tunnel's
+	 * address and from a remote one (not the stack's own ranges, not the
+	 * tunnel address itself unless `hairpin`).
+	 */
+	tunnelInput(ip: Uint8Array, hairpin = false): void {
+		const t = this.tunnel!, st = this.stats.tunnel!;
+		const total = ip.length >= 4 ? Math.min(ip.length, (ip[2]! << 8) | ip[3]!) : 0;
+		const src = total >= 20 ? ((ip[12]! << 24) | (ip[13]! << 16) | (ip[14]! << 8) | ip[15]!) >>> 0 : 0;
+		if (total < 20 || this.ownRange(src) || (src === t.ipv4 && !hairpin)) {
+			st.dropped++;
+			return;
+		}
+		if (this.dnsForwards.size && ip[9] === PROTO_UDP && this.dnsReply(ip.subarray(0, total), src)) return;
+		const f = new Uint8Array(14 + total);
+		f.set(this.guestMac, 0);
+		f.set(this.gwMac, 6);
+		f[12] = 0x08; f[13] = 0x00;
+		f.set(ip.subarray(0, total), 14);
+		// Explicit state: the guest owns the tunnel address (configured from the host) or it does not.
+		const owned = !!t.ipv4 && t.guestAddress === t.ipv4;
+		st.mode = owned ? "address" : "rewrite";
+		// Flows rewritten before the guest had the address stay rewritten; new ones pass as they are.
+		const pass = owned && !hairpin && !this.rewritten.has(ip);
+		const mtu = t.mtu ?? TUNNEL_MTU;
+		if (!t.ipv4 || !(pass ? tunnelPass(f.subarray(14), t.ipv4, mtu) : tunnelIngress(f.subarray(14), t.ipv4, this.guest, mtu))) {
+			st.dropped++;
+			return;
+		}
+		if (pass) st.passed++;
+		st.rx++;
+		st.rxBytes += total;
+		this.emit(f);
+	}
+
+	/**
+	 * A guest's DNS query through the tunnel (an exit node: NetTunnel.exitDNS),
+	 * from the tunnel address and a port of its own: the first server's
+	 * reply, or null once each has had DNS_FORWARD_MS (or none can be sent to).
+	 */
+	dnsForward(q: Uint8Array, servers: readonly NetTunnelResolver[]): Promise<Uint8Array | null> {
+		const t = this.tunnel!, st = this.stats.tunnel!;
+		if (!servers.length || !t.ipv4 || this.dnsForwards.size >= DNS_FORWARD_MAX) return Promise.resolve(null);
+		let port = 0;
+		for (let i = 0; i < 32 && (!port || this.dnsForwards.has(port)); i++) port = DNS_FORWARD_PORT + Math.floor(Math.random() * (65536 - DNS_FORWARD_PORT));
+		if (this.dnsForwards.has(port)) return Promise.resolve(null);
+		return new Promise((resolve) => {
+			let i = -1;
+			const fw: DnsForward = {
+				id: (q[0]! << 8) | q[1]!, servers, timer: undefined,
+				done: (r) => {
+					clearTimeout(fw.timer);
+					if (this.dnsForwards.get(port) === fw) this.dnsForwards.delete(port);
+					resolve(r);
+				},
+			};
+			this.dnsForwards.set(port, fw);
+			const next = () => {
+				while (++i < servers.length && this.dnsForwards.get(port) === fw) {
+					const s = servers[i]!;
+					const [f, dv] = this.ipFrame(t.ipv4, s.ip, PROTO_UDP, 8 + q.length);
+					dv.setUint16(34, port); dv.setUint16(36, s.port); dv.setUint16(38, 8 + q.length);
+					f.set(q, 42);
+					dv.setUint16(40, this.l4csum(f, t.ipv4, s.ip, PROTO_UDP, 34, 8 + q.length) || 0xffff);
+					const p = f.slice(14);
+					if (!t.sendPacket(p)) continue;
+					st.tx++;
+					st.txBytes += p.length;
+					fw.timer = setTimeout(next, DNS_FORWARD_MS);
+					return;
+				}
+				if (this.dnsForwards.get(port) === fw) fw.done(null);
+			};
+			next();
+		});
+	}
+
+	/** Whether a UDP packet from the tunnel (trimmed) is for a forwarded DNS query (it is taken then: a reply from one of its servers answers it). */
+	dnsReply(ip: Uint8Array, src: number): boolean {
+		const ihl = (ip[0]! & 15) * 4;
+		if (ip.length < ihl + 8 || ((ip[6]! << 8 | ip[7]!) & 0x3fff) !== 0) return false;
+		const sport = (ip[ihl]! << 8) | ip[ihl + 1]!, dport = (ip[ihl + 2]! << 8) | ip[ihl + 3]!;
+		const fw = this.dnsForwards.get(dport);
+		const dst = ((ip[16]! << 24) | (ip[17]! << 16) | (ip[18]! << 8) | ip[19]!) >>> 0;
+		if (!fw || dst !== this.tunnel!.ipv4) return false;
+		const len = Math.min(ip.length, ihl + ((ip[ihl + 4]! << 8) | ip[ihl + 5]!));
+		const msg = ip.subarray(ihl + 8, len);
+		if (msg.length >= 12 && ((msg[0]! << 8) | msg[1]!) === fw.id && msg[2]! & 0x80 && fw.servers.some((s) => s.ip === src && s.port === sport)) {
+			this.stats.tunnel!.rx++;
+			this.stats.tunnel!.rxBytes += ip.length;
+			fw.done(msg.slice());
+		}
+		return true;
 	}
 
 	// --- frame builders -----------------------------------------------------
@@ -695,10 +959,11 @@ export class NetStack implements NetDevice {
 		this.emit(r);
 	}
 
-	/** Destination unreachable for a packet from `src` to `dst`; `quote` is its IP header and first 8 bytes. */
-	icmpUnreachable(quote: Uint8Array, src: number, dst: number, code: number): void {
+	/** Destination unreachable for a packet from `src` to `dst`; `quote` is its IP header and first 8 bytes; `mtu` the next hop's for code 4 (fragmentation needed). */
+	icmpUnreachable(quote: Uint8Array, src: number, dst: number, code: number, mtu = 0): void {
 		const [r, rv] = this.ipFrame(dst, src, PROTO_ICMP, 8 + quote.length);
 		r[34] = 3; r[35] = code;
+		rv.setUint16(40, mtu);
 		r.set(quote, 42);
 		rv.setUint16(36, fold(sum16(r, 34, 8 + quote.length)));
 		this.emit(r);
@@ -711,7 +976,7 @@ export class NetStack implements NetDevice {
 		const sport = dv.getUint16(l4), dport = dv.getUint16(l4 + 2);
 		const payload = f.subarray(l4 + 8, Math.min(end, l4 + dv.getUint16(l4 + 4)));
 		if (dport === 67) return this.dhcp(payload);
-		if (dport === 53 && (dst === this.dns || dst === this.gw)) {
+		if (dport === 53 && (dst === this.dns || dst === this.gw || (dst === QUAD100 && this.tunnel))) {
 			void this.dnsQuery(payload, src, sport, dst);
 			return;
 		}
@@ -799,6 +1064,8 @@ export class NetStack implements NetDevice {
 		}
 		const reply = ({ 1: 2, 3: 5, 8: 5 } as Record<number, number>)[type]; // DISCOVER->OFFER, REQUEST->ACK, INFORM->ACK
 		if (!reply) return;
+		// A DISCOVER: the guest sets its network up anew, and whatever it was given on top (a tunnel address) is gone.
+		if (type === 1) this.tunnel?.guestReset?.();
 		const opts = [53, 1, reply, 54, 4, ...this.bytes4(this.gw)];
 		if (type !== 8) opts.push(51, 4, ...this.bytes4(86400));
 		opts.push(1, 4, ...this.bytes4(this.mask), 3, 4, ...this.bytes4(this.gw),
@@ -840,7 +1107,23 @@ export class NetStack implements NetDevice {
 		const name = labels.join(".");
 		this.stats.dns++;
 		let rcode = 0, addrs: string[] = [];
-		if (qtype === 1 && qclass === 1) {
+		const own = qclass === 1 ? this.tunnel?.resolve?.(name.toLowerCase()) : undefined;
+		// An exit node: other names (not AAAA: the guest has no IPv6) go through the tunnel to real servers, never to the backend.
+		const exit = own === undefined && qtype !== 28 ? this.tunnel?.exitDNS : undefined;
+		if (exit) {
+			const r = await this.dnsForward(q.slice(), exit);
+			const st = this.stats.tunnel!;
+			if (r) {
+				st.dnsForwarded++;
+				return this.sendUdp(dst, 53, src, sport, r);
+			}
+			st.dnsFailed++;
+			rcode = 2;
+		} else if (own === null) rcode = 2; // the tunnel's, not known yet: never the backend's
+		else if (own) {
+			if (!own.length) rcode = 3;
+			else if (qtype === 1) addrs = own.filter((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
+		} else if (qtype === 1 && qclass === 1) {
 			try {
 				addrs = await this.backend.lookup(name);
 				addrs = addrs.filter((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));

@@ -40,6 +40,31 @@ rdinit=/init`, the data disk template, the SMP patch) and copies that to
   with the prompt `base DIR #`, `kwtty serve`, the layer's rc and net),
   with `/data` mounted when there is one; `kw-overlay status NAME` works
   there. Most of `test/api.test.ts` runs on it.
+- Address-space layout randomisation is off: `/init` writes 0 to
+  `kernel.randomize_va_space` before anything else runs, unless
+  `kw.aslr=1` is on the command line (2, Linux's default; the SDK's
+  `aslr` option, the CLI's `--aslr`); another value is ignored with a
+  `kw-aslr:` message. The kernel itself keeps Linux's default, so a boot
+  without this `/init` (`rdinit=/usr/bin/kwtest`, a root of your own) has
+  it on. Why: kwemu finds decoded and compiled code again by address, so
+  a process whose program and libraries map where an earlier one's did
+  reuses its code; and kwemu's direct-mapped data TLB makes a program's
+  speed depend on its layout, which ASLR drew anew every run. Off against
+  on (2026-12-03, one CPU, V8, `test/work-bench.mjs`, 8 paired boots,
+  later runs): main-thread cycles -9% over the 16 rows (sh-procs -37%,
+  cc-build -17%, perl-start -16%, the Perl kernels -2 to -13%; Node, Bun
+  and Claude Code within 2%), the host's other threads (wasm compiles)
+  -24% with them, and the Perl kernels' spread across boots from up to
+  10% to 2-4%. With it off, the kernel starts the mmap area 160 MiB
+  below the stack top rather than Linux's 128 MiB (kernel.md, arm64 user
+  ABI), so a process's top stack pages and its first mappings (ld.so's
+  data and RELRO pages, the static TLS block) do not share a data-TLB
+  entry. At 128 MiB they did, in every process (2026-12-05, stats
+  bundles, hand-backs of that pair per run): bun-work 0.77 M, `git log
+  -p` 3.0 M, Chromium `--dump-dom` 6.5-7.0 M, pandas csv 0.3 M; at 160
+  MiB none. A fixed layout still aliases other pairs per program: node's
+  V8 reservations 0.1-0.24 M per node-work run, against 0.01-0.1 M of
+  other pairs at 128 MiB.
 
 ## The kw layer (`guest/base/rootfs/`)
 
@@ -129,9 +154,23 @@ with one floor: an image from before kwbox does not boot on a base with it
   user's devices as udev's rules give them (no udev: `/dev/fb*`,
   `/dev/dri/card*` and `/dev/udmabuf` to video, `/dev/input/*` to input, `/dev/dsp*`,
   `/dev/snd/*` to audio, 0660, by group name; `/dev/fuse` and
-  `/dev/dri/renderD*` 0666; the drivers make them at boot, none later),
+  `/dev/dri/renderD*` 0666; the host's serial ports `/dev/ttyACM*` to
+  dialout but 0666, since the images' user is not in dialout; the drivers
+  make them at boot; kwusb's nodes, `/dev/bus/usb/*/*` and
+  `/dev/ttyUSB*`, come later, and kwhotplug, which rc starts, gives them
+  0666 and `/dev/ttyUSB*` the group dialout: `kwbox hotplug`,
+  `guest/src/kwhotplug.c`, a daemon on the kernel's uevent socket that
+  sets a node's mode on its "add" and scans `/dev` when it starts),
   udev's links `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`,
-  `drm.vblankoffdelay` 100 ms (kernel/devices.md, kwvirtio), and with
+  the camera's udev database entry (`/run/udev/data/c81:0` for kwcam's
+  `/dev/video0`: what v4l_id and 60-persistent-v4l.rules would give it,
+  `ID_V4L_PRODUCT=unkernel host camera`, `ID_V4L_CAPABILITIES=:capture:`,
+  `ID_PATH=platform-kwcam`, the uaccess tag, and its link
+  `/dev/v4l/by-path/platform-kwcam-video-index0`; libudev lists a device
+  node only once udev initialised it, so without it GStreamer's device
+  monitor (cheese), guvcview and PipeWire find no camera; only that entry:
+  no other device gets one, and `/run/udev/control`, which says udev runs,
+  stays absent, 2026-11-29), `drm.vblankoffdelay` 100 ms (kernel/devices.md, kwvirtio), and with
   `kw.wayland=1` wland's relay (`wland --boot`, above).
 - The image's user: every distro image has `user` (uid and gid 1000,
   `/home/user` mode 700, `install_user` in guest/lib/stage.sh; bash on
@@ -156,7 +195,9 @@ with one floor: an image from before kwbox does not boot on a base with it
   `/run/kw-net.msg` instead of the console, it prints it and exits 1).
   `kwtty serve` starts after `net wait`, so programs the host starts find
   the network; a command typed at the console the moment the prompt shows
-  may not (`/usr/lib/kw/net wait` first).
+  may not (`/usr/lib/kw/net wait` first). It listens once every CPU is
+  online and active (an SMP kernel brings them up after boot;
+  kernel/smp.md), so they find every CPU too.
 - `/usr/lib/kw/shutdown`: with `/data` mounted, stop every process, then
   `/usr/lib/kw/data-stop` (data-disk.md); then sync. When
   `/run/kw-shutdown` names the action (Alpine's `poweroff`, `reboot` and
@@ -188,7 +229,9 @@ with one floor: an image from before kwbox does not boot on a base with it
   no display at all, such as one not started from a shell, gets wland's
   session first, where `/dev/kwshm` is; with a render node but no
   `libEGL.so.1` it says to install `libegl1 libegl-mesa0`, without which
-  Chromium renders in software; web.md, Wayland desktop). Programs the host starts without
+  Chromium renders in software; with a render node and libva's DRM
+  backend, `--hardware-video-device-path` names the node for VA-API
+  decode; web.md, Wayland desktop). Programs the host starts without
   a shell (`vm.exec()`, `vm.spawn()`) get no session: `/etc/environment`
   is static and kwtty sets none, `/etc/profile.d/kw-term.sh
   (busybox init's console is vt102, without colours: TERM becomes
@@ -448,26 +491,41 @@ layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
   (until the next login it runs the CLI through `sudo -n -E -u USER`),
   starts the service when dockerd is not running and waits for its
   socket; sysv-rc starts it at every boot after that. It writes
-  `/etc/docker/daemon.json` (when missing) for what the kernel lacks:
-  iptables, ip6tables and the default bridge off (no netfilter, no
-  bridge), cgroupns host (no CGROUP_NS), and the data root outside the
+  `/etc/docker/daemon.json` when missing. It uses Docker's IPv4 bridge
+  with Debian's `iptables-nft`, turns off ip6tables, sets cgroupns
+  host (no CGROUP_NS), and puts the data root outside the
   root's overlay, on which overlay2 cannot put its upper layers:
   `/data/distros/debian/docker` with a data disk (a `kw-overlay discard`
   keeps it), else a tmpfs on `/var/lib/docker`. The runtime is
   `/usr/local/libexec/kw-docker-runtime`: crun after two edits of the
   bundle's config.json, one rule allowing every device (the device
-  cgroup is a BPF program, there is no bpf(2), and crun goes on without
-  it when no rule denies; runc adds rules of its own and fails) and no
-  empty `blockIO` (crun then wants the io controller; cgroup2 has only
-  pids). So containers can open any device node they make, and Docker
-  drops `--memory` with a warning. The default network would be an
-  empty namespace, so the shim adds `--network host` to run, create and
-  build unless the arguments name a network; `-p` is ignored, a
-  container's ports are the guest's. `docker build` is the legacy builder
-  (no buildx); no compose. Node CLI, 1 GiB, data disk, 2026-11-19, Docker
-  26.1.5: first `docker run --rm alpine` 58 s (45 MB of packages, the
-  pull), then 1-3 s; debian:trixie-slim pulled and run 21 s; a build with
-  `apk add` 5 s; dockerd and containerd about 130 MB RSS.
+  cgroup is a BPF program, the UP kernel has no bpf(2), and crun goes on
+  without it when no rule denies; runc adds rules of its own and fails) and no
+  empty `blockIO` (crun then wants the io controller; the UP kernel's
+  cgroup2 has only pids). So containers can open any device node they
+  make, and Docker drops `--memory` with a warning. The SMP kernel (2 or
+  more CPUs) has a bpf(2) for device filters and the cpuset, cpu and memory controllers
+  (config.md); Docker has not been run on it. On the default bridge, `-p` publishes
+  a container port on the Debian guest, where the shell and the page's
+  Preview can reach it on loopback. Explicit `--network host` uses the
+  guest's network directly. The image uses the legacy `docker build`
+  and omits buildx and Compose. In host mode on the Node CLI (1 GiB,
+  data disk, Docker 26.1.5, 2026-11-19), the first
+  `docker run --rm alpine` took 58 s (45 MB of packages and the pull).
+  Later runs took 1–3 s. Pulling and running debian:trixie-slim took
+  21 s, and a build with `apk add` took 5 s. Dockerd and containerd
+  used about 130 MB RSS together.
+- **Migrating an existing Docker setup**: the shim preserves the saved
+  daemon config and uses `--network host` for implicit run, create and
+  build when the daemon's default bridge is disabled. To enable the bridge
+  on an existing guest, back up `/etc/docker/daemon.json`. Remove the
+  old `"bridge": "none"` and `"iptables": false` entries and adjust
+  their commas. Keep `"ip6tables": false`, the data root, the runtime,
+  and any other settings. Run
+  `sudo dockerd --validate --config-file=/etc/docker/daemon.json`, then
+  `sudo service docker restart` after validation passes. To move an existing
+  host-mode container onto the bridge, recreate it with its original
+  volumes and other options and use `-p` to publish its ports.
 
 ## Data disk template (`kernel/build.sh datadisk`)
 
@@ -590,7 +648,7 @@ of its own with its `main` renamed (`-Dmain=kwtty_main`, so each still
 builds alone, as `test/wasi-binfmt.ts` and `gl/bridge/build-guest.sh` do).
 136 KB against 348 KB as seven programs (vtest-bridge adds 12 KB to it, 67
 KB alone; 2026-11-22). Callers name it: `kwbox TOOL ARGS` with TOOL `tty`,
-`9p`, `vsock`, `shm`, `wasi`, `cmd` or `vtest` (the GL forwarder, which
+`9p`, `vsock`, `shm`, `wasi`, `cmd`, `hotplug` (kwhotplug, which rc starts) or `vtest` (the GL forwarder, which
 serves Mesa's vtest socket; `gl` would also name virtio-gpu's path, which
 has no forwarder), or `growfs DEV DIR` (in `kwbox.c`: grows the ext4 on
 DEV mounted at DIR to DEV's size; the base's `/init` runs it on `/data`). The tool runs with argv[0] and the process name (comm)

@@ -4,7 +4,7 @@
 
 /** The About dialog's build details; empty strings where unknown. */
 declare const __KW_BUILD__: {
-	/** Linux release from the base bundle's banner (7.3.4+). */
+	/** Linux release from the base bundle's banner (7.3.8+). */
 	linux: string;
 	/** The kernel's GitHub release tag (web/scripts/kernel.ts pageSource()), or "local" (a local build: KW_KERNEL, KW_DISTROS or auto-detected). */
 	kernel: string;
@@ -12,6 +12,9 @@ declare const __KW_BUILD__: {
 	commit: string;
 	date: string;
 };
+
+/** KW_WISP at build time, split at commas: the page's default Wisp servers (net.ts); empty for the project's own. */
+declare const __KW_WISP__: readonly string[];
 
 /**
  * The page's kernel and distro images (vite.config.ts, web/scripts/kernel.ts

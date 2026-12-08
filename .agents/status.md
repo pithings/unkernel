@@ -161,9 +161,16 @@ Open:
    each 64K ops cost 1 MiB of guest RAM per CPU) only if long sessions
    show the same; per-CPU code caches on
    SMP; a cheaper decoder only if decode stays above about 8% of npm's
-   time. Apk
-   and shell: bigger regions (most remaining exits leave full ones), exits
-   into self-loop modules, `run`'s entry path and region prologues, NZCV
+   time. Long-running compiled code (Perl, node and bun loops): the
+   host is front-end bound on it, so only changes that remove host
+   instructions without adding code pay (register traffic by path,
+   hashed indirect jumps, regions formed once, bigger regions,
+   registers as parameters, per-target links and module format v2 are
+   all measured and rejected): structured forward branches for hops
+   inside a region and a shorter path through the chained exit (in
+   progress, unmeasured), then the two causes of run-to-run variance
+   (kwemu.md, Next steps). Apk
+   and shell: `run`'s entry path and region prologues, NZCV
    materialisation. Not worth revisiting: the compile threshold and heat
    policy, the block-table size, the interpreter's dispatch.
 2. **A64 features**: ARMv8.0-A with AES, PMULL, SHA1, SHA2, CRC32, LSE,
@@ -282,14 +289,6 @@ Open:
      say, 1 ms could take a ticket; nothing measured needs it), and
      nothing switches `kw_spin_unfair=` by itself. Bare `cpu_relax()`
      loops (seqcount retries) do not take the timer.
-   - Aligned `get_user()` and `put_user()` copy through `memcpy` (wasm
-     `memory.copy`), which the wasm spec does not make single-copy
-     atomic on a shared memory, unlike plain wasm loads and stores: a
-     futex word read beside user stores on another CPU could tear.
-     None seen (2026-11-17: 7.8 million `FUTEX_WAIT` reads of a word
-     another CPU flips between 0 and ~0, 2 CPUs), and the futex paths
-     retry on an unexpected value. Scalar `__get_user_fn` and
-     `__put_user_fn` for aligned 1, 2, 4 and 8 bytes would make it so.
    - Browsers (2026-11-17; js.md, CPU threads; web.md, Several CPUs):
      `js/web/cpu.ts` starts each CPU as a Web Worker, nested in worker
      mode's kernel worker (CPU 0 must be able to block, so not on a
@@ -348,13 +347,12 @@ Open:
     Suspend and resume (web.md). A snapshot stays restorable only
     while its disks are unchanged; vsock sessions and guest TCP
     connections do not survive a restore (the guest's ends are reset), but
-    host file systems do, with their open files (inline only; worker-mode
-    snapshots refuse while anything is mounted). Next, roughly in order:
+    host file systems do, with their open files (in worker mode only with
+    `commit`: other worker-mode snapshots refuse while anything is
+    mounted). Next, roughly in order:
     - **Rewind and fork**: restore one snapshot again after the disk moved
       on, or several times. Needs the disk state frozen at the seal, e.g.
       the CowDisk overlay frozen as a read-only layer under a new one.
-    - **Mounts in worker-mode snapshots**: the owner's 9p state would have
-      to be saved at the worker's snapshot point.
     - **Fewer EBUSY refusals**: a job-control-stopped task (^Z) never
       parks, because `arch_do_signal_or_restart` keeps the restart state
       in locals (moving `retval`, `restart_addr` and `continue_addr` into
@@ -412,12 +410,14 @@ Open:
   zero input, only once FPSR.IXC is set) inline
   (generic.zig), and where the host compiles SIMD the integer AdvSIMD
   ops, the AdvSIMD FP forms a64/jit.md lists (vector arithmetic, min/max,
-  compares, single-precision FMLA/FMLS and conversions; a fast path, and
+  compares, single-precision FMLA/FMLS (and 2D where the host's relaxed
+  multiply-adds are fused) and conversions; a fast path, and
   off it a call that stores only the V registers read), LD1/ST1, LDP/STP
   of V registers, AES, PMULL, SHA1, SHA256 and SHA512 (vec.zig); the
   other generic ops (among them the scalar AdvSIMD FP forms, pairwise and
   across-lanes FP, FMULX, FABD, FACGE/FACGT, the reciprocal estimates and
-  steps, FRINT*, the other FCVT* and the 2D FMLA/FMLS and conversions)
+  steps, vector FRINT*, the other vector FCVT* and, without fused multiply-adds, the 2D
+  FMLA/FMLS, and conversions)
   are calls of the reference interpreter through the kernel's function
   table, with the module's registers spilled around them (2026-11-24).
   Exclusives, LDAR/STLR and the LSE atomics are inline too, with wasm
@@ -438,9 +438,6 @@ Open:
   writing claude's 357 MB and opencode's 248 MB to the IndexedDB data disk
   has not been timed, and every app's first run there waits on Wisp
   instead of the host's network.
-- **kwfb: mmap racing a mode change.** An `mmap` of `/dev/fb0` racing a
-  mode change from another thread of the same program can map the old
-  buffer (found 2026-11-16, on UP too). Not fixed.
 - **One long syscall delays the host.** Every syscall and page fault
   costs 1000 instructions of the 200k slice, so kernel-bound
   loops end slices, but a single syscall that stays in the kernel for long

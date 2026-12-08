@@ -136,8 +136,11 @@ static int failures;
 } while (0)
 
 #ifdef __aarch64__
+#include <dirent.h>
 #include <setjmp.h>
 #include <sys/auxv.h>
+#include <linux/fb.h>
+#include <linux/fuse.h>
 #include <linux/futex.h>
 #include <poll.h>
 #include <sys/epoll.h>
@@ -1441,7 +1444,8 @@ static void fp_checks(char *self)
 		char *av[] = { self, "fpstate", NULL };
 
 		__asm__ volatile("msr fpcr, %0\n\tmsr fpsr, %1" : : "r"(dirty_cr), "r"(dirty_sr));
-		execv(self, av);
+		/* execvp: from a shell, argv[0] is the command as typed ("kwtest"). */
+		execvp(self, av);
 		_exit(99);
 	}
 	__asm__ volatile("msr fpcr, %0\n\tmsr fpsr, xzr" : : "r"(old));
@@ -1450,7 +1454,8 @@ static void fp_checks(char *self)
 	CHECK(WIFEXITED(st_fork) && !WEXITSTATUS(st_fork) && WIFEXITED(st_exec) && !WEXITSTATUS(st_exec),
 	      "fp: fork keeps FPCR and FPSR (%s), exec clears them (%s)",
 	      WIFEXITED(st_fork) && !WEXITSTATUS(st_fork) ? "ok" : "BAD",
-	      WIFEXITED(st_exec) && !WEXITSTATUS(st_exec) ? "ok" : "BAD");
+	      WIFEXITED(st_exec) && !WEXITSTATUS(st_exec) ? "ok" :
+	      WIFEXITED(st_exec) && WEXITSTATUS(st_exec) == 99 ? "exec failed" : "BAD");
 }
 
 /*
@@ -1571,11 +1576,12 @@ __attribute__((naked)) static void kwt_valarm_handler(int sig)
 /*
  * Run with the state of *in: n round trips of one byte (write wfd, read
  * rfd) when rfd >= 0, else spin until *stop >= 5 or n loops; with sig set,
- * first send that signal to pid. The state is then stored to *out, and
+ * first send that signal to pid. With phase set, synchronise with the
+ * peer at stop twice while the registers are live. Then save to *out, and
  * FPCR, FPSR and TPIDR_EL0 are put back.
  */
 static void ustate_run(const struct ustate *in, struct ustate *out, long rfd, long wfd, long n,
-		       volatile int *stop, long pid, long sig)
+		       volatile int *stop, long pid, long sig, volatile int *phase)
 {
 	unsigned long fpcr = MRS(fpcr), fpsr = MRS(fpsr);
 	struct {
@@ -1585,7 +1591,8 @@ static void ustate_run(const struct ustate *in, struct ustate *out, long rfd, lo
 		volatile int *stop;
 		long pid, sig;
 		char buf[8];
-	} a = { in, out, rfd, wfd, n, stop, pid, sig, { 0 } };
+		volatile int *phase;
+	} a = { in, out, rfd, wfd, n, stop, pid, sig, { 0 }, phase };
 
 	__asm__ volatile(
 		"mov x25, %0\n\t"
@@ -1598,7 +1605,14 @@ static void ustate_run(const struct ustate *in, struct ustate *out, long rfd, lo
 		"mov x0, x22\n\tadd x1, x25, #64\n\tmov x2, #1\n\tmov x8, %2\n\tsvc #0\n\t"
 		"mov x0, x21\n\tadd x1, x25, #64\n\tmov x2, #1\n\tmov x8, %3\n\tsvc #0\n\t"
 		"sub x23, x23, #1\n\tb 2b\n"
-		"3:\tcbz x23, 4f\n\tsub x23, x23, #1\n\tldr w0, [x24]\n\tcmp w0, #5\n\tb.lo 3b\n"
+		/* With one CPU, the first arrival must be preempted to meet
+		 * the peer at phase 1, and the second must be preempted to meet
+		 * it at phase 2. Reaching phase 3 certifies both handshakes. */
+		"3:\tldr x2, [x25, #72]\n\tcbz x2, 8f\n\tmov w1, #1\n"
+		"5:\tstlr w1, [x2]\n"
+		"6:\tldar w0, [x24]\n\tcmp w0, w1\n\tb.hs 7f\n\tsubs x23, x23, #1\n\tb.ne 6b\n\tb 4f\n"
+		"7:\tadd w1, w1, #1\n\tcmp w1, #3\n\tb.lo 5b\n\tstlr w1, [x2]\n\tb 4f\n"
+		"8:\tcbz x23, 4f\n\tsub x23, x23, #1\n\tldr w0, [x24]\n\tcmp w0, #5\n\tb.lo 8b\n"
 		"4:\t" STS("x20")
 		: : "r"(&a), "i"(SYS_kill), "i"(SYS_write), "i"(SYS_read)
 		: XCLOB, "x25", VCLOB, "cc", "memory");
@@ -1606,18 +1620,24 @@ static void ustate_run(const struct ustate *in, struct ustate *out, long rfd, lo
 }
 
 /* A child that keeps its own state through n round trips or a spin; exit 0 if it kept it. */
-static int ustate_child(unsigned long seed, long rfd, long wfd, long n)
+static int ustate_child(unsigned long seed, long rfd, long wfd, long n, volatile int *phase, volatile int *peer)
 {
 	static struct ustate in __attribute__((aligned(16))), out __attribute__((aligned(16)));
-	static volatile int never;
 	struct rusage ru;
+	unsigned long one = 1;
+
+	if (phase && syscall(SYS_sched_setaffinity, 0, sizeof(one), &one))
+		return 1;
 
 	ustate_fill(&in, seed, FPCR_RMODE(seed & 3) | FPCR_FZ, FPSR_IXC | (seed & 7));
-	ustate_run(&in, &out, rfd, wfd, n, &never, 0, 0);
+	ustate_run(&in, &out, rfd, wfd, n, peer, 0, 0, phase);
 	if (ustate_diff(&in, &out))
 		return 1;
-	getrusage(RUSAGE_SELF, &ru);
-	return rfd < 0 && !ru.ru_nivcsw ? 2 : 0;
+	if (!phase)
+		return 0;
+	if (getrusage(RUSAGE_SELF, &ru))
+		return 1;
+	return *phase != 3 || !ru.ru_nivcsw ? 2 : 0;
 }
 
 static void vreg_checks(void)
@@ -1634,7 +1654,7 @@ static void vreg_checks(void)
 	kwt_vsig_want = &in;
 	kwt_vsig_frame_ok = 0;
 	memset(&out, 0, sizeof(out));
-	ustate_run(&in, &out, -1, -1, 0, &kwt_valarms, getpid(), SIGUSR2);
+	ustate_run(&in, &out, -1, -1, 0, &kwt_valarms, getpid(), SIGUSR2, NULL);
 	sigaction(SIGUSR2, &osa, NULL);
 	d = ustate_diff(&in, &out);
 	CHECK(kwt_vsig_frame_ok && !d && kwt_vsig_tpidr == in.tpidr,
@@ -1649,7 +1669,7 @@ static void vreg_checks(void)
 	kwt_valarms = 0;
 	in.tpidr ^= 1;
 	setitimer(ITIMER_REAL, &it, NULL);
-	ustate_run(&in, &out, -1, -1, 1L << 40, &kwt_valarms, 0, 0);
+	ustate_run(&in, &out, -1, -1, 1L << 40, &kwt_valarms, 0, 0, NULL);
 	setitimer(ITIMER_REAL, &off, NULL);
 	sigaction(SIGALRM, &osa, NULL);
 	d = ustate_diff(&in, &out);
@@ -1670,7 +1690,7 @@ static void vreg_checks(void)
 	}
 	a = fork();
 	if (a == 0)
-		_exit(ustate_child(2, p1[0], p2[1], 300));
+		_exit(ustate_child(2, p1[0], p2[1], 300, NULL, NULL));
 	b = fork();
 	if (b == 0) {
 		/* the other end: read first, so the two alternate */
@@ -1678,25 +1698,28 @@ static void vreg_checks(void)
 
 		if (read(p2[0], &c, 1) != 1 || write(p1[1], &c, 1) != 1)
 			_exit(3);
-		_exit(ustate_child(3, p2[0], p1[1], 299));
+		_exit(ustate_child(3, p2[0], p1[1], 299, NULL, NULL));
 	}
 	waitpid(a, &st1, 0);
 	waitpid(b, &st2, 0);
 	close(p1[0]), close(p1[1]), close(p2[0]), close(p2[1]);
 
-	unsigned long one = 1;
+	volatile int *phase = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (phase == MAP_FAILED) {
+		CHECK(0, "vregs: shared spin phases");
+		return;
+	}
 	a = fork();
-	if (a == 0) {
-		syscall(SYS_sched_setaffinity, 0, sizeof(one), &one);
-		_exit(ustate_child(4, -1, -1, 6000000));
-	}
+	if (a == 0)
+		_exit(ustate_child(4, -1, -1, 1L << 28, phase, phase + 1));
 	b = fork();
-	if (b == 0) {
-		syscall(SYS_sched_setaffinity, 0, sizeof(one), &one);
-		_exit(ustate_child(5, -1, -1, 6000000));
-	}
-	waitpid(a, &st3, 0);
-	waitpid(b, &st4, 0);
+	if (b == 0)
+		_exit(ustate_child(5, -1, -1, 1L << 28, phase + 1, phase));
+	if (a > 0)
+		waitpid(a, &st3, 0);
+	if (b > 0)
+		waitpid(b, &st4, 0);
+	munmap((void *)phase, 4096);
 #define ST_OK(s) (WIFEXITED(s) && !WEXITSTATUS(s))
 	CHECK(ST_OK(st1) && ST_OK(st2) && ST_OK(st3) && ST_OK(st4),
 	      "vregs: two processes with their own V0..V31, FPCR, FPSR, TPIDR_EL0: 300 pipe round trips %s/%s, "
@@ -2651,6 +2674,37 @@ static void *ua_wakeop(void *arg)
 }
 
 /*
+ * Aligned get_user() and put_user() must be single accesses. The flipper
+ * (on another CPU when there is one) stores 0x5a5a0000 and 0x00005a5a to
+ * ua_flip, so only a torn read of it is 0 or 0x5a5a5a5a (the values
+ * FUTEX_WAIT is asked to wait for), and ~0 to ua_cpu_word, so only a torn
+ * mix of that and getcpu()'s put_user() of a CPU number is neither.
+ */
+#define UA_TEAR_ITERS 20000
+static unsigned ua_flip, ua_cpu_word, ua_online;
+static int ua_flip_stop, ua_cpu_torn;
+
+static int ua_cpu_bad(unsigned c)
+{
+	return c != ~0u && c >= ua_online;
+}
+
+static void *ua_flipper(void *arg)
+{
+	unsigned long mask = 1UL << (long)arg;
+
+	syscall(SYS_sched_setaffinity, 0, sizeof(mask), &mask);
+	while (!__atomic_load_n(&ua_flip_stop, __ATOMIC_RELAXED)) {
+		__atomic_store_n(&ua_flip, 0x5a5a0000u, __ATOMIC_RELAXED);
+		__atomic_store_n(&ua_flip, 0x00005a5au, __ATOMIC_RELAXED);
+		if (ua_cpu_bad(__atomic_load_n(&ua_cpu_word, __ATOMIC_RELAXED)))
+			__atomic_fetch_add(&ua_cpu_torn, 1, __ATOMIC_RELAXED);
+		__atomic_store_n(&ua_cpu_word, ~0u, __ATOMIC_RELAXED);
+	}
+	return NULL;
+}
+
+/*
  * The user address space is 48 bits (four page-table levels): a reservation
  * larger than 39 bits fits, and a page in the upper half is reached by user
  * code (kwemu's walk) and by the kernel (the uaccess walk).
@@ -2759,6 +2813,77 @@ static void uaccess_checks(void)
 	}
 	CHECK(sum == 2 * 2 * UA_ITERS, "uaccess: FUTEX_WAKE_OP add beside atomic adds on %s CPU: %u, want %u",
 	      online > 1 ? "another" : "the same", sum, 2 * 2 * UA_ITERS);
+
+	/* 3. Aligned get_user() and put_user() beside another CPU's stores. */
+	{
+		struct timespec ts = { 0, 1000000 };
+		unsigned long mask0 = 1, all = online >= 64 ? ~0UL : (1UL << online) - 1;
+		int get_torn = 0, made;
+		pthread_t fl;
+
+		ua_online = online;
+		ua_flip = 0x5a5a0000u;
+		ua_cpu_word = ~0u;
+		ua_flip_stop = 0;
+		ua_cpu_torn = 0;
+		syscall(SYS_sched_setaffinity, 0, sizeof(mask0), &mask0);
+		made = !pthread_create(&fl, NULL, ua_flipper, (void *)(long)(online > 1));
+		for (i = 0; made && i < UA_TEAR_ITERS; i++) {
+			unsigned want = (i & 1) ? 0x5a5a5a5au : 0;
+
+			if (syscall(SYS_futex, &ua_flip, FUTEX_WAIT_PRIVATE, want, &ts, NULL, 0) != -1 ||
+			    errno != EAGAIN)
+				get_torn++;
+			if (syscall(SYS_getcpu, &ua_cpu_word, NULL, NULL) ||
+			    ua_cpu_bad(__atomic_load_n(&ua_cpu_word, __ATOMIC_RELAXED)))
+				__atomic_fetch_add(&ua_cpu_torn, 1, __ATOMIC_RELAXED);
+		}
+		__atomic_store_n(&ua_flip_stop, 1, __ATOMIC_RELAXED);
+		if (made)
+			pthread_join(fl, NULL);
+		syscall(SYS_sched_setaffinity, 0, sizeof(all), &all);
+		CHECK(made && !get_torn && !ua_cpu_torn,
+		      "uaccess: aligned get_user (FUTEX_WAIT) and put_user (getcpu) beside stores on %s CPU: "
+		      "%d and %d torn in %d rounds",
+		      online > 1 ? "another" : "the same", get_torn, ua_cpu_torn, UA_TEAR_ITERS);
+	}
+
+	/*
+	 * 4. The same paths fault an untouched page in, fail with EFAULT where
+	 * the page may not be accessed, and an unaligned put_user() across a
+	 * page boundary writes both pages.
+	 */
+	{
+		char *pg = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		unsigned fresh = ~0u, cross = ~0u;
+		int fresh_ok = 0, wait_fresh = 0, ro = 0, none = 0, cross_ok = 0;
+
+		if (pg != MAP_FAILED) {
+			/* Page 0 untouched: get_user reads 0, then put_user writes it. */
+			wait_fresh = syscall(SYS_futex, (unsigned *)pg, FUTEX_WAIT_PRIVATE, 1, NULL, NULL, 0) == -1 &&
+				     errno == EAGAIN;
+			fresh_ok = !syscall(SYS_getcpu, (unsigned *)(pg + 64), NULL, NULL) &&
+				   (fresh = *(unsigned *)(pg + 64)) < (unsigned)online;
+			/* Bytes 4094..4097 of page 1: across pages 1 and 2. */
+			memset(pg + 4096 + 4092, 0xff, 8);
+			if (!syscall(SYS_getcpu, (unsigned *)(pg + 4096 + 4094), NULL, NULL)) {
+				memcpy(&cross, pg + 4096 + 4094, sizeof(cross));
+				cross_ok = cross < (unsigned)online && pg[4096 + 4093] == (char)0xff &&
+					   pg[4096 + 4098] == (char)0xff;
+			}
+			mprotect(pg + 4096, 4096, PROT_READ);
+			ro = syscall(SYS_getcpu, (unsigned *)(pg + 4096), NULL, NULL) == -1 && errno == EFAULT;
+			mprotect(pg + 2 * 4096, 4096, PROT_NONE);
+			none = syscall(SYS_futex, (unsigned *)(pg + 2 * 4096), FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0) == -1 &&
+			       errno == EFAULT;
+			munmap(pg, 3 * 4096);
+		}
+		CHECK(fresh_ok && wait_fresh && cross_ok && ro && none,
+		      "uaccess: get_user/put_user fault in an untouched page: get %s, put %s (cpu %u); unaligned put_user "
+		      "across pages %s (cpu %u); EFAULT: put_user to read-only %s, get_user from PROT_NONE %s",
+		      wait_fresh ? "ok" : "BAD", fresh_ok ? "ok" : "BAD", fresh, cross_ok ? "ok" : "BAD", cross,
+		      ro ? "ok" : "BAD", none ? "ok" : "BAD");
+	}
 }
 
 /*
@@ -2880,6 +3005,225 @@ static void ninep_checks(void)
 		close(fd);
 	buf[n > 0 ? n : 0] = 0;
 	CHECK(strstr(buf, "\t9p\n") != NULL, "9p: file system type %s", strstr(buf, "\t9p\n") ? "registered" : "MISSING from /proc/filesystems");
+}
+
+/* More than a page of records, so the guest must continue at the right offset. */
+#define FUSE_TEST_ENTRIES 256
+
+/*
+ * The largest READDIR(PLUS) size the kernel asked for, set by the daemon in
+ * shared memory. VMALLOC_FLAT can map only one page for sure, so a larger
+ * request means the kernel could fail with ENOMEM, even when the pages it
+ * got this time happened to be contiguous.
+ */
+static uint32_t *fuse_test_max_size;
+
+static void fuse_test_serve(int fd, int plus)
+{
+	union {
+		struct fuse_in_header hdr;
+		char bytes[FUSE_MIN_READ_BUFFER];
+	} req;
+	struct {
+		struct fuse_out_header hdr;
+		union {
+			struct fuse_init_out init;
+			struct fuse_attr_out attr;
+			struct fuse_open_out open;
+			struct fuse_direntplus align;
+			char bytes[32768];
+		} data;
+	} reply;
+
+	while (read(fd, req.bytes, sizeof(req.bytes)) >= (ssize_t)sizeof(req.hdr)) {
+		size_t size = 0;
+		int error = 0;
+
+		switch (req.hdr.opcode) {
+		case FUSE_INIT:
+			reply.data.init = (struct fuse_init_out){
+				.major = FUSE_KERNEL_VERSION, .minor = 31,
+				.flags = FUSE_MAX_PAGES | (plus ? FUSE_DO_READDIRPLUS : 0),
+				.max_pages = 32, .max_write = 4096,
+			};
+			size = sizeof(reply.data.init);
+			break;
+		case FUSE_GETATTR:
+			reply.data.attr = (struct fuse_attr_out){
+				.attr = { .ino = FUSE_ROOT_ID, .mode = S_IFDIR | 0755, .nlink = 2 },
+			};
+			size = sizeof(reply.data.attr);
+			break;
+		case FUSE_OPENDIR:
+			reply.data.open = (struct fuse_open_out){};
+			size = sizeof(reply.data.open);
+			break;
+		case FUSE_READDIR:
+		case FUSE_READDIRPLUS: {
+			struct fuse_read_in in;
+			size_t start = plus ? FUSE_NAME_OFFSET_DIRENTPLUS : FUSE_NAME_OFFSET;
+
+			if (req.hdr.opcode != (plus ? FUSE_READDIRPLUS : FUSE_READDIR)) {
+				error = -EIO;
+				break;
+			}
+			memcpy(&in, req.bytes + sizeof(req.hdr), sizeof(in));
+			if (in.size > *fuse_test_max_size)
+				*fuse_test_max_size = in.size;
+			for (uint64_t i = in.offset; i < FUSE_TEST_ENTRIES; i++) {
+				char name[16];
+				size_t len = snprintf(name, sizeof(name), "entry-%03u", (unsigned int)i);
+				size_t reclen = FUSE_DIRENT_ALIGN(start + len);
+				char *record = reply.data.bytes + size;
+				struct fuse_dirent *entry = (struct fuse_dirent *)(record + start - FUSE_NAME_OFFSET);
+
+				if (size + reclen > in.size || size + reclen > sizeof(reply.data.bytes))
+					break;
+				memset(record, 0, reclen);
+				entry->ino = i + 2;
+				entry->off = i + 1;
+				entry->type = DT_REG;
+				entry->namelen = len;
+				memcpy(entry->name, name, len);
+				size += reclen;
+			}
+			break;
+		}
+		case FUSE_FORGET:
+		case FUSE_BATCH_FORGET:
+			continue;
+		case FUSE_RELEASEDIR:
+		case FUSE_DESTROY:
+			break;
+		default:
+			error = -ENOSYS;
+			break;
+		}
+		reply.hdr = (struct fuse_out_header){
+			.len = sizeof(reply.hdr) + size, .error = error, .unique = req.hdr.unique,
+		};
+		if (write(fd, &reply, reply.hdr.len) != (ssize_t)reply.hdr.len)
+			break;
+	}
+}
+
+static void fuse_test_list(const char *path, size_t count, int plus)
+{
+	union {
+		struct linux_dirent64 {
+			uint64_t ino;
+			int64_t off;
+			unsigned short reclen;
+			unsigned char type;
+			char name[];
+		} align;
+		char bytes[32768];
+	} buf;
+	unsigned int seen = 0;
+	int fd = open(path, O_RDONLY | O_DIRECTORY);
+	int err = fd < 0 ? errno : 0;
+
+	while (!err) {
+		ssize_t n = syscall(SYS_getdents64, fd, buf.bytes, count);
+
+		if (n <= 0) {
+			err = n < 0 ? errno : 0;
+			break;
+		}
+		for (size_t pos = 0; pos < (size_t)n;) {
+			struct linux_dirent64 *entry = (struct linux_dirent64 *)(buf.bytes + pos);
+			char expected[16];
+
+			snprintf(expected, sizeof(expected), "entry-%03u", seen);
+			if (strcmp(entry->name, expected) || entry->off != seen + 1) {
+				err = EIO;
+				break;
+			}
+			seen++;
+			pos += entry->reclen;
+		}
+	}
+	if (fd >= 0)
+		close(fd);
+	CHECK(!err && seen == FUSE_TEST_ENTRIES, "fuse: %s with a %zu-byte buffer: %u entries, %s",
+	      plus ? "readdirplus" : "readdir", count, seen, strerror(err));
+}
+
+static void fuse_checks(void)
+{
+	char path[] = "/tmp/kwfuse-XXXXXX";
+	char node[sizeof(path) + sizeof("/dev")], opts[96];
+
+	fuse_test_max_size = mmap(NULL, sizeof(*fuse_test_max_size), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (fuse_test_max_size == MAP_FAILED) {
+		CHECK(0, "fuse: mmap: %s", strerror(errno));
+		return;
+	}
+	if (!mkdtemp(path)) {
+		CHECK(0, "fuse: mkdtemp: %s", strerror(errno));
+		munmap(fuse_test_max_size, sizeof(*fuse_test_max_size));
+		return;
+	}
+	snprintf(node, sizeof(node), "%s/dev", path);
+	for (int plus = 0; plus <= 1; plus++) {
+		int fd = open("/dev/fuse", O_RDWR);
+		pid_t daemon;
+
+		if (fd < 0 && errno == ENOENT && !mknod(node, S_IFCHR | 0600, makedev(10, 229))) {
+			fd = open(node, O_RDWR);
+			unlink(node);
+		}
+		if (fd < 0) {
+			CHECK(0, "fuse: open device: %s", strerror(errno));
+			break;
+		}
+		snprintf(opts, sizeof(opts), "fd=%d,rootmode=40000,user_id=0,group_id=0", fd);
+		if (mount("kwtest", path, "fuse", 0, opts)) {
+			CHECK(0, "fuse: mount: %s", strerror(errno));
+			close(fd);
+			break;
+		}
+		*fuse_test_max_size = 0;
+		daemon = fork();
+		if (!daemon) {
+			fuse_test_serve(fd, plus);
+			_exit(0);
+		}
+		close(fd);
+		if (daemon > 0) {
+			fuse_test_list(path, 4096, plus);
+			fuse_test_list(path, 32768, plus);
+			CHECK(*fuse_test_max_size == (uint32_t)getpagesize(), "fuse: %s request size %u (expect one page, %d)",
+			      plus ? "readdirplus" : "readdir", *fuse_test_max_size, getpagesize());
+		} else {
+			CHECK(0, "fuse: fork: %s", strerror(errno));
+		}
+		if (umount2(path, MNT_DETACH))
+			CHECK(0, "fuse: unmount: %s", strerror(errno));
+		if (daemon > 0) {
+			kill(daemon, SIGKILL);
+			waitpid(daemon, NULL, 0);
+		}
+	}
+	rmdir(path);
+	munmap(fuse_test_max_size, sizeof(*fuse_test_max_size));
+}
+
+/*
+ * kwcam (VIDEO_KWCAM in kw_defconfig, which selects VIDEO_DEV): the V4L2
+ * core registers its character major whether or not the host has a camera
+ * (kwcam's /dev/video0 is there only with one: the SDK's camera option).
+ */
+static void camera_checks(void)
+{
+	char buf[4096];
+	int fd = open("/proc/devices", O_RDONLY), n;
+
+	n = fd < 0 ? -1 : read(fd, buf, sizeof(buf) - 1);
+	if (fd >= 0)
+		close(fd);
+	buf[n > 0 ? n : 0] = 0;
+	CHECK(strstr(buf, " video4linux\n") != NULL, "camera: V4L2 %s", strstr(buf, " video4linux\n") ? "registered" : "MISSING from /proc/devices");
 }
 
 /* From the kernel's include/uapi/linux/kwshm.h. */
@@ -3008,12 +3352,105 @@ static int open_err(const char *path)
 }
 
 /*
+ * An mmap of /dev/fb0 racing mode changes (FBIOPUT_VSCREENINFO) from
+ * another thread, on another CPU when there is one: every mapping must be
+ * of the buffer the device has now (a tag stored through it reads back with
+ * pread()), and a mode change must fail with EBUSY while it exists.
+ */
+#define FB_RACE_MAPS 200
+static struct {
+	int fd, ready, stop, changes, bad;
+} fb_race;
+
+static void *fb_mode_changer(void *arg)
+{
+	unsigned long mask = 1UL << (long)arg;
+	struct fb_var_screeninfo var;
+	int step = 0;
+
+	syscall(SYS_sched_setaffinity, 0, sizeof(mask), &mask);
+	if (ioctl(fb_race.fd, FBIOGET_VSCREENINFO, &var)) {
+		__atomic_fetch_add(&fb_race.bad, 1, __ATOMIC_RELAXED);
+		__atomic_store_n(&fb_race.ready, 1, __ATOMIC_RELEASE);
+		return NULL;
+	}
+	__atomic_store_n(&fb_race.ready, 1, __ATOMIC_RELEASE);
+	while (!__atomic_load_n(&fb_race.stop, __ATOMIC_ACQUIRE)) {
+		struct fb_var_screeninfo v = var;
+
+		v.xres = v.xres_virtual = (step & 1) ? 320 : 256;
+		v.yres = v.yres_virtual = (step & 1) ? 240 : 192;
+		step++;
+		if (!ioctl(fb_race.fd, FBIOPUT_VSCREENINFO, &v))
+			__atomic_fetch_add(&fb_race.changes, 1, __ATOMIC_RELAXED);
+		else if (errno != EBUSY)
+			__atomic_fetch_add(&fb_race.bad, 1, __ATOMIC_RELAXED);
+		if (!(long)arg)
+			sched_yield();
+	}
+	return NULL;
+}
+
+static void fb_race_check(const char *node)
+{
+	long online = sysconf(_SC_NPROCESSORS_ONLN);
+	unsigned long mask0 = 1, all = online >= 64 ? ~0UL : (1UL << online) - 1;
+	struct fb_var_screeninfo orig;
+	int maps = 0, stale = 0, allowed = 0, started, i;
+	pthread_t th;
+
+	memset(&fb_race, 0, sizeof(fb_race));
+	fb_race.fd = open(node, O_RDWR);
+	if (fb_race.fd < 0 || ioctl(fb_race.fd, FBIOGET_VSCREENINFO, &orig)) {
+		CHECK(0, "kwfb: mmap racing mode changes: open or FBIOGET_VSCREENINFO: %s", strerror(errno));
+		if (fb_race.fd >= 0)
+			close(fb_race.fd);
+		return;
+	}
+	syscall(SYS_sched_setaffinity, 0, sizeof(mask0), &mask0);
+	started = !pthread_create(&th, NULL, fb_mode_changer, (void *)(long)(online > 1));
+	while (started && !__atomic_load_n(&fb_race.ready, __ATOMIC_ACQUIRE))
+		sched_yield();
+	for (i = 0; started && i < FB_RACE_MAPS; i++) {
+		uint32_t tag = 0xfb000000u | i, got = 0;
+		uint32_t *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fb_race.fd, 0);
+		struct fb_var_screeninfo v = orig;
+
+		if (p == MAP_FAILED) {
+			__atomic_fetch_add(&fb_race.bad, 1, __ATOMIC_RELAXED);
+			break;
+		}
+		maps++;
+		__atomic_store_n(p, tag, __ATOMIC_RELAXED);
+		if (pread(fb_race.fd, &got, sizeof(got), 0) != sizeof(got) || got != tag)
+			stale++;
+		v.xres = v.xres_virtual = 128;
+		v.yres = v.yres_virtual = 128;
+		if (!ioctl(fb_race.fd, FBIOPUT_VSCREENINFO, &v) || errno != EBUSY)
+			allowed++;
+		munmap(p, 4096);
+		if ((i & 7) == 7)
+			sched_yield();
+	}
+	__atomic_store_n(&fb_race.stop, 1, __ATOMIC_RELEASE);
+	if (started)
+		pthread_join(th, NULL);
+	syscall(SYS_sched_setaffinity, 0, sizeof(all), &all);
+	ioctl(fb_race.fd, FBIOPUT_VSCREENINFO, &orig);
+	close(fb_race.fd);
+	CHECK(started && !fb_race.bad && maps == FB_RACE_MAPS && fb_race.changes > 0 && !stale && !allowed,
+	      "kwfb: mmap racing mode changes on %s CPU: %d/%d maps, %d mode changes, %d stale maps, "
+	      "%d changes allowed while mapped, %d errors",
+	      online > 1 ? "another" : "the same", maps, FB_RACE_MAPS, fb_race.changes, stale, allowed, fb_race.bad);
+}
+
+/*
  * kwfb (drivers/video/fbdev/kwfb.c): /dev/fb0 (char 29:0; chrdev_node)
  * exists only with a host display (CLI --display). One program at a time:
  * while an open file exists a second open fails with EBUSY, also once its
  * opener has closed it but a forked child still holds the shared file, and
  * while a mapping outlives close(); when the last reference is gone (the
- * child's exit, munmap) the device opens again.
+ * child's exit, munmap) the device opens again. Then fb_race_check().
  */
 static void fb_checks(void)
 {
@@ -3065,8 +3502,6 @@ static void fb_checks(void)
 	if (map != MAP_FAILED)
 		munmap(map, 4096);
 	after_map = open_err(node);
-	if (made)
-		unlink(node);
 	CHECK(a >= 0 && busy_open == EBUSY && busy_child == EBUSY && WIFEXITED(status) && !after_child &&
 	      map != MAP_FAILED && busy_map == EBUSY && !after_map,
 	      "kwfb: first open %s; second open: %s, held by a forked child: %s, after its exit: %s; mmap %s, "
@@ -3075,6 +3510,9 @@ static void fb_checks(void)
 	      busy_child ? strerror(busy_child) : "allowed?", after_child ? strerror(after_child) : "ok",
 	      map != MAP_FAILED ? "ok" : "FAILED", busy_map ? strerror(busy_map) : "allowed?",
 	      after_map ? strerror(after_map) : "ok");
+	fb_race_check(node);
+	if (made)
+		unlink(node);
 }
 
 /*
@@ -3083,7 +3521,9 @@ static void fb_checks(void)
  * read, poll, nanosleep, futex and epoll_wait, or run hot() in user mode,
  * while this process requests cycles through /proc/kwpark (and is parked
  * itself while it waits). Interrupted sleeps must restart transparently;
- * only epoll_wait may return EINTR (as after SIGSTOP and SIGCONT).
+ * only epoll_wait may return EINTR (as after SIGSTOP and SIGCONT). This
+ * process also holds a PSI trigger, whose kernel thread (psimon) must park
+ * with the rest and still report CPU pressure after the cycles.
  */
 struct park_info {
 	unsigned req, done, users, kthreads;
@@ -3201,14 +3641,45 @@ static int park_child(int kind, int rfd, volatile int *shared, volatile int *ein
 	return 1;
 }
 
+/*
+ * One more spinner than CPUs: the trigger (written by this process) must
+ * fire, which only psimon does. An event from before is taken first.
+ */
+static int psi_fires(int psi)
+{
+	struct pollfd pf = { psi, POLLPRI, 0 };
+	pid_t kids[9];
+	int n = sysconf(_SC_NPROCESSORS_ONLN) + 1, i, r;
+
+	if (n < 2)
+		n = 2;
+	if (n > 9)
+		n = 9;
+	poll(&pf, 1, 0);
+	for (i = 0; i < n; i++)
+		if (!(kids[i] = fork()))
+			for (volatile unsigned long x = 0;; x++)
+				;
+	pf.revents = 0;
+	r = poll(&pf, 1, 5000);
+	for (i = 0; i < n; i++) {
+		if (kids[i] > 0) {
+			kill(kids[i], SIGKILL);
+			waitpid(kids[i], NULL, 0);
+		}
+	}
+	return r == 1 && (pf.revents & (POLLPRI | POLLERR)) == POLLPRI;
+}
+
 static void park_checks(void)
 {
 	struct park_info p = { 0 }, first;
-	int fds[PK_N][2], st[PK_N], bad_cycles = 0, ok_children = 0, i, n = 0;
+	int fds[PK_N][2], st[PK_N], bad_cycles = 0, ok_children = 0, i, n = 0, psi, fired = 0;
 	unsigned long long us_sum = 0, us_max = 0;
 	volatile int *shared;
 	pid_t pid[PK_N];
 	char wake[PK_N] = { 'r', 'p', 0, 0, 'e', 0 };
+	static const char trigger[] = "some 10000 500000";
 
 	if (park_read(&first)) {
 		CHECK(0, "park: no /proc/kwpark");
@@ -3222,6 +3693,13 @@ static void park_checks(void)
 		pid[i] = fork();
 		if (pid[i] == 0)
 			_exit(park_child(i, fds[i][0], &shared[0], &shared[1]));
+	}
+
+	/* A trigger written by root starts psimon (kernel/sched/psi.c). */
+	psi = open("/proc/pressure/cpu", O_RDWR | O_NONBLOCK);
+	if (psi >= 0 && write(psi, trigger, sizeof(trigger)) != sizeof(trigger)) {
+		close(psi);
+		psi = -1;
 	}
 
 	/* Let them block (or start computing), then park and resume 20 times. */
@@ -3251,11 +3729,135 @@ static void park_checks(void)
 		close(fds[i][0]);
 		close(fds[i][1]);
 	}
-	CHECK(!bad_cycles && ok_children == PK_N && p.users >= PK_N + 1 && p.kthreads > 0,
+	if (psi >= 0)
+		fired = psi_fires(psi);
+	CHECK(!bad_cycles && ok_children == PK_N && p.users >= PK_N + 1 && p.kthreads > 0 && fired,
 	      "park: %d/20 cycles (%u user tasks, %u kernel threads, %llu us mean, %llu us max); "
-	      "read, poll, nanosleep, futex restarted, epoll_wait EINTR %d times, hot() in user mode: %d/%d children ok",
-	      n, p.users, p.kthreads, n ? us_sum / n : 0, us_max, shared[1], ok_children, PK_N);
+	      "read, poll, nanosleep, futex restarted, epoll_wait EINTR %d times, hot() in user mode: %d/%d children ok; "
+	      "PSI trigger %s",
+	      n, p.users, p.kthreads, n ? us_sum / n : 0, us_max, shared[1], ok_children, PK_N,
+	      psi < 0 ? "REFUSED" : fired ? "held, fired after the cycles" : "held, DID NOT FIRE after the cycles");
+	if (psi >= 0)
+		close(psi);
 	munmap((void *)shared, 4096);
+}
+
+/* Busy until killed, adding to *n (a frozen task's count stays still). */
+static void freeze_counter(const char *name, volatile unsigned long *n)
+{
+	prctl(PR_SET_NAME, name);
+	for (;;)
+		(*n)++;
+}
+
+/* Wait until cgroup.events in @dir says "frozen 1" (up to 5 s). */
+static int freeze_wait(const char *dir)
+{
+	char path[128];
+	int i;
+
+	snprintf(path, sizeof(path), "%s/cgroup.events", dir);
+	for (i = 0; i < 500; i++) {
+		if (file_has(path, "frozen 1"))
+			return 0;
+		usleep(10000);
+	}
+	return -1;
+}
+
+/* Write @val to the file @name in the cgroup @dir. */
+static int cg_set(const char *dir, const char *name, const char *val)
+{
+	char path[128];
+	int fd, ok;
+
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	fd = open(path, O_WRONLY);
+	ok = fd >= 0 && write(fd, val, strlen(val)) == (ssize_t)strlen(val);
+	if (fd >= 0)
+		close(fd);
+	return ok ? 0 : -1;
+}
+
+/*
+ * The cgroup v2 freezer across park cycles (park.c, kernel/signal.c): a
+ * frozen task leaves its trap to park and must trap again however the
+ * cycle ends. Two frozen children count in a busy loop; their counts must
+ * stay still across a cycle that completes and across one that fails
+ * because a stopped child cannot park (-EBUSY after 2 s), and the cgroup
+ * stays frozen.
+ */
+static void park_freeze_check(void)
+{
+	const char *root = "/tmp/kwtest-cg", *dir = "/tmp/kwtest-cg/frozen";
+	struct park_info done = { 0 }, failed = { 0 };
+	volatile unsigned long *n;
+	unsigned long n0 = 0, n1[2] = { 0 }, n2[2] = { 0 };
+	int ok = 0, stopped = 0, frozen = 0, status, i;
+	pid_t pid[3] = { -1, -1, -1 };
+	char buf[16];
+
+	mkdir(root, 0755);
+	if (mount("none", root, "cgroup2", 0, NULL) || mkdir(dir, 0755)) {
+		CHECK(0, "park: frozen cgroup: no cgroup2 (%s)", strerror(errno));
+		return;
+	}
+	n = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	n[0] = n[1] = 0;
+	pid[0] = fork();
+	if (pid[0] == 0)
+		freeze_counter("kwfrz-done", &n[0]);
+	snprintf(buf, sizeof(buf), "%d", pid[0]);
+	if (cg_set(dir, "cgroup.procs", buf) || cg_set(dir, "cgroup.freeze", "1") || freeze_wait(dir))
+		goto out;
+
+	/* A cycle that completes. */
+	n0 = n[0];
+	park_cycle(&done);
+	usleep(200000);
+	n1[0] = n[0];
+
+	/* One that fails: a second frozen child, and a stopped one that cannot park. */
+	pid[1] = fork();
+	if (pid[1] == 0)
+		freeze_counter("kwfrz-fail", &n[1]);
+	pid[2] = fork();
+	if (pid[2] == 0) {
+		for (;;)
+			pause();
+	}
+	kill(pid[2], SIGSTOP);
+	stopped = waitpid(pid[2], &status, WUNTRACED) == pid[2] && WIFSTOPPED(status);
+	snprintf(buf, sizeof(buf), "%d", pid[1]);
+	if (cg_set(dir, "cgroup.procs", buf) || freeze_wait(dir))
+		goto out;
+	ok = 1;
+	n1[1] = n[1];
+	park_cycle(&failed);
+	/* A frozen task that left its trap and missed the park would run meanwhile. */
+	sleep(1);
+	n2[0] = n[0];
+	n2[1] = n[1];
+	frozen = file_has("/tmp/kwtest-cg/frozen/cgroup.events", "frozen 1");
+out:
+	for (i = 0; i < 3; i++) {
+		if (pid[i] > 0) {
+			kill(pid[i], SIGKILL);
+			waitpid(pid[i], &status, 0);
+		}
+	}
+	rmdir(dir);
+	umount(root);
+	if (!ok)
+		CHECK(0, "park: frozen cgroup: could not freeze the children");
+	else
+		CHECK(!done.result && failed.result == -EBUSY && stopped && frozen && n1[0] == n0 &&
+		      n2[0] == n1[0] && n2[1] == n1[1],
+		      "park: frozen cgroup: a cycle that completes (result %d) and one that fails (result %d, "
+		      "blocker %s): frozen counts moved by %lu, %lu and %lu (want 0), cgroup %s",
+		      done.result, failed.result, failed.blocker, n1[0] - n0, n2[0] - n1[0], n2[1] - n1[1],
+		      frozen ? "frozen" : "NOT frozen");
+	munmap((void *)n, 4096);
 }
 
 /*
@@ -3327,6 +3929,80 @@ static void smp_checks(void)
 	      "smp: %ld CPUs; %d threads on CPUs %#lx: atomic add %u, cas %u, mutex %u (want %u, %u, %u)",
 	      online, made, cpus, smp_shared.amo, smp_shared.lrsc, smp_shared.locked,
 	      SMP_THREADS * SMP_ITERS, SMP_THREADS * SMP_ITERS, SMP_THREADS * (SMP_ITERS / 16));
+}
+
+/* Writes STR to PATH; 0 on success. */
+static int cg_write(const char *path, const char *str)
+{
+	int fd = open(path, O_WRONLY), ok;
+
+	if (fd < 0)
+		return -1;
+	ok = write(fd, str, strlen(str)) == (ssize_t)strlen(str);
+	close(fd);
+	return ok ? 0 : -1;
+}
+
+/*
+ * A fork in a cpuset other than the root one keeps the parent's affinity
+ * (cpuset_fork()): user tasks are held on their CPU (migrate_disable(),
+ * kernel/smp.md), so cpus_ptr is one CPU once the parent has switched out,
+ * and a child given cpus_ptr kept only that CPU (nproc 1 under systemd,
+ * which puts each service in a cpuset). In a cgroup2 cpuset made here,
+ * after a sleep (so this task is held), the child's sched_getaffinity()
+ * must still have every online CPU.
+ */
+static void cpuset_fork_checks(void)
+{
+	long online = sysconf(_SC_NPROCESSORS_ONLN);
+	const char *root = "/tmp/kwcg", *child = "/tmp/kwcg/kwtest";
+	unsigned long mask = 0, want = 0;
+	struct timespec ts = { 0, 20 * 1000 * 1000 };
+	char path[64], pid[16], ctl[256] = "";
+	int status = -1, ok, fd, had;
+	pid_t p;
+
+	if (online < 2) {
+		printf("ok   cpuset fork: one CPU online (skipped)\n");
+		return;
+	}
+	mkdir(root, 0755);
+	if (mount("cgroup2", root, "cgroup2", 0, NULL) && errno != EBUSY) {
+		CHECK(0, "cpuset fork: mount cgroup2: %s", strerror(errno));
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/cgroup.subtree_control", root);
+	fd = open(path, O_RDONLY);
+	if (fd >= 0) {
+		if (read(fd, ctl, sizeof(ctl) - 1) < 0)
+			ctl[0] = 0;
+		close(fd);
+	}
+	had = strstr(ctl, "cpuset") != NULL;
+	ok = !cg_write(path, "+cpuset") && (!mkdir(child, 0755) || errno == EEXIST);
+	snprintf(path, sizeof(path), "%s/cgroup.procs", child);
+	snprintf(pid, sizeof(pid), "%d", getpid());
+	ok = ok && !cg_write(path, pid);
+	syscall(SYS_sched_getaffinity, 0, sizeof(want), &want);
+	nanosleep(&ts, NULL);
+	p = ok ? fork() : -1;
+	if (!p) {
+		syscall(SYS_sched_getaffinity, 0, sizeof(mask), &mask);
+		_exit(__builtin_popcountl(mask));
+	}
+	if (p > 0)
+		waitpid(p, &status, 0);
+	snprintf(path, sizeof(path), "%s/cgroup.procs", root);
+	cg_write(path, pid);
+	rmdir(child);
+	snprintf(path, sizeof(path), "%s/cgroup.subtree_control", root);
+	if (!had)
+		cg_write(path, "-cpuset");
+	umount(root);
+	CHECK(ok && p > 0 && WIFEXITED(status) && WEXITSTATUS(status) == __builtin_popcountl(want) &&
+	      __builtin_popcountl(want) == online,
+	      "cpuset fork: %ld CPUs; parent's mask %#lx, a child's in a cgroup2 cpuset has %d CPUs",
+	      online, want, WIFEXITED(status) ? WEXITSTATUS(status) : -1);
 }
 
 /*
@@ -4580,6 +5256,55 @@ static void jit_smp_checks(void)
 	js_smc_check();
 	mv_setaff(0, mv.all);
 }
+
+/* CPUs in a sysfs list such as "0-3" or "0,2-3"; 0 if it cannot be read. */
+static long cpu_list_count(const char *path)
+{
+	char list[256] = "";
+	long n = 0;
+
+	if (!read_line(path, "", 0, list, sizeof(list)))
+		return 0;
+	for (char *p = list; *p >= '0' && *p <= '9';) {
+		long a = strtol(p, &p, 10), b = a;
+
+		if (*p == '-')
+			b = strtol(p + 1, &p, 10);
+		n += b - a + 1;
+		if (*p != ',')
+			break;
+		p++;
+	}
+	return n;
+}
+
+/*
+ * The kernel brings the other CPUs up after boot, the first time CPU 0
+ * idles for 20 ms (arch/wasm/kernel/smp.c), and kwtest as rdinit keeps it
+ * busy: without this wait every SMP check below would see one CPU and be
+ * skipped. Sleep (CPU 0 idle) until the tasks' CPUs (the affinity mask,
+ * which sysconf() counts) are all the present ones. Not with nosmp or
+ * maxcpus=, which can keep CPUs offline (kwtty's wait_cpus() has the same
+ * rule, and also knows that maxcpus=NR_CPUS means no limit).
+ */
+static void wait_cpus(void)
+{
+	char cmdline[1024] = "", *t;
+	long present, online = 0, t0 = mv_now_ms();
+
+	read_line("/proc/cmdline", "", 0, cmdline, sizeof(cmdline));
+	for (t = strtok(cmdline, " \n"); t; t = strtok(NULL, " \n"))
+		if (!strncmp(t, "maxcpus=", 8) || !strcmp(t, "nosmp"))
+			return;
+	mkdir("/sys", 0555);
+	mount("sysfs", "/sys", "sysfs", 0, NULL); /* EBUSY when it is mounted */
+	present = cpu_list_count("/sys/devices/system/cpu/present");
+	if (present < 2)
+		return;
+	while ((online = sysconf(_SC_NPROCESSORS_ONLN)) < present && mv_now_ms() - t0 < 30000)
+		usleep(50 * 1000);
+	CHECK(online == present, "cpus: %ld of %ld present CPUs online after %ld ms", online, present, mv_now_ms() - t0);
+}
 #endif /* __aarch64__ */
 
 static void *hot_thread(void *arg)
@@ -4623,12 +5348,19 @@ int main(int argc, char **argv)
 	 */
 	if (getpid() == 1)
 		mkdir("/tmp", 01777);
+	if (argc > 1 && !strcmp(argv[1], "fuse")) {
+		fuse_checks();
+		goto done;
+	}
 	/* Only the SMP checks (`rdinit=/usr/bin/kwtest -- smp` repeats them faster). */
 	if (argc > 1 && !strcmp(argv[1], "smp")) {
 		mkdir("/proc", 0555);
 		mount("proc", "/proc", "proc", 0, NULL);
+		wait_cpus();
 		uaccess_checks();
+		fb_checks();
 		smp_checks();
+		cpuset_fork_checks();
 		lse_smp_checks();
 		excl_smp_checks();
 		move_checks();
@@ -4645,6 +5377,7 @@ int main(int argc, char **argv)
 #ifdef __aarch64__
 	isa_checks();
 	isa_result_checks(argv[0]);
+	wait_cpus();
 #endif
 
 	/* brk/malloc and anonymous mmap */
@@ -4752,10 +5485,14 @@ int main(int argc, char **argv)
 	input_handler_checks();
 	vsock_checks();
 	ninep_checks();
+	fuse_checks();
+	camera_checks();
 	shm_checks();
 	fb_checks();
 	park_checks();
+	park_freeze_check();
 	smp_checks();
+	cpuset_fork_checks();
 	lse_smp_checks();
 	excl_smp_checks();
 	move_checks();

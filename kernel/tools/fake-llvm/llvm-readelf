@@ -62,7 +62,6 @@ def get_linker_flags(max_memory, shared):
         "-no-gc-sections",  # No idea why this was written with only one -dash.
         "--no-merge-data-segments",
         "--no-entry",
-        "--export-all",
         "--import-memory",
         f"--max-memory={max_memory}",
         "--import-undefined",
@@ -93,7 +92,7 @@ def rewrite_clang(original_args):
 
     if is_linking(args):
         # -shared is the correct clang driver option, except llvm thinks we got a reactor (crt1-reactor.o).
-        # We can solve that by convering it to -Wl,-shared so that it's passed right into the linker.
+        # We can solve that by converting it to -Wl,-shared so that it's passed right into the linker.
         args = ["-Wl,-shared" if arg == "-shared" else arg for arg in args]
 
         max_memory = MAX_MEMORY_WASM32 if arch == "wasm32" else MAX_MEMORY_WASM64
@@ -189,10 +188,13 @@ def rewrite_lld(original_args):
 
 
 def rewrite_objcopy(original_args):
+    """The arguments for the real llvm-objcopy, or None when done here."""
     args = []
     section_flags = False
     for arg in original_args:
         if arg == "--set-section-flags":
+            # Kernels before 7.3.6 (scripts/Makefile.vmlinux) mark .modinfo
+            # noload, which llvm-objcopy refuses for a wasm module.
             section_flags = True
             continue
 
@@ -200,9 +202,16 @@ def rewrite_objcopy(original_args):
             section_flags = False
             if arg != ".modinfo=noload":
                 raise RuntimeError(
-                    "--set-section-flags not supported - normally suppressed, but unknown arg {arg}"
+                    f"--set-section-flags not supported - normally suppressed, but unknown arg {arg}"
                 )
             continue
+
+        elif arg.startswith(".modinfo=") and args and args[-1] == "--dump-section":
+            # modules.builtin.modinfo (scripts/Makefile.vmlinux): vmlinux has
+            # no .modinfo (arch/wasm/kernel/vmlinux.lds.S discards it, as
+            # wasm-ld cannot make an (INFO) section), so the file is empty.
+            Path(arg[len(".modinfo=") :]).write_bytes(b"")
+            return None
 
         elif arg == "--strip-unneeded-symbol=__mod_device_table__*":
             continue
@@ -226,6 +235,8 @@ def main():
         args = rewrite_lld(args)
     elif tool == "llvm-objcopy":
         args = rewrite_objcopy(args)
+        if args is None:
+            return
     else:
         pass  # Passthrough other parts of the toolchain.
 

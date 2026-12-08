@@ -28,7 +28,7 @@
 // globals it touches and reflects them), and `patch_wgsl` replaces the
 // fetch and store stubs' WGSL with the real code after naga wrote it.
 
-use std::collections::{HashMap, HashSet};
+use crate::{HashMap, HashSet};
 
 const OP_NAME: u32 = 5;
 const OP_MEMBER_NAME: u32 = 6;
@@ -160,19 +160,19 @@ pub fn lower_texel_buffers(words: Vec<u32>, vertex: bool) -> Result<(Vec<u32>, T
 		return Ok((words, Texel::default()));
 	}
 	// image types of Dim Buffer, sampled images of them, pointers to either
-	let mut tb_img: HashMap<u32, u32> = HashMap::new(); // image type -> sampled type
-	let mut tb_fmt: HashMap<u32, u32> = HashMap::new(); // image type -> its SPIR-V ImageFormat
-	let mut tb_simg: HashMap<u32, u32> = HashMap::new(); // sampled image type -> image type
-	let mut tb_ptr: HashMap<u32, u32> = HashMap::new(); // UniformConstant pointer -> image type
-	let mut tb_arr: HashSet<u32> = HashSet::new(); // arrays of them (and pointers to those)
-	let mut ints: HashMap<u32, (u32, bool)> = HashMap::new();
-	let mut floats: HashMap<u32, u32> = HashMap::new();
-	let mut vecs: HashMap<u32, (u32, u32)> = HashMap::new();
-	let mut ptrs: HashMap<u32, (u32, u32)> = HashMap::new(); // pointer -> (class, pointee)
+	let mut tb_img: HashMap<u32, u32> = HashMap::default(); // image type -> sampled type
+	let mut tb_fmt: HashMap<u32, u32> = HashMap::default(); // image type -> its SPIR-V ImageFormat
+	let mut tb_simg: HashMap<u32, u32> = HashMap::default(); // sampled image type -> image type
+	let mut tb_ptr: HashMap<u32, u32> = HashMap::default(); // UniformConstant pointer -> image type
+	let mut tb_arr: HashSet<u32> = HashSet::default(); // arrays of them (and pointers to those)
+	let mut ints: HashMap<u32, (u32, bool)> = HashMap::default();
+	let mut floats: HashMap<u32, u32> = HashMap::default();
+	let mut vecs: HashMap<u32, (u32, u32)> = HashMap::default();
+	let mut ptrs: HashMap<u32, (u32, u32)> = HashMap::default(); // pointer -> (class, pointee)
 	let mut void_ty = None;
-	let mut set_of: HashMap<u32, u32> = HashMap::new();
-	let mut binding_of: HashMap<u32, u32> = HashMap::new();
-	let mut val_ty: HashMap<u32, u32> = HashMap::new();
+	let mut set_of: HashMap<u32, u32> = HashMap::default();
+	let mut binding_of: HashMap<u32, u32> = HashMap::default();
+	let mut val_ty: HashMap<u32, u32> = HashMap::default();
 	let mut vars: Vec<(u32, u32)> = Vec::new(); // (variable, image type)
 	let mut i = 5;
 	while i < words.len() {
@@ -248,7 +248,7 @@ pub fn lower_texel_buffers(words: Vec<u32>, vertex: bool) -> Result<(Vec<u32>, T
 		bound - 1
 	};
 	let mut tv: Vec<Var> = Vec::new();
-	let mut var_index: HashMap<u32, usize> = HashMap::new();
+	let mut var_index: HashMap<u32, usize> = HashMap::default();
 	for &(v, img) in &vars {
 		let st = tb_img[&img];
 		let kind = match (ints.get(&st), floats.get(&st)) {
@@ -269,7 +269,7 @@ pub fn lower_texel_buffers(words: Vec<u32>, vertex: bool) -> Result<(Vec<u32>, T
 
 	// Values that are a texel buffer (loads of its variable and the images
 	// taken from them), and what the module does with each.
-	let mut alias: HashMap<u32, usize> = HashMap::new();
+	let mut alias: HashMap<u32, usize> = HashMap::default();
 	let mut other_texel_ptr = false; // OpImageTexelPointer on other images
 	let mut i = 5;
 	while i < words.len() {
@@ -345,7 +345,7 @@ pub fn lower_texel_buffers(words: Vec<u32>, vertex: bool) -> Result<(Vec<u32>, T
 	let t_void = void_ty.unwrap_or(void_new);
 	let any_signed = tv.iter().any(|t| t.atomic == Some(true));
 	// per sampled kind: vec4 type, zero, fetch and store function types
-	let mut kinds: HashMap<char, (u32, u32, u32, u32, u32)> = HashMap::new(); // kind -> (ck, v4, zero, fty_fetch, fty_store)
+	let mut kinds: HashMap<char, (u32, u32, u32, u32, u32)> = HashMap::default(); // kind -> (ck, v4, zero, fty_fetch, fty_store)
 	for t in tv.iter_mut() {
 		if !kinds.contains_key(&t.kind) {
 			let e = (t.ck, id(), id(), id(), id());
@@ -440,7 +440,7 @@ pub fn lower_texel_buffers(words: Vec<u32>, vertex: bool) -> Result<(Vec<u32>, T
 
 	// Removed: the texel buffer types and variables, the Image-class
 	// pointers only their texel pointers used, and everything naming them.
-	let mut gone: HashSet<u32> = HashSet::new();
+	let mut gone: HashSet<u32> = HashSet::default();
 	gone.extend(tb_img.keys());
 	gone.extend(tb_simg.keys());
 	gone.extend(tb_ptr.keys());
