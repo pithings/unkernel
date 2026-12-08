@@ -166,10 +166,13 @@
   `openshell-sandbox`, which requires ABI 3 or later; with it, that
   runtime's `capability-probe` qualifies in the guest (Landlock, seccomp
   user notification with ADDFD, task memory, socket confinement). kwtest's
-  `landlock:` check. +81,121 bytes lowered (8,926,238 to 9,007,359),
-  +25,581 gzip -n -9 (2,990,499 to 3,016,080), +106,370 wasm64, 16 KiB less
-  RAM available at boot at 2 GiB, no new imports (2026-11-30, LLVM 22.1.8
-  and Binaryen 133).
+  `landlock:` check. The UP `vmlinux32.wasm` grows 81,557 bytes, +25,316
+  gzip -n -9, one Wasm page to the minimum of `env.memory` (174 to 175),
+  36 KiB less in the boot `Memory:` line at 2 GiB; the SMP one 80,933
+  bytes, +26,988 gzip, its minimum unchanged (184); no new imports
+  (2026-12-08, LLVM 22.1.8 and Binaryen 133).
+  Runtime cost (the LSM hooks Landlock registers run without a ruleset
+  too) is not measured.
 - `FRAME_WARN=3072`: clang's wasm backend gives each variadic call its own
   16-byte stack slot (`snmp_seq_show` 2304 bytes, all others under 1024).
   The kernel builds without warnings; keep it that way.
