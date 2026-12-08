@@ -161,17 +161,24 @@ Open:
    each 64K ops cost 1 MiB of guest RAM per CPU) only if long sessions
    show the same; per-CPU code caches on
    SMP; a cheaper decoder only if decode stays above about 8% of npm's
-   time. Apk
-   and shell: bigger regions (most remaining exits leave full ones), exits
-   into self-loop modules, `run`'s entry path and region prologues, NZCV
+   time. Long-running compiled code (Perl, node and bun loops): the
+   host is front-end bound on it, so only changes that remove host
+   instructions without adding code pay (register traffic by path,
+   hashed indirect jumps, regions formed once, bigger regions,
+   registers as parameters, per-target links and module format v2 are
+   all measured and rejected): structured forward branches for hops
+   inside a region and a shorter path through the chained exit (in
+   progress, unmeasured), then the two causes of run-to-run variance
+   (kwemu.md, Next steps). Apk
+   and shell: `run`'s entry path and region prologues, NZCV
    materialisation. Not worth revisiting: the compile threshold and heat
    policy, the block-table size, the interpreter's dispatch.
 2. **A64 features**: ARMv8.0-A with AES, PMULL, SHA1, SHA2, CRC32, LSE,
-   SHA512 and SHA3 is in (a64/isa.md, What is implemented). Not implemented: SVE/SME, SM3
-   and SM4, FP16 arithmetic, RNDR, later-architecture encodings (the
-   coverage tool lists what corpora use). The interpreter's AES is
-   bitsliced; compiled AES reads data-indexed tables, so it is not
-   constant-time on the host.
+   SHA512, SHA3 and DOTPROD is in (a64/isa.md, What is implemented). Not
+   implemented: SVE/SME, SM3 and SM4, FP16 arithmetic, RNDR,
+   later-architecture encodings (the coverage tool lists what corpora
+   use). The interpreter's AES is bitsliced; compiled AES reads
+   data-indexed tables, so it is not constant-time on the host.
 3. A cheaper data-TLB fast path, which also helps without the JIT.
 4. **Worker mode** (`createKernel({ worker: true })`, CLI `--worker`, page
    default where the page is cross-origin isolated, `?worker=0` off;
@@ -340,8 +347,8 @@ Open:
     Suspend and resume (web.md). A snapshot stays restorable only
     while its disks are unchanged; vsock sessions and guest TCP
     connections do not survive a restore (the guest's ends are reset), but
-    host file systems do, with their open files (in worker mode only with
-    `commit`: other worker-mode snapshots refuse while anything is
+    host file systems do, with their open files (in worker mode a
+    snapshot waits as one with `commit` does while anything is
     mounted). Next, roughly in order:
     - **Rewind and fork**: restore one snapshot again after the disk moved
       on, or several times. Needs the disk state frozen at the seal, e.g.
@@ -403,12 +410,14 @@ Open:
   zero input, only once FPSR.IXC is set) inline
   (generic.zig), and where the host compiles SIMD the integer AdvSIMD
   ops, the AdvSIMD FP forms a64/jit.md lists (vector arithmetic, min/max,
-  compares, single-precision FMLA/FMLS and conversions; a fast path, and
+  compares, single-precision FMLA/FMLS (and 2D where the host's relaxed
+  multiply-adds are fused) and conversions; a fast path, and
   off it a call that stores only the V registers read), LD1/ST1, LDP/STP
   of V registers, AES, PMULL, SHA1, SHA256 and SHA512 (vec.zig); the
   other generic ops (among them the scalar AdvSIMD FP forms, pairwise and
   across-lanes FP, FMULX, FABD, FACGE/FACGT, the reciprocal estimates and
-  steps, FRINT*, the other FCVT* and the 2D FMLA/FMLS and conversions)
+  steps, vector FRINT*, the other vector FCVT* and, without fused multiply-adds, the 2D
+  FMLA/FMLS, and conversions)
   are calls of the reference interpreter through the kernel's function
   table, with the module's registers spilled around them (2026-11-24).
   Exclusives, LDAR/STLR and the LSE atomics are inline too, with wasm

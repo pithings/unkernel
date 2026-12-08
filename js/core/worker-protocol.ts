@@ -49,6 +49,8 @@ export interface WorkerBootSpec {
 	zram?: boolean | number;
 	zswap?: boolean | number;
 	jit?: boolean;
+	/** CreateKernelOptions.aslr: `kw.aslr=1` on the command line. */
+	aslr?: boolean;
 	/** CPUs for an SMP kernel (CreateKernelOptions.cpus); the worker starts their threads itself. */
 	cpus?: number;
 	consoleSize?: { cols: number; rows: number };
@@ -164,7 +166,7 @@ export type ToWorker =
 	| { t: "resize"; cols: number; rows: number }
 	| { t: "sync"; id: number; timeout?: number }
 	| { t: "stop"; code?: number; reason?: string }
-	/** The owner's AbortSignal fired: abort the downloads, or stop the kernel once booted. */
+	/** The owner's AbortSignal fired during the boot: abort it (no effect once booted). */
 	| { t: "abort" }
 	/**
 	 * An operation on disk `index` (built order), answered by "disk-result":
@@ -252,7 +254,7 @@ export type FromWorker =
 	| { t: "input-state"; mask: number }
 	/**
 	 * The answer to "frame-want" `id`: the mode, and the pixels as packed
-	 * XRGB8888 rows (width * 4 bytes; transferred), or null when the picture
+	 * rows in mode.format (width * 4 bytes; transferred), or null when the picture
 	 * did not change since the last frame sent or no program has the display.
 	 */
 	| { t: "frame"; id: number; mode: DisplayMode | null; data: Uint8Array | null }
@@ -320,7 +322,7 @@ export type FromWorker =
 	 * A "snapshot" with `commit` at the kernel's consistent point, its disks
 	 * durable: the snapshot (memory transferred) for the owner to commit; the
 	 * kernel waits for "snapshot-commit". `vsockIn`: the vsock packets the
-	 * worker had delivered to the kernel by then, of those the owner sent.
+	 * kernel had taken at the snapshot point, of those the owner sent.
 	 */
 	| { t: "snapshot-held"; id: number; snapshot: KernelSnapshot; vsockIn: number }
 	/**

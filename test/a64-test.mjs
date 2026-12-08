@@ -41,6 +41,7 @@ const cases = [
   { guest: "simdtest", args: [], status: 0 },
   { guest: "fptest", args: [], status: 0 },
   { guest: "simdfptest", args: [], status: 0 },
+  { guest: "dottest", args: [], status: 0 },
   { guest: "bench", args: ["200000", "2", "20"], status: 0 },
   { guest: "kbench", args: ["interp", "2"], status: 0 },
 ];
@@ -154,6 +155,8 @@ const modes = [
   ["wasm64+jit", (elf, args) => runWasm(elf, args, jitModule, createJitHost({ eager: true }))],
   ["wasm64+jit/thr", (elf, args) => runWasm(elf, args, jitModule, createJitHost())],
   ["wasm64+jit/nosimd", (elf, args) => runWasm(elf, args, jitModule, createJitHost({ eager: true, simd: false }))],
+  ["wasm64+jit/v2", (elf, args) => runWasm(elf, args, jitModule, createJitHost({ eager: true, v2: true, chain: true }))],
+  ["wasm64+jit/v2thr", (elf, args) => runWasm(elf, args, jitModule, createJitHost({ v2: true, chain: true }))],
   ["lockstep", runLockstep],
 ];
 if (jit32Module) modes.splice(4, 0, ["wasm32+jit", (elf, args) => runWasm(elf, args, jit32Module, createJitHost({ eager: true, mem32: true }))]);
