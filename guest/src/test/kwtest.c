@@ -152,6 +152,7 @@ static int failures;
 #include <sys/sysmacros.h>
 #include <sys/ucontext.h>
 #include <linux/vm_sockets.h>
+#include <sound/asound.h>
 #include <linux/userfaultfd.h>
 #include <linux/rtnetlink.h>
 #include <linux/fib_rules.h>
@@ -2995,6 +2996,32 @@ static const char *chrdev_node(const char *dev, const char *tmp, unsigned int ma
 }
 
 /*
+ * The ALSA timer device (SND_PCM_TIMER, which selects SND_TIMER), with or
+ * without a sound card: /dev/snd/timer (116:33; chrdev_node) answers its
+ * protocol version. alsa-lib's dmix waits on the PCM timer of the card it
+ * shares, and does not open without it.
+ */
+static void sound_timer_checks(void)
+{
+	const char *node = NULL;
+	int made = 0, fd = -1, ver = 0, rc = -1, err = 0;
+
+	node = chrdev_node("/dev/snd/timer", "/tmp/.kwtest-snd-timer", 116, 33, &made);
+	if (!node)
+		err = errno;
+	else if ((fd = open(node, O_RDONLY | O_CLOEXEC)) < 0)
+		err = errno;
+	else if ((rc = ioctl(fd, SNDRV_TIMER_IOCTL_PVERSION, &ver)))
+		err = errno;
+	if (fd >= 0)
+		close(fd);
+	if (made)
+		unlink(node);
+	CHECK(!rc, "sound timer: /dev/snd/timer %s (protocol %d.%d.%d)", rc ? strerror(err) : "ok",
+	      ver >> 16, (ver >> 8) & 0xff, ver & 0xff);
+}
+
+/*
  * AF_VSOCK (kwvsock, net/vmw_vsock/kwvsock.c). The guest's CID comes from
  * /dev/vsock (its minor from /proc/misc; chrdev_node). With a host device
  * (the CLI's and the page's default) it is 3, and a connect to host port 9,
@@ -5539,6 +5566,7 @@ int main(int argc, char **argv)
 	uaccess_checks();
 	vaspace_checks();
 	input_handler_checks();
+	sound_timer_checks();
 	vsock_checks();
 	ninep_checks();
 	fuse_checks();

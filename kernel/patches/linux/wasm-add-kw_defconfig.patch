@@ -33,9 +33,9 @@ calls.
 
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/configs/kw_defconfig  | 278 ++++++++++++++++++++++++++++++++
+ arch/wasm/configs/kw_defconfig  | 280 ++++++++++++++++++++++++++++++++
  arch/wasm/configs/kw_smp.config |  32 ++++
- 2 files changed, 310 insertions(+)
+ 2 files changed, 312 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
 
@@ -43,7 +43,7 @@ diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_defconfig
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,280 @@
 +# unkernel: wasm64 kernel, emulated arm64 user mode (kwemu)
 +# CONFIG_LOCALVERSION_AUTO is not set
 +CONFIG_DEFAULT_HOSTNAME="unkernel"
@@ -188,14 +188,16 @@ new file mode 100644
 +CONFIG_KWSHM=y
 +# /dev/udmabuf: dma-bufs from memfds (lavapipe exports its images so)
 +CONFIG_UDMABUF=y
-+# kwsnd: ALSA playback when the host has audio, plus OSS /dev/dsp for SDL 1.2
++# kwsnd: ALSA playback when the host has audio, plus OSS /dev/dsp for SDL 1.2,
++# and the PCM timer, which alsa-lib's dmix waits on: with it programs share
++# the card without a sound server
 +CONFIG_SOUND=y
 +CONFIG_SND=y
 +CONFIG_SND_OSSEMUL=y
 +# CONFIG_SND_MIXER_OSS is not set
 +CONFIG_SND_PCM_OSS=y
 +# CONFIG_SND_PCM_OSS_PLUGINS is not set
-+# CONFIG_SND_PCM_TIMER is not set
++CONFIG_SND_PCM_TIMER=y
 +# CONFIG_SND_PROC_FS is not set
 +# CONFIG_SND_CTL_FAST_LOOKUP is not set
 +CONFIG_SND_KWSND=y
