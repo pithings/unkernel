@@ -143,6 +143,17 @@
   (`wasm_driver_usb_*`) (2026-11-29, LLVM 22.1.8 and Binaryen 133). Of the
   objects, usbcore is about 257 KB, the four serial drivers with
   usbserial 126 KB, kwusb 15 KB.
+- kwsnd's PCM timer: SND_PCM_TIMER (SND_TIMER follows), which alsa-lib's
+  dmix waits on, so that several programs share the card without a sound
+  server: two `aplay` through a dmix of hw:0,0 play at once and the host
+  gets them mixed, where a second open of hw:0,0 is EBUSY (on 1 and 2
+  CPUs). The guest's ALSA configuration has to name dmix: alsa-lib has no
+  card file for kwsnd, so its default is a plug over hw:0,0, and dmix's
+  `ipc_gid` must be a group that exists. kwtest's `sound timer:` check
+  (`/dev/snd/timer`). The UP `vmlinux32.wasm` grows 22,022 bytes, +8,916
+  gzip -n -9; the SMP one 22,476 bytes, +7,567 gzip; the minimum of
+  `env.memory`, the imports and the boot `Memory:` line at 2 GiB are
+  unchanged (2026-12-08, LLVM 22.1.8 and Binaryen 133).
 - COREDUMP (ELF_CORE follows): the notes come from the ptrace regsets
   (`CORE_DUMP_USE_REGSET`, as arm64), so `gdb prog core` works; +23.5 KB
   lowered (8,553,809 to 8,577,327 bytes), +9.1 KB gzip, +25 KB wasm64,

@@ -13,7 +13,8 @@
 // the tests run does not matter, and checked byte for byte at the end.
 import test, { after, describe } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import http from "node:http";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -447,3 +448,68 @@ for (const name of ["alpine", "debian"]) {
 		});
 	});
 }
+
+test("openDistroDisk({ sha256 }): the hash is the snapshot's stamp, so the same image at another path restores and another image does not", async () => {
+	// The first 64 KiB are all DistroDisk.open() reads: an erofs superblock labelled kwroot.
+	const img = new Uint8Array(65536);
+	new DataView(img.buffer).setUint32(1024, 0xe0f5e1e2, true);
+	img.set(new TextEncoder().encode("kwroot"), 1024 + 64);
+	const [a, b, c] = ["a", "b", "c"].map((n) => path.join(tmp, `sha-${n}.erofs`)) as [string, string, string];
+	writeFileSync(a, img);
+	writeFileSync(b, img);
+	utimesSync(b, 1, 1); // another mtime: without the hash, another stamp
+	img[1024 + 48] = 1; // another uuid: another image
+	writeFileSync(c, img);
+	const saved = await openDistroDisk(a, { sha256: sha(a) });
+	const state = [saved.snapshotState()];
+	assert.equal(state[0]!.stamp, `sha256=${sha(a)}`);
+	const disks = [await openDistroDisk(b, { sha256: sha(b) }), await openDistroDisk(b), await openDistroDisk(c, { sha256: sha(c) })];
+	try {
+		assert.equal(snapshotDiskMismatch(state, [disks[0]!]), null);
+		assert.match(snapshotDiskMismatch(state, [disks[1]!]) ?? "", /the snapshot knows this image by its SHA-256 \(\w{64}\): give that as the distro's sha256/);
+		assert.match(snapshotDiskMismatch(state, [disks[2]!]) ?? "", /is not the disk of the snapshot/);
+		await assert.rejects(openDistroDisk(b, { sha256: sha(b).toUpperCase() }), /sha256 must be 64 lowercase hex digits/);
+	} finally {
+		for (const d of [saved, ...disks]) d.close();
+	}
+});
+
+test("a distro snapshot taken on a file restores over HTTP when both sides give the image's sha256 (issue #125)", async () => {
+	const img = new Uint8Array(65536);
+	new DataView(img.buffer).setUint32(1024, 0xe0f5e1e2, true);
+	img.set(new TextEncoder().encode("kwroot"), 1024 + 64);
+	img[1024 + 48] = 2;
+	const file = path.join(tmp, "sha-http.erofs");
+	writeFileSync(file, img);
+	const hash = sha(file);
+	// A Range server with an ETag of its own, as a CDN serves the image.
+	const server = http.createServer((req, res) => {
+		const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "");
+		const head = { "accept-ranges": "bytes", etag: '"cdn-1"' };
+		if (!m) { res.writeHead(200, { ...head, "content-length": img.length }); res.end(img); return; }
+		const start = Number(m[1]), end = Math.min(img.length - 1, Number(m[2]));
+		res.writeHead(206, { ...head, "content-range": `bytes ${start}-${end}/${img.length}`, "content-length": end - start + 1 });
+		res.end(img.subarray(start, end + 1));
+	});
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+	const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/sha-http.erofs`;
+	const disks: { close(): void }[] = [];
+	try {
+		const plain = await openDistroDisk(file), hashed = await openDistroDisk(file, { sha256: hash });
+		disks.push(plain, hashed);
+		const overHttp = await openDistroDisk(url, { prefetch: false }), overHttpHashed = await openDistroDisk(url, { prefetch: false, sha256: hash });
+		disks.push(overHttp, overHttpHashed);
+		// Without the hash the stamps are the file's and the URL's: refused, with a message that says why.
+		assert.match(snapshotDiskMismatch([plain.snapshotState()], [overHttp]) ?? "",
+			/was changed by another program after the snapshot .*, or it is the same image from another file or URL/);
+		assert.equal(snapshotDiskMismatch([hashed.snapshotState()], [overHttpHashed]), null);
+		assert.match(snapshotDiskMismatch([plain.snapshotState()], [overHttpHashed]) ?? "", /was given a SHA-256, but the snapshot knows this image by its source/);
+		const other = await openDistroDisk(url, { prefetch: false, sha256: "0".repeat(64) });
+		disks.push(other);
+		assert.match(snapshotDiskMismatch([hashed.snapshotState()], [other]) ?? "", new RegExp(`was given the SHA-256 0{64}, the snapshot's image has ${hash}`));
+	} finally {
+		for (const d of disks) d.close();
+		server.closeAllConnections();
+		await new Promise<void>((r) => server.close(() => r()));
+	}
+});
