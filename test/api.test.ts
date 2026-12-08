@@ -512,7 +512,7 @@ console.log(stdout.trim());
 			await assert.rejects(sdk.loadKernelModule(url, { smp }), isPage(/^http:\S+\/\.vite\/deps\/unkernel\.wasm is an HTML page, not the kernel: .*optimizeDeps\.exclude/));
 	});
 
-	test("a kernel URL is revalidated by default and taken from the HTTP cache with cache/kernelCache \"default\", inline and fetched by a worker", async (t) => {
+	test("a kernel URL is revalidated by default and taken from the HTTP cache with fetch/kernelFetch { cache: \"default\" }, inline and fetched by a worker", async (t) => {
 		// Node's fetch has no HTTP cache, but it sends the mode's request header: "cache-control: max-age=0" for "no-cache".
 		const seen: string[] = [];
 		const http = createServer((req, res) => {
@@ -524,12 +524,12 @@ console.log(stdout.trim());
 		t.after(() => http.close());
 		const base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
 		assert.ok(await sdk.loadKernelModule(`${base}/a.wasm`) instanceof WebAssembly.Module);
-		assert.ok(await sdk.loadKernelModule(`${base}/b.wasm`, { cache: "default" }) instanceof WebAssembly.Module);
+		assert.ok(await sdk.loadKernelModule(`${base}/b.wasm`, { fetch: { cache: "default" } }) instanceof WebAssembly.Module);
 		const runs = [
 			{ name: "c", worker: false },
-			{ name: "d", worker: false, kernelCache: "default" as const },
+			{ name: "d", worker: false, kernelFetch: { cache: "default" as const } },
 			{ name: "e", worker: true, compileInWorker: true },
-			{ name: "f", worker: true, compileInWorker: true, kernelCache: "default" as const },
+			{ name: "f", worker: true, compileInWorker: true, kernelFetch: { cache: "default" as const } },
 		];
 		await Promise.all(runs.map(({ name, ...o }) => boot(t, { ...o, kernel: `${base}/${name}.wasm`, cpus: 1, log: () => {} })));
 		assert.deepEqual(seen.sort(), ["/a.wasm max-age=0", "/b.wasm -", "/c.wasm max-age=0", "/d.wasm -", "/e.wasm max-age=0", "/f.wasm -"]);
