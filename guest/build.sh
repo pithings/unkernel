@@ -50,7 +50,7 @@ index() {
 	(
 		. "$guest/lib/env.sh"   # build, base_bundle
 		local out
-		out="$(realpath -m "${KW_DISTRO_OUT:-$build/distro}")"
+		out="$(realpath_m "${KW_DISTRO_OUT:-$build/distro}")"
 		mkdir -p "$out"
 		node "$guest/tools/distros-json.mjs" "$out" --bundle "$base_bundle"
 	)

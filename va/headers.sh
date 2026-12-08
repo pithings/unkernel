@@ -11,7 +11,7 @@ va_headers() {
 	local tgz="$dl/libva-$LIBVA_VERSION.tar.gz"
 	fetch_verified "$LIBVA_URL" "$tgz" "$LIBVA_SHA256"
 	mkdir -p "$dir"
-	tar -xzf "$tgz" -C "$dir" --strip-components=1 --wildcards "libva-$LIBVA_VERSION/va/*.h" "libva-$LIBVA_VERSION/va/va_version.h.in"
+	tar -xzf "$tgz" -C "$dir" --strip-components=1
 	local maj min mic
 	IFS=. read -r maj min mic <<<"$LIBVA_API_VERSION"
 	sed -e "s/@VA_API_MAJOR_VERSION@/$maj/; s/@VA_API_MINOR_VERSION@/$min/; s/@VA_API_MICRO_VERSION@/$mic/; s/@VA_API_VERSION@/$LIBVA_API_VERSION/g" \

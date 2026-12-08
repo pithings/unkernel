@@ -165,7 +165,7 @@ while read -r archive suite path sum mtime; do
 		# What InRelease (the one just before it) says of the uncompressed file.
 		read -r want size < <(awk -v p="${path%.xz}" '/^[^ ]/ { s = ($1 == "SHA256:") } s && $3 == p { print $1, $2 }' "$release")
 		xz -dc "$file" > "$file.plain"
-		[ "$(sha256sum < "$file.plain" | cut -d' ' -f1)" = "${want:-}" ] && [ "$(stat -c %s "$file.plain")" = "${size:-}" ] ||
+		[ "$(sha256sum < "$file.plain" | cut -d' ' -f1)" = "${want:-}" ] && [ "$(wc -c < "$file.plain" | tr -d '[:space:]')" = "${size:-}" ] ||
 			{ echo "debian: $file does not match ${path%.xz} in $release" >&2; exit 1; }
 		name="${name%.xz}.lz4"
 		"$lz4" < "$file.plain" > "$lists/$name"
@@ -386,7 +386,15 @@ fi
 # The command map without the commands the image has (/usr/local: the
 # kw-init's poweroff, halt and reboot).
 awk 'NR == FNR { have[$0]; next } !($1 in have)' \
-	<(find "$stage/usr/bin" "$stage/usr/sbin" "$stage/usr/local/bin" "$stage/usr/local/sbin" -maxdepth 1 ! -type d -printf '%f\n') \
+	<(python3 - "$stage/usr/bin" "$stage/usr/sbin" "$stage/usr/local/bin" "$stage/usr/local/sbin" <<'PY'
+import os, sys
+
+for directory in sys.argv[1:]:
+    for entry in os.scandir(directory):
+        if not entry.is_dir(follow_symlinks=False):
+            print(entry.name)
+PY
+	) \
 	"$stage/usr/lib/kw-commands" > "$stage/usr/lib/kw-commands.new"
 mv "$stage/usr/lib/kw-commands.new" "$stage/usr/lib/kw-commands"
 

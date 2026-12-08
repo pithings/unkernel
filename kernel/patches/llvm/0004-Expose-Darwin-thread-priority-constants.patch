@@ -1,0 +1,31 @@
+From 9a785c6fe3cdaeeec2016d03c2ce811b0327dc9f Mon Sep 17 00:00:00 2001
+From: sangam biradar <me.sangambiradar@gmail.com>
+Date: Sun, 29 Nov 2026 04:55:38 +0530
+Subject: [PATCH] Expose Darwin thread priority constants
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+---
+ llvm/lib/Support/CrashRecoveryContext.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/llvm/lib/Support/CrashRecoveryContext.cpp b/llvm/lib/Support/CrashRecoveryContext.cpp
+index 1ba0c2383..7ecd278e1 100644
+--- a/llvm/lib/Support/CrashRecoveryContext.cpp
++++ b/llvm/lib/Support/CrashRecoveryContext.cpp
+@@ -6,6 +6,13 @@
+ //
+ //===----------------------------------------------------------------------===//
+ 
++#ifdef __APPLE__
++#ifndef _DARWIN_C_SOURCE
++#define _DARWIN_C_SOURCE
++#endif
++#include <sys/resource.h>
++#endif
++
+ #include "llvm/Support/CrashRecoveryContext.h"
+ #include "llvm/Config/llvm-config.h"
+ #include "llvm/Support/ErrorHandling.h"
+-- 
+2.54.0 (Apple Git-157)
+

@@ -77,7 +77,11 @@ install_tree() {
 				{ echo "install_tree: $src/$f has no header block (SPDX lines, then an empty line)" >&2; return 1; }
 		fi
 		[ -L "$src/$f" ] || if [ -x "$src/$f" ]; then chmod 755 "$dest/$f"; else chmod 644 "$dest/$f"; fi
-	done < <(cd "$src" && find . \( -type f -o -type l \) -printf '%P\0' | sort -z)
+	done < <(
+		cd "$src" &&
+			find . \( -type f -o -type l \) -print0 |
+				python3 -c 'import sys; paths = sorted(p[2:] for p in sys.stdin.buffer.read().split(b"\0") if p); sys.stdout.buffer.write(b"".join(p + b"\0" for p in paths))'
+	)
 }
 
 # install_common DEST

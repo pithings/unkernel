@@ -6,7 +6,8 @@
   system. Only `lld` is built (`vendor/build/lld22`), from
   `vendor/src/llvm22`: detached `llvmorg-22.1.8` (tag and commit checked
   after the clone) plus `kernel/patches/llvm/`. `vendor/toolchain/bin`
-  links the patched linker together with the system tools.
+  links the patched linker together with the system tools. Kernel builds
+  refresh this directory if any required tool is missing or unusable.
 - The patches: Joel Severin's GNU-ld linker-script support and
   weak-signature fix, forward-ported from LLVM 18 (stock wasm-ld has no
   linker scripts, which the kernel link needs), plus two fixes for
@@ -22,20 +23,26 @@
   git -C vendor/src/llvm22 format-patch -N -o "$PWD/kernel/patches/llvm" llvmorg-22.1.8..HEAD
   ```
 
+
+  build.sh detects the patch series by looking for patch 0001's subject in
+  the commit range since the pinned LLVM commit, so keep that subject.
+=======
   build.sh applies each patch whose subject's first line is not in the
   log after the pinned commit, so keep the subjects; one whose subject is
   there with other content (`git patch-id`) stops it, with the reset to
   run. It stamps the toolchain with the patches' checksum
   (`vendor/toolchain/bin/.llvm-patches`): a kernel build rebuilds a
   toolchain whose patches were added or changed since.
+
 - Kbuild runs everything through `kernel/tools/fake-llvm/llvm-wrapper.py`.
 
 ## Binaryen
 
 `kernel/build.sh binaryen` downloads release 133 (checksum pinned) into
-`vendor/toolchain/binaryen`. `lower` uses `$WASM_OPT`, then that copy, then
-`PATH`, and needs `--table64-lowering`. If none is found and the download
-fails, `lower` fails and removes a stale `vmlinux32.wasm`.
+`vendor/toolchain/binaryen`, selecting the Linux or macOS archive for the
+host architecture. `lower` uses `$WASM_OPT`, then that copy, then `PATH`, and
+needs `--table64-lowering`. If none is found and the download fails, `lower`
+fails and removes a stale `vmlinux32.wasm`.
 
 ## Zig 0.16
 
@@ -64,9 +71,13 @@ The API differs from 0.13-0.15. Examples of all of these are in
 
 ## Host tools
 
-- `kernel/tools/env.sh` `use_real_host_tools` links the first real ELF
-  binary of m4, bc, flex, bison, gcc, clang, cmake, ninja and others into
-  `vendor/toolchain/host-bin`, puts that first on `PATH`, and sets `M4`. A
+- GNU Make 4.0 or newer is required by the kernel's Makefile. The setup check
+  and `kernel/tools/env.sh` accept `gmake` as well as `make` (Homebrew's GNU
+  make is named `gmake` on macOS).
+- `kernel/tools/env.sh` `use_real_host_tools` links the first real native
+  binary of m4, bc, flex, bison, gcc, clang, llvm-ar and the other LLVM tools,
+  cmake, ninja and others into `vendor/toolchain/host-bin`, puts that first on
+  `PATH`, and sets `M4`. A
   wrapper script on `PATH` that does not pass stdin through breaks flex
   (its m4 pipe) and `echo $HZ | bc` in the kernel build. On a normal host
   this changes nothing.
@@ -75,8 +86,8 @@ The API differs from 0.13-0.15. Examples of all of these are in
   `timeconst.h` with `HZ == 0` ("Totally bogus HZ value!"). Put the real
   tools first on `PATH` for such runs.
 - Do not hard-code `/usr/bin` paths or home-directory fallbacks.
-- `setup.sh` runs only ELF binaries for its version checks, so a wrapper
-  that installs packages on first use is never triggered.
+- `setup.sh` runs only ELF or Mach-O binaries for its version checks, so a
+  wrapper that installs packages on first use is never triggered.
 
 ## Pinned downloads
 

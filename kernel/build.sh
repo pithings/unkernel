@@ -97,7 +97,7 @@
 #                  Default 1
 #   KWEMU_STATS=1  build the UP library with -Dkwemu-stats into vendor/build/kwemu-stats
 #                  (what `stats` sets; ignored with KWEMU=)
-#   JOBS=n         parallelism (default: nproc)
+#   JOBS=n         parallelism (default: detected CPU count)
 #   KSRC=dir       kernel source tree, e.g. a git worktree (default: vendor/src/linux-wasm-kernel)
 #   KOUT=dir       UP kernel build output (default: vendor/build/kernel)
 #   KOUT_SMP=dir   SMP kernel build output (default: vendor/build/kernel-smp)
@@ -107,7 +107,7 @@
 set -euo pipefail
 
 . "$(dirname "$0")/tools/env.sh"   # root, vendor, build, zig, pins, real_bin, ...
-jobs="${JOBS:-$(nproc)}"
+jobs="${JOBS:-$(cpu_count)}"
 what="${1:-all}"
 use_real_host_tools
 
@@ -120,14 +120,16 @@ LLVM_REPO=https://github.com/llvm/llvm-project.git
 LLVM_TAG=llvmorg-22.1.8
 LLVM_COMMIT=ca7933e47d3a3451d81e72ac174dcb5aa28b59d1
 BINARYEN_VERSION=133
-BINARYEN_SHA256_x86_64=2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
-BINARYEN_SHA256_aarch64=89c07ea56faf38d0fbecf36ca8ec0721756716185f265b568e133d427f299bf8
+BINARYEN_SHA256_x86_64_linux=2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+BINARYEN_SHA256_aarch64_linux=89c07ea56faf38d0fbecf36ca8ec0721756716185f265b568e133d427f299bf8
+BINARYEN_SHA256_x86_64_macos=13a9b90be775c6389ce3d1f879cb8627bea56708ba8c122983941d53a8199b95
+BINARYEN_SHA256_arm64_macos=ad66da82ac13f163e424b1643f16c6dfcccc98b5966296b43e52d3cab04f84a8
 
 ksrc="${KSRC:-$vendor/src/linux-wasm-kernel}"
 kout="${KOUT:-$build/kernel}"
 # The base initramfs and its bundle (guest/lib/env.sh), the distro images.
-base_out="$(realpath -m "${KW_BASE_OUT:-$build/initramfs}")"
-distro_out="$(realpath -m "${KW_DISTRO_OUT:-$build/distro}")"
+base_out="$(realpath_m "${KW_BASE_OUT:-$build/initramfs}")"
+distro_out="$(realpath_m "${KW_DISTRO_OUT:-$build/distro}")"
 kout_smp="${KOUT_SMP:-$build/kernel-smp}"
 toolchain="$vendor/toolchain/bin"
 
@@ -153,7 +155,7 @@ git_am() {
 
 build_toolchain() {
 	need_clang
-	local src="$vendor/src/llvm22" out="$vendor/build/lld22"
+	local src="$vendor/src/llvm22" out="$vendor/build/lld22" t p
 	if [ ! -d "$src/lld/wasm" ]; then
 		mkdir -p "$vendor/src"
 		rm -rf "$src.tmp"
@@ -193,7 +195,20 @@ build_toolchain() {
 	ninja -C "$out" -j"$jobs" lld
 	mkdir -p "$toolchain"
 	for t in clang llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-ranlib llvm-readelf llvm-strip; do
-		ln -sf "$(real_bin $t)" "$toolchain/$t"
+		p="$(real_bin "$t")"
+		if [ -z "$p" ] || ! is_host_binary "$p"; then
+			echo "missing usable LLVM tool on PATH: $t" >&2
+			return 1
+		fi
+		ln -sfn "$p" "$toolchain/$t"
+	done
+	ln -sfn "$out/bin/lld" "$toolchain/wasm-ld"
+}
+
+toolchain_ready() {
+	local t
+	for t in clang llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-ranlib llvm-readelf llvm-strip wasm-ld; do
+		is_host_binary "$toolchain/$t" || return 1
 	done
 	ln -sf "$out/bin/lld" "$toolchain/wasm-ld"
 	llvm_patches_sum > "$toolchain/.llvm-patches"
@@ -226,7 +241,7 @@ prepare_kernel_tree() {
 	# out (kw-arm64-user, or the branch of a KSRC worktree) no longer
 	# matches the series (an older series, or commits not yet exported).
 	local npatch ncommit
-	npatch=$(wc -l <"$root/kernel/patches/linux/series")
+	npatch=$(wc -l <"$root/kernel/patches/linux/series" | tr -d '[:space:]')
 	ncommit=$(git -C "$ksrc" rev-list --count "$LINUX_BASE..HEAD" 2>/dev/null || echo "?")
 	if [ "$npatch" != "$ncommit" ]; then
 		echo "warning: $ksrc has $ncommit commits on $LINUX_BASE, kernel/patches/linux has $npatch patches;" >&2
@@ -318,8 +333,17 @@ kernel_stamps() {
 	export KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-unkernel}"
 	export KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-unkernel}"
 	export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$id}"
-	export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-$(LC_ALL=C date -u -d "@$when")}"
+	export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-$(build_timestamp "$when")}"
 	echo "kernel stamps: #$KBUILD_BUILD_VERSION $KBUILD_BUILD_TIMESTAMP ($KBUILD_BUILD_USER@$KBUILD_BUILD_HOST)"
+}
+
+build_timestamp() {
+	local epoch="$1"
+	if date -u -d "@$epoch" >/dev/null 2>&1; then
+		LC_ALL=C date -u -d "@$epoch"
+	else
+		LC_ALL=C date -u -r "$epoch"
+	fi
 }
 
 # check_config OUT FRAGMENT...: every option the fragments set (a later one
@@ -365,7 +389,7 @@ build_kernel() {
 	prepare_kernel_tree
 	kernel_stamps
 	kwemu="$(kwemu_obj "$variant")" || exit 1
-	local make_cmd=(make -C "$ksrc" O="$out" ARCH=wasm
+	local make_cmd=("$vendor/toolchain/host-bin/make" -C "$ksrc" O="$out" ARCH=wasm
 		LLVM="$root/kernel/tools/fake-llvm/" REAL_LLVM="$toolchain/"
 		CROSS_COMPILE=wasm64-unknown-unknown- HOSTCC=gcc KWEMU="$kwemu")
 	# The wrapper (python3) and Kbuild find clang/wasm-ld through REAL_LLVM.
@@ -388,13 +412,15 @@ build_kernel() {
 # Binaryen release binaries (wasm-opt) into vendor/toolchain/binaryen.
 fetch_binaryen() {
 	local v="version_$BINARYEN_VERSION" arch
-	case "$(uname -m)" in
-	x86_64) arch=x86_64-linux ;;
-	aarch64 | arm64) arch=aarch64-linux ;;
-	*) echo "no Binaryen release binary for $(uname -m); install binaryen >= $BINARYEN_VERSION and set WASM_OPT" >&2; return 1 ;;
+	case "$(uname -s):$(uname -m)" in
+	Linux:x86_64) arch=x86_64-linux ;;
+	Linux:aarch64 | Linux:arm64) arch=aarch64-linux ;;
+	Darwin:x86_64) arch=x86_64-macos ;;
+	Darwin:arm64 | Darwin:aarch64) arch=arm64-macos ;;
+	*) echo "no Binaryen release binary for $(uname -s) $(uname -m); install binaryen >= $BINARYEN_VERSION and set WASM_OPT" >&2; return 1 ;;
 	esac
 	local tgz="binaryen-$v-$arch.tar.gz" url="https://github.com/WebAssembly/binaryen/releases/download/$v"
-	local sum_var="BINARYEN_SHA256_${arch%%-*}"
+	local sum_var="BINARYEN_SHA256_${arch//-/_}"
 	fetch_verified "$url/$tgz" "$vendor/downloads/$tgz" "${!sum_var}"
 	mkdir -p "$vendor/toolchain"
 	tar xzf "$vendor/downloads/$tgz" -C "$vendor/toolchain"

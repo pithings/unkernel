@@ -28,15 +28,15 @@ note() { printf '  %-13s %s\n' "$1" "$2"; }
 fail() { note "$1" "MISSING: $2"; missing+=("$1"); }
 
 # tool NAME [HINT]: NAME must be on PATH as a real executable; sets $bin.
-# Only ELF binaries are run for version checks, so a wrapper script that
-# installs packages on first use is never triggered by this script.
+# Only ELF or Mach-O binaries are run for version checks, so a wrapper script
+# that installs packages on first use is never triggered by this script.
 tool() {
 	bin="$(real_bin "$1")"
 	if [ -z "$bin" ]; then
 		fail "$1" "${2:-install it}"
 		return 1
 	fi
-	if [ "$(head -c 4 "$bin" | od -An -tx1 | tr -d ' \n')" != 7f454c46 ]; then
+	if ! is_host_binary "$bin"; then
 		fail "$1" "only a wrapper script was found ($bin); install the real tool"
 		return 1
 	fi
@@ -78,9 +78,14 @@ check() {
 	for t in clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-ranlib llvm-readelf llvm-strip; do
 		tool "$t" "part of LLVM (clang, lld, llvm packages)" && note "$t" ok
 	done
-	for t in cmake ninja gcc make flex bison bc m4 python3 git curl tar gzip bzip2 xz zstd sha256sum; do
+	for t in cmake ninja gcc flex bison bc m4 python3 git curl tar gzip bzip2 xz zstd sha256sum; do
 		tool "$t" && note "$t" ok
 	done
+	if bin="$(gnu_make)"; then
+		note make "$("$bin" --version | sed -n '1p')"
+	else
+		fail make "GNU Make >= 4.0 (on macOS, install GNU make; its command is gmake)"
+	fi
 	for t in mke2fs debugfs e2fsck; do
 		tool "$t" "e2fsprogs >= 1.43" && note "$t" ok
 	done

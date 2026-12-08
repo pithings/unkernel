@@ -5,7 +5,8 @@
 # pinned sources (erofs-utils, lz4, zstd: versions and SHA-256 in
 # pins.sh) into vendor/toolchain/erofs-utils/bin, without autotools and
 # without system libraries: a fixed config.h, the sources compiled directly
-# with zig cc (static, musl), lz4 and zstd linked in from their own sources.
+# with zig cc (static, musl) on Linux or the native compiler on macOS, with
+# lz4 and zstd linked in from their own sources.
 # No zlib, liblzma, libdeflate, libuuid, selinux, FUSE, OCI or S3: the
 # images need lz4hc (default) or zstd, plain tar input and a fixed UUID.
 # erofs-utils-patches/*.patch are applied in name order (patch -p1; one that
@@ -59,19 +60,22 @@ cat > "$obj/config.h" <<EOF
 #define HAVE_ZSTD_GETFRAMECONTENTSIZE 1
 #define EROFS_MT_ENABLED 1
 #define HAVE_PTHREAD_H 1
+#define HAVE_SYS_IOCTL_H 1
+#define HAVE_SYS_RESOURCE_H 1
+#define HAVE_SYS_XATTR_H 1
+#define HAVE_UNISTD_H 1
+#define HAVE_SYSCONF 1
+#define HAVE_UTIMENSAT 1
+#ifndef __APPLE__
 #define HAVE_ENDIAN_H 1
 #define HAVE_LINUX_FALLOC_H 1
 #define HAVE_LINUX_FS_H 1
 #define HAVE_LINUX_TYPES_H 1
 #define HAVE_LINUX_XATTR_H 1
-#define HAVE_SYS_IOCTL_H 1
 #define HAVE_SYS_RANDOM_H 1
-#define HAVE_SYS_RESOURCE_H 1
 #define HAVE_SYS_SENDFILE_H 1
 #define HAVE_SYS_STATFS_H 1
 #define HAVE_SYS_SYSMACROS_H 1
-#define HAVE_SYS_XATTR_H 1
-#define HAVE_UNISTD_H 1
 #define HAVE_STRUCT_STAT_ST_ATIM 1
 #define HAVE_MEMRCHR 1
 #define HAVE_COPY_FILE_RANGE 1
@@ -88,11 +92,21 @@ cat > "$obj/config.h" <<EOF
 #define HAVE_POSIX_FADVISE 1
 #define HAVE_FSTATFS 1
 #define HAVE_SENDFILE 1
-#define HAVE_SYSCONF 1
-#define HAVE_UTIMENSAT 1
+#endif
 EOF
 
-cc=("$zig" cc -target "$(uname -m)-linux-musl" -O2 -g0 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64)
+link=()
+case "$(uname -s)" in
+Darwin)
+	cc=(cc -O2 -g0 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64)
+	;;
+*)
+	arch=$(uname -m)
+	case "$arch" in arm64) arch=aarch64 ;; esac
+	cc=("$zig" cc -target "$arch-linux-musl" -O2 -g0 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64)
+	link=(-static -s)
+	;;
+esac
 lib=(config io cache super inode xattr exclude namei data compress compressor zmap decompress
 	compress_hints hashmap sha256 blobchunk dir fragments dedupe uuid_unparse uuid tar block_list
 	rebuild diskbuf bitops dedupe_ext vmdk metabox global importer base64 kite_deflate
@@ -105,22 +119,23 @@ for f in lz4 lz4hc; do jobs+=("$l/$f.c|"); done
 for f in "$z"/common/*.c "$z"/compress/*.c "$z"/decompress/*.c; do
 	jobs+=("$f|-DZSTD_DISABLE_ASM=1 -DZSTD_MULTITHREAD=0 -DZSTD_LEGACY_SUPPORT=0")
 done
-# Each job is "SOURCE|FLAGS"; xargs -P compiles them in parallel (the
-# compiler command goes through a file, arrays do not export).
+# Each job is "SOURCE|FLAGS"; NUL-delimited xargs input preserves the spaces
+# in FLAGS and -n 1 keeps BSD xargs from assembling an oversized command.
 export src obj
 printf '%s\n' "${cc[@]}" > "$obj/cc.args"
-printf '%s\n' "${jobs[@]}" | xargs -P "$(nproc)" -I{} bash -c '
-	mapfile -t cc < "$obj/cc.args"
+printf '%s\0' "${jobs[@]}" | xargs -0 -P "${JOBS:-$(cpu_count)}" -n 1 bash -c '
+	cc=()
+	while IFS= read -r arg; do cc+=("$arg"); done < "$obj/cc.args"
 	f=${1%%|*} flags=${1#*|}
 	g=${f#"$src"/}
 	o="$obj/$(echo "${g%.c}" | tr / _).o"
-	"${cc[@]}" $flags -w -c -o "$o" "$f"' _ {}
+	"${cc[@]}" $flags -w -c -o "$o" "$f"' _
 common=()
 for o in "$obj"/*.o; do
 	case $o in *_mkfs_main.o|*_fsck_main.o|*_dump_main.o) ;; *) common+=("$o") ;; esac
 done
 for p in mkfs fsck dump; do
-	"${cc[@]}" -static -s -o "$dest/bin/$p.erofs" "$obj/erofs-utils-${EROFS_UTILS_VERSION}_${p}_main.o" "${common[@]}" -lpthread
+	"${cc[@]}" "${link[@]}" -o "$dest/bin/$p.erofs" "$obj/erofs-utils-${EROFS_UTILS_VERSION}_${p}_main.o" "${common[@]}" -lpthread
 done
 rm -rf "$src"
 "$dest/bin/mkfs.erofs" --version >&2
