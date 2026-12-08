@@ -366,6 +366,257 @@ test "a64 tier: another CPU's write entry, cached before the page gains code the
     try t.expectEqual(@as(u64, 6), try Run.go(&m, other, &r2, 0x100000));
 }
 
+/// Stale code marks: a store loop at 0x50000 (`loop: str w5, [x6]; subs x1,
+/// x1, #1; b.ne loop; svc`) and a single store at 0x58000 (`str w3, [x2];
+/// svc`), both on pages of their own.
+const Marks = struct {
+    const loop_va: u64 = 0x50000;
+    const store_va: u64 = 0x58000;
+
+    fn programs(m: *Machine) void {
+        m.code(loop_va, &.{ A.strw(5, 6, 0), A.subsi(1, 1, 1), A.bcond(1, -2), A.svc });
+        m.code(store_va, &.{ A.strw(3, 2, 0), A.svc });
+    }
+    /// `n` stores of w5 at va.
+    fn stores(m: *Machine, va: u64, n: u64) !void {
+        m.regs.x[1] = n;
+        m.regs.x[5] = 0x5a5a_0000 + n;
+        m.regs.x[6] = va;
+        m.regs.pc = loop_va;
+        try expectEv(m, mach.EV_SYSCALL, m.run(1 << 30));
+        m.cpu.rmapCheck();
+        try t.expectEqual(@as(u32, @truncate(0x5a5a_0000 + n)), std.mem.readInt(u32, m.at(va)[0..4], .little));
+    }
+    fn store(m: *Machine, va: u64, v: u64) !void {
+        m.regs.x[2] = va;
+        m.regs.x[3] = v;
+        m.regs.pc = store_va;
+        try expectEv(m, mach.EV_SYSCALL, m.run(100));
+        m.cpu.rmapCheck();
+    }
+    /// `add x0, x0, #imm; svc` at va (host bytes: not a guest store).
+    fn put(m: *Machine, va: u64, imm: u32) void {
+        const w = [_]u32{ A.addi(0, 0, imm), A.svc };
+        @memcpy(m.at(va)[0..8], std.mem.sliceAsBytes(&w));
+    }
+    fn go(m: *Machine, pc: u64) !u64 {
+        m.regs.x[0] = 0;
+        m.regs.pc = pc;
+        try expectEv(m, mach.EV_SYSCALL, m.run(100));
+        m.cpu.rmapCheck();
+        return m.regs.x[0];
+    }
+    fn host(m: *Machine, pa: u64) u64 {
+        return @intFromPtr(m.bytes(pa).ptr);
+    }
+};
+
+test "a64 tier: stores into a frame whose code is gone stop taking the slow path (stale marks)" {
+    // Code runs in four chunks of frame F, then F's mapping goes and F
+    // comes back as data (as a frame of freed JIT code, or of a process
+    // that exited, is handed out again). Its marks stay at first: each
+    // store into it takes the slow path, and from compiled code hands
+    // back. After kwemu.mark_misses of them the page is checked, no
+    // exec-TLB entry maps it, and the marks go: later stores, compiled ones
+    // included, take the fast path.
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    Marks.programs(&m);
+    const f = m.frame();
+    const cva = 0x100000;
+    const dva = 0x200000;
+    m.map(cva, f, R | X);
+    for (0..4) |k| Marks.put(&m, cva + k * 0x100, @intCast(k + 1));
+    for (0..4) |k| try t.expectEqual(@as(u64, k + 1), try Marks.go(&m, cva + k * 0x100));
+    try t.expect(m.cpu.isMarked(Marks.host(&m, f)));
+    m.unmap(cva);
+    m.map(dva, f, R | W);
+    // Below the bound the marks stay (no chunk with code is written).
+    try Marks.stores(&m, dva + 0x800, kwemu.mark_misses);
+    try t.expect(m.cpu.isMarked(Marks.host(&m, f)));
+    // The next miss checks the page and drops its marks.
+    const hb0 = if (jc.enabled) m.cpu.priv.jit.handbacks else 0;
+    try Marks.stores(&m, dva + 0x804, 1);
+    try t.expect(!m.cpu.isMarked(Marks.host(&m, f)));
+    // Compiled stores into F no longer hand back (only the one above did).
+    try Marks.stores(&m, dva + 0x808, 1000);
+    try Marks.stores(&m, dva + 0x40, 1000); // a chunk that held code
+    if (jc.enabled) try t.expect(m.cpu.priv.jit.handbacks - hb0 <= 1);
+    // Code put in F again is marked and tracked again.
+    m.unmap(dva);
+    m.map(cva, f, R | W | X);
+    Marks.put(&m, cva + 0x400, 1);
+    try t.expectEqual(@as(u64, 1), try Marks.go(&m, cva + 0x400));
+    try t.expect(m.cpu.isMarked(Marks.host(&m, f)));
+    try Marks.store(&m, cva + 0x400, A.addi(0, 0, 6));
+    try t.expectEqual(@as(u64, 6), try Marks.go(&m, cva + 0x400));
+}
+
+test "a64 tier: a page whose code can still run keeps its marks however many stores miss them" {
+    // Two pages that hold code a block was validated under (live exec-TLB
+    // entries): P is written through its own executable VA, Q through a
+    // writable alias of an exec-only mapping. Thousands of stores into
+    // their data chunks check them again and again and must leave the marks
+    // alone, so the rewrite that follows takes effect at once, in compiled
+    // code too. (Dropping the marks of a page whose blocks are still
+    // trusted lets the rewrite go unseen.)
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    Marks.programs(&m);
+    const p = m.frame();
+    const q = m.frame();
+    const pva = 0x100000;
+    const qva = 0x200000;
+    const wva = 0x300000;
+    m.map(pva, p, R | W | X);
+    m.map(qva, q, R | X);
+    m.map(wva, q, R | W);
+    Marks.put(&m, pva, 1);
+    Marks.put(&m, qva, 1);
+    for (0..2) |round| {
+        try t.expectEqual(@as(u64, 1 + 4 * round), try Marks.go(&m, pva));
+        try t.expectEqual(@as(u64, 1 + 4 * round), try Marks.go(&m, qva));
+        try Marks.stores(&m, pva + 0x800, 3 * (kwemu.mark_misses + 1));
+        try Marks.stores(&m, wva + 0x800, 3 * (kwemu.mark_misses + 1));
+        try t.expect(m.cpu.isMarked(Marks.host(&m, p)));
+        try t.expect(m.cpu.isMarked(Marks.host(&m, q)));
+        try Marks.store(&m, pva, A.addi(0, 0, @intCast(5 + 4 * round)));
+        try Marks.store(&m, wva, A.addi(0, 0, @intCast(5 + 4 * round)));
+        try t.expectEqual(@as(u64, 5 + 4 * round), try Marks.go(&m, pva));
+        try t.expectEqual(@as(u64, 5 + 4 * round), try Marks.go(&m, qva));
+    }
+}
+
+test "a64 tier: a self-loop that stores into its own page many times, then rewrites itself" {
+    // On a writable code page: `cmp x1, #300; csel x7, x8, x6, eq; str w9,
+    // [x7]; add x0, x0, #1; subs x1, x1, #1; b.ne start; svc`. The first 300
+    // passes store into a data chunk of the page (more misses than the
+    // bound), the pass with x1 = 300 rewrites the add (x8) to add #2,
+    // which counts from that pass on. The decoded tier runs further passes
+    // of a self-loop without a lookup, so the page must stay tracked while
+    // the loop runs. Same registers and icount as the reference loop.
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const cva = 0x100000;
+    for (&ms) |*m| {
+        m.map(cva, m.frame(), R | W | X);
+        const w = [_]u32{
+            A.subsi(31, 1, 300),
+            0x9a80_0000 | (6 << 16) | (0 << 12) | (8 << 5) | 7, // csel x7, x8, x6, eq
+            A.strw(9, 7, 0),
+            A.addi(0, 0, 1),
+            A.subsi(1, 1, 1),
+            A.bcond(1, -5),
+            A.svc,
+        };
+        @memcpy(m.at(cva)[0 .. w.len * 4], std.mem.sliceAsBytes(&w));
+        m.regs.x[1] = 600;
+        m.regs.x[6] = cva + 0x800;
+        m.regs.x[8] = cva + 12;
+        m.regs.x[9] = A.addi(0, 0, 2);
+        m.regs.pc = cva;
+    }
+    try expectEv(&ms[1], mach.EV_SYSCALL, ms[1].runRef(1 << 20));
+    try expectEv(&ms[0], mach.EV_SYSCALL, ms[0].run(1 << 20));
+    try t.expectEqual(@as(u64, 300 + 2 * 300), ms[1].regs.x[0]);
+    try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+    try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+}
+
+test "a64 tier: a nursery reset marks only code that can still run" {
+    // F's and G's blocks (tenured when compiled) were run; F's mapping
+    // goes, G's block runs again. A nursery reset rebuilds the marks from
+    // tenured blocks: G's (valid) are marked, so a store into G is seen at
+    // once; F's (no longer valid) are not, and come back only if F's code
+    // is revalidated. Without the JIT nothing is tenured: the reset drops
+    // every block and every mark.
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    Marks.programs(&m);
+    const f = m.frame();
+    const g = m.frame();
+    const fva = 0x100000;
+    const gva = 0x200000;
+    m.map(fva, f, R | X);
+    m.map(gva, g, R | W | X);
+    Marks.put(&m, fva, 1);
+    Marks.put(&m, gva, 1);
+    try t.expectEqual(@as(u64, 1), try Marks.go(&m, fva));
+    try t.expectEqual(@as(u64, 1), try Marks.go(&m, gva));
+    m.unmap(fva);
+    try t.expectEqual(@as(u64, 1), try Marks.go(&m, gva));
+    m.cpu.resetNursery();
+    m.cpu.rmapCheck();
+    try t.expect(!m.cpu.isMarked(Marks.host(&m, f)));
+    try t.expectEqual(jc.enabled, m.cpu.isMarked(Marks.host(&m, g)));
+    try Marks.store(&m, gva, A.addi(0, 0, 3));
+    try t.expectEqual(@as(u64, 3), try Marks.go(&m, gva));
+    // F mapped again with its old code: revalidated, marked, tracked.
+    m.map(fva, f, R | W | X);
+    try t.expectEqual(@as(u64, 1), try Marks.go(&m, fva));
+    try t.expect(m.cpu.isMarked(Marks.host(&m, f)));
+    try Marks.store(&m, fva, A.addi(0, 0, 4));
+    try t.expectEqual(@as(u64, 4), try Marks.go(&m, fva));
+}
+
+test "a64 tier: one CPU drops a page's stale marks, both go on seeing changes to its code" {
+    // Both CPUs decode P's code. On CPU A a flush leaves P's block
+    // unvalidated, and stores into P's data through an alias drop A's marks
+    // of P; B's marks stay. B's rewrite is seen by B at once and by A (which
+    // revalidates the block before it runs), A's later rewrite by A at once
+    // (marked again) and by B after A's IC IVAU (the code epoch).
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    Marks.programs(&m);
+    const pva = 0x100000;
+    const wva = 0x200000;
+    const p = m.frame();
+    m.map(pva, p, R | X);
+    m.map(wva, p, R | W);
+    m.code(0x60000, &.{ A.movz(9, 0x10, 1), A.icivau(9), A.isb, A.svc });
+    const other = try m.newCpu();
+    defer m.freeCpu(other);
+    other.flushAll();
+    var r2: c.Regs = .{};
+    const B = struct {
+        fn run(mm: *Machine, cpu: *Cpu, r: *c.Regs, pc: u64) !void {
+            r.pc = pc;
+            cpu.budget = 100;
+            try expectEv(mm, mach.EV_SYSCALL, tier.run(cpu, r));
+            cpu.rmapCheck();
+        }
+    };
+    Marks.put(&m, pva, 1);
+    try t.expectEqual(@as(u64, 1), try Marks.go(&m, pva));
+    r2.x[0] = 0;
+    try B.run(&m, other, &r2, pva);
+    try t.expectEqual(@as(u64, 1), r2.x[0]);
+    m.cpu.flushRange(pva, pva + 4096);
+    try Marks.stores(&m, wva + 0x800, kwemu.mark_misses + 1);
+    try t.expect(!m.cpu.isMarked(Marks.host(&m, p)));
+    try t.expect(other.isMarked(Marks.host(&m, p)));
+    // B rewrites the code through the alias.
+    r2.x[2] = wva;
+    r2.x[3] = A.addi(0, 0, 5);
+    try B.run(&m, other, &r2, Marks.store_va);
+    r2.x[0] = 0;
+    try B.run(&m, other, &r2, pva);
+    try t.expectEqual(@as(u64, 5), r2.x[0]);
+    try t.expectEqual(@as(u64, 5), try Marks.go(&m, pva));
+    try t.expect(m.cpu.isMarked(Marks.host(&m, p)));
+    // A rewrites it.
+    try Marks.store(&m, wva, A.addi(0, 0, 9));
+    try t.expectEqual(@as(u64, 9), try Marks.go(&m, pva));
+    r2.x[0] = 0;
+    try B.run(&m, other, &r2, pva);
+    try t.expectEqual(@as(u64, 5), r2.x[0]); // A's store is not tracked on B
+    m.regs.pc = 0x60000;
+    try expectEv(&m, mach.EV_SYSCALL, m.run(100));
+    r2.x[0] = 0;
+    try B.run(&m, other, &r2, pva);
+    try t.expectEqual(@as(u64, 9), r2.x[0]);
+}
+
 test "a64 tier: kernel rewrite + flush, COW copy, set_pgd, and a rewrite made visible only by IC IVAU" {
     var m = try Machine.init(t.allocator);
     defer m.deinit();
