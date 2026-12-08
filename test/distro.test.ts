@@ -417,9 +417,10 @@ for (const name of ["alpine", "arch", "debian"]) {
 				assert.equal(s.exitCode, 127);
 				assert.match(s.stderr, /node: sudo apk add libgcc \(node needs libgcc_s\.so\.1\)/);
 			} else if (name === "arch") {
-				// A failed install fetches the lists; that fails too, so no second install.
-				assert.match(r.stderr, /fetching the package lists/);
-				assert.equal(await sh(vm, "cat /tmp/kw-pacman.log"), ["0 -S --noconfirm --needed ripgrep", "0 -Sy --noconfirm"].join("\n"));
+				// A failed install is tried once more with the lists fetched and the system
+				// upgraded (no partial upgrade).
+				assert.match(r.stderr, /fetching the package lists and upgrading: sudo pacman -Syu ripgrep/);
+				assert.equal(await sh(vm, "cat /tmp/kw-pacman.log"), ["0 -S --noconfirm --needed ripgrep", "0 -Syu --noconfirm --needed ripgrep"].join("\n"));
 			} else {
 				// A failed install fetches the lists; the update fails too, so no second install.
 				assert.match(r.stderr, /fetching the package lists/);

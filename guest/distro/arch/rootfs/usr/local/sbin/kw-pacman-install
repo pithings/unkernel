@@ -6,7 +6,9 @@
 # lists), for the shell's command_not_found_handle (etc/profile.d/
 # kw-pacman.sh). Exits 0 when CMD is there afterwards, else 127. The lists
 # pacman has are the image's, from its build: when the mirror has moved on, the
-# download fails, the lists are fetched again and the install repeated once.
+# download fails, and the install is repeated once with the lists fetched again
+# and the system upgraded (pacman -Syu): Arch does not support fetching new
+# lists without upgrading (a partial upgrade).
 
 # unkernel: install the package of a missing command.
 cmd=$1
@@ -43,9 +45,9 @@ say "${sudo:+sudo }pacman -S $pkg"
 printf %s "$gray" >&2
 if ! install; then
 	printf %s "$reset" >&2
-	say "fetching the package lists"
+	say "fetching the package lists and upgrading: ${sudo:+sudo }pacman -Syu $pkg"
 	printf %s "$gray" >&2
-	"${sudo[@]}" pacman -Sy --noconfirm </dev/null >&2 && install
+	"${sudo[@]}" pacman -Syu --noconfirm --needed "$pkg" </dev/null >&2
 fi
 printf %s "$reset" >&2
 command -v "$cmd" >/dev/null || notfound

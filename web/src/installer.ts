@@ -329,7 +329,7 @@ export function packageParser(distro: Distro): (line: string) => PackageLine {
 	if (distro === "arch") {
 		// On a pipe pacman prints "installing NAME..." without a count: the total is
 		// the "Packages (N)" line's, and n the lines seen since it (a transaction run
-		// again after pacman -Sy starts over).
+		// again as pacman -Syu starts over).
 		let n = 0;
 		return (line) => {
 			let m = /^Packages \((\d+)\)/.exec(line);
