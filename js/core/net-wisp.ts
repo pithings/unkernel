@@ -42,7 +42,9 @@ export interface WispBackendOptions {
 	 * WebSocket subprotocols to offer, e.g. a fixed name and a credential
 	 * (`["app.v1", "app.token.<t>"]`). Unlike headers, browsers send them, so
 	 * a server can authenticate the connection without a secret in the URL.
-	 * The server must echo one of them and still speak Wisp v1.
+	 * Each must be an HTTP token (no `/`, `=`, spaces or commas, so base64url
+	 * without padding for binary values), or the WebSocket refuses them. The
+	 * server must echo one of them and still speak Wisp v1.
 	 */
 	protocols?: string[];
 	/**
@@ -138,21 +140,22 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 		ready = new Promise<WebSocket>((resolve, reject) => {
 			const t0 = performance.now();
 			const sockets: WebSocket[] = (connecting = []);
-			let settled = false, pending = urls.length;
+			let settled = false, pending = urls.length, refused = "";
 			const fail = () => {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
 				for (const s of sockets) s.close();
 				ready = null; failedAt = performance.now();
-				if (!warned) log(`[net] wisp ${urls.length > 1 ? "servers" : "server"} ${urls.join(", ")} unavailable; guest network offline`);
+				if (!warned) log(`[net] wisp ${urls.length > 1 ? "servers" : "server"} ${urls.join(", ")} unavailable${refused}; guest network offline`);
 				warned = true;
 				reject(new Error("wisp server unavailable"));
 			};
 			const timer = setTimeout(fail, HANDSHAKE_TIMEOUT_MS);
 			for (const u of urls) {
 				let s: WebSocket;
-				try { s = new WebSocket(u, wsInit); } catch { if (--pending === 0) fail(); continue; }
+				// A bad URL or subprotocol throws here (SyntaxError): say so.
+				try { s = new WebSocket(u, wsInit); } catch (e) { refused = ` (${(e as Error).message})`; if (--pending === 0) fail(); continue; }
 				sockets.push(s);
 				s.binaryType = "arraybuffer";
 				s.onerror = () => {};

@@ -1079,7 +1079,7 @@ test("exit node: a RemoteTunnel claims 0.0.0.0/0, routes it only while the exit 
 	assert.equal(rt.exitDNS, null);
 });
 
-test("Wisp subprotocols: none by default, `protocols` offered in order, with or without headers", async () => {
+test("Wisp subprotocols: none by default, `protocols` offered in order, with or without headers; an invalid one is logged", async () => {
 	const offered: Array<string | undefined> = [];
 	const srv = createHttpServer();
 	srv.on("upgrade", (req, socket) => { offered.push(req.headers["sec-websocket-protocol"]); socket.destroy(); });
@@ -1092,6 +1092,13 @@ test("Wisp subprotocols: none by default, `protocols` offered in order, with or 
 			b.close();
 		}
 		assert.deepEqual(offered, [undefined, "app.v1, app.token.abc", "app.v1, app.token.abc"]);
+		// Not an HTTP token: the WebSocket refuses it before connecting, and the log says why.
+		const logs: string[] = [];
+		const bad = wispBackend(url, { protocols: ["app.token.a/b="], log: (m) => logs.push(m) });
+		await assert.rejects(bad.lookup("example.com").then(() => collect(bad, "198.18.0.1", 80).closed.then((e) => { throw e; })));
+		bad.close();
+		assert.equal(offered.length, 3);
+		assert.match(logs.join("\n"), /unavailable \(.+\); guest network offline/);
 	} finally {
 		srv.closeAllConnections();
 		srv.close();
