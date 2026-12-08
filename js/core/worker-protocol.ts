@@ -39,6 +39,8 @@ export type WorkerSource = string | Uint8Array;
 /** Everything the worker needs to boot. It loads and compiles the kernel itself. */
 export interface WorkerBootSpec {
 	kernel: WorkerSource | WebAssembly.Module;
+	/** A kernel URL's cache mode, resolved by the owner (CreateKernelOptions.kernelCache: the worker's `kernel` is always given). */
+	kernelCache?: RequestCache;
 	/** undefined = the module's bundled initramfs (if any), null = none. */
 	initrd: WorkerSource | null | undefined;
 	cmdline?: string;
