@@ -843,8 +843,9 @@ The guest's Mesa (Debian; its `virpipe` driver) renders through
 virglrenderer compiled to wasm (`virgl.wasm`, fetched only with `gl`, and
 only on the guest's first GL use; `vm.gl.status` tells, `vm.gl.load()`
 starts it, and `gl: { eager: true }` loads it before the boot so that a
-failure shows up front) on one WebGL2 context of the page, and gets its
-frames back by readback: GL 2.1 and GLES 3.0, surfaceless or under Xvfb.
+failure shows up front, as does `gl: { snapshots: true }` with `gpu`) on
+one WebGL2 context of the page, and gets its frames back by readback: GL
+2.1 and GLES 3.0, surfaceless or under Xvfb.
 Node has no WebGL, so there `gl` is ignored with a log line.
 
 With `gpu: true` as well (and a kernel with kwvirtio), the guest gets a

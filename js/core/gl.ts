@@ -21,11 +21,13 @@
 // link; LazyVtestRenderer holds its bytes meanwhile) or virtio-gpu's first
 // GET_CAPSET or 3D command (gl-gpu.ts). So a guest that never runs a GL
 // program costs nothing but the forwarder. `gl.eager` loads it before the
-// kernel boots instead, and a failure then rejects `ready` up front. The
+// kernel boots instead, and a failure then rejects `ready` up front (as
+// `gl.snapshots` with `gpu` does: snapshot sessions, gl-gpu.ts). The
 // forwarder reconnects every second while the link is down, so a restored
-// guest finds the new host by itself. Renderer state (the clients' GL
-// contexts) is not in a snapshot: a restore resets the link, which ends the
-// guest's GL clients. Nor does it survive the browser dropping the WebGL2
+// guest finds the new host by itself. The vtest clients' renderer state
+// (their GL contexts) is not in a snapshot: a restore resets the link, which
+// ends the guest's GL clients (virtio-gpu's is, in a snapshot session:
+// GlOptions.snapshots). Nor does it survive the browser dropping the WebGL2
 // context: the GL clients running then end (vtest) or fail (virtio-gpu),
 // and the guest's next GL use gets a new renderer (GlLoader.get()).
 //
@@ -105,10 +107,31 @@ export interface GlOptions {
 	 * GpuRenderer). For comparison.
 	 */
 	strictWaits?: boolean;
+	/**
+	 * Snapshot sessions: the renderer's fixed capset profile, and snapshots while GL programs run. Default false.
+	 *
+	 * With `gpu` (.agents/gl.md, Snapshots with live GL state): the
+	 * renderer loads before the kernel boots (as with `eager`), so that its
+	 * module gives the profile's capsets before any other. A snapshot then
+	 * keeps the guest's 3D contexts and resources (KernelSnapshot.gpu, the
+	 * renderer's blob) instead of being refused while a GL program runs; it
+	 * is refused, the guest going on, only when the renderer cannot save
+	 * at that point (the reason in the error: a query whose result is to
+	 * come, a fence that did not retire, a lost WebGL2 context ...). A
+	 * snapshot with GPU state restores only with `gl: { snapshots: true }`
+	 * and `gpu`, before the guest runs; a renderer that refuses it rejects
+	 * createKernel with a GpuRestoreError.
+	 */
+	snapshots?: boolean;
 }
 
 /** createKernel's `gl`: true, or options. */
 export type GlOption = boolean | GlOptions;
+
+/** `gl` asks for snapshot sessions (GlOptions.snapshots). */
+export function glSnapshots(opt: GlOption | undefined): boolean {
+	return typeof opt === "object" && opt !== null && !!opt.snapshots;
+}
 
 /**
  * KernelHandle.gl.stats: bridges and clients, the renderer's counters
@@ -354,9 +377,18 @@ async function loadGlCore(url: string, wasm: string | undefined, log: (msg: stri
 	// fetching virgl.wasm again (from the HTTP cache, normally).
 	const mod = await import(/* @vite-ignore */ url) as { default: (o: object) => Promise<VirglModule> };
 	const say = (s: string) => log(`[gl] virgl: ${s}`);
+	let core: GlCore | undefined;
+	// stderr also to the core's listener: a snapshot save's or restore's reason (GpuRenderer).
 	// `wasm`: virgl.wasm where the entry named it (a bundler moves and renames
 	// it), in place of the module's own new URL("virgl.wasm", import.meta.url).
-	const Module = await mod.default({ print: say, printErr: say, ...(wasm ? { locateFile: (p: string) => p.endsWith(".wasm") ? wasm : p } : {}) });
+	const Module = await mod.default({
+		print: say,
+		printErr: (s: string) => {
+			say(s);
+			core?.stderr?.(s);
+		},
+		...(wasm ? { locateFile: (p: string) => p.endsWith(".wasm") ? wasm : p } : {}),
+	});
 	const gl = new OffscreenCanvas(1, 1).getContext("webgl2", rendererAttrs(Module));
 	if (!gl) throw new Error("no WebGL2 context (OffscreenCanvas.getContext(\"webgl2\") gave none)");
 	// Made while the GPU is away (its process restarting after a crash): the
@@ -364,7 +396,8 @@ async function loadGlCore(url: string, wasm: string | undefined, log: (msg: stri
 	if (gl.isContextLost() && !await restored(gl, RESTORE_WAIT_MS))
 		throw new Error(`the new WebGL2 context was lost from the start and not restored within ${RESTORE_WAIT_MS / 1000} s`);
 	Module.virgl.init(gl);
-	return { module: Module, gl, gpu: Module.virgl.gpu };
+	core = { module: Module, gl, gpu: Module.virgl.gpu };
+	return core;
 }
 
 /** How long a context that comes lost may take to be restored (loadGlCore). */
@@ -427,6 +460,8 @@ export class GlLoader {
 	#renewing: Promise<GlCore> | null = null;
 	#renewFailedAt = -Infinity;
 	#onLost = new Set<(c: GlCore) => void>();
+	/** The current renderer's context watch (#up()). */
+	#watch: AbortController | null = null;
 
 	/** `wasm`: the module's virgl.wasm, if not the one next to it. `failed`: it cannot be had at all (no WebGL2 context when probed), so load() rejects with that. */
 	constructor(url: string, wasm: string | undefined, log: (msg: string) => void, eager: boolean, failed?: string) {
@@ -506,6 +541,24 @@ export class GlLoader {
 		this.#onLost.add(fn);
 	}
 
+	/**
+	 * The machine is not started after all (dropGl()): let the current
+	 * renderer's WebGL2 context go now, or once a load in progress ends,
+	 * rather than when it is collected (browsers cap live contexts). No
+	 * loss is reported for it.
+	 */
+	release(): void {
+		void this.loaded.then(() => {
+			const c = this.#core;
+			if (!c) return;
+			this.#watch?.abort();
+			this.#core = null;
+			try {
+				c.gl.getExtension("WEBGL_lose_context")?.loseContext();
+			} catch {}
+		}, () => {});
+	}
+
 	/** A renderer is up: the current one; its context's loss and restore are watched. */
 	#up(c: GlCore): void {
 		const st = this.status;
@@ -516,6 +569,7 @@ export class GlLoader {
 		st.what = `virglrenderer (wasm) on ${c.gl.getParameter(c.gl.VERSION)}`;
 		const canvas = c.gl.canvas as OffscreenCanvas;
 		const ac = new AbortController();
+		this.#watch = ac;
 		canvas.addEventListener("webglcontextlost", (e) => {
 			// Ask for the restore: it tells that the GPU is back, and is released then.
 			e.preventDefault();
@@ -664,6 +718,8 @@ export interface GlPrep {
 	opts: GlOptions;
 	loader?: GlLoader;
 	gpu?: GpuRenderer;
+	/** `gpu` is a GPU snapshot session's renderer (GlOptions.snapshots): the device side is made with `snapshots` too. */
+	session?: boolean;
 }
 
 /** The WebGL2 implementation's name (WEBGL_debug_renderer_info), for the log. */
@@ -707,7 +763,11 @@ export function prepareGl(opt: GlOption | undefined, gpu: boolean, vsock: boolea
 		log("[host] gl: needs the vsock device (vsock: false was given, or vsock.raw); the guest gets no GL renderer");
 		return undefined;
 	}
-	const eager = !!opts.eager;
+	// A GPU snapshot session loads eagerly: the module gives the profile's capsets only before any
+	// capset or context (gl-gpu.ts setProfile()), which a vtest client could otherwise ask first.
+	const session = !!opts.snapshots && gpu;
+	const eager = !!opts.eager || session;
+	const prepOpts = eager === !!opts.eager ? opts : { ...opts, eager };
 	let failed = "";
 	if (!eager && !restoring) {
 		const t0 = performance.now();
@@ -717,14 +777,14 @@ export function prepareGl(opt: GlOption | undefined, gpu: boolean, vsock: boolea
 	}
 	const loader = new GlLoader(String(module), wasm === undefined ? undefined : String(wasm), log, eager, failed || undefined);
 	if (eager) loader.load().catch(() => {});
-	if (!gpu) return { opts, loader };
+	if (!gpu) return { opts: prepOpts, loader };
 	if (failed) {
 		log(`[host] gpu: 2D only: ${failed}`);
-		return { opts, loader };
+		return { opts: prepOpts, loader };
 	}
-	const renderer = new GpuRenderer(() => loader.load(), { strictWaits: opts.strictWaits, log, renew: () => loader.get() });
+	const renderer = new GpuRenderer(() => loader.load(), { strictWaits: opts.strictWaits, log, renew: () => loader.get(), snapshots: session });
 	if (eager) renderer.start();
-	return { opts, loader, gpu: renderer };
+	return { opts: prepOpts, loader, gpu: renderer, session };
 }
 
 /**
@@ -734,4 +794,16 @@ export function prepareGl(opt: GlOption | undefined, gpu: boolean, vsock: boolea
 export function startGl(prep: GlPrep | undefined, vsock: Vsock | undefined, log: (msg: string) => void): GlHost | undefined {
 	if (!prep) return undefined;
 	return new GlHost(vsock, prep, log);
+}
+
+/**
+ * @internal createKernel's `gl` when the kernel does not start after all
+ * (its boot or a renderer restore failed): the renderer forgets the
+ * guest's objects (a restore may have made some) and stops listening for
+ * its context's loss, and the loader lets its WebGL2 context go, before
+ * the caller boots again with a new one. Neither reports that as a loss.
+ */
+export function dropGl(prep: GlPrep | undefined): void {
+	prep?.gpu?.dispose();
+	prep?.loader?.release();
 }

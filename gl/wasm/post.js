@@ -27,7 +27,9 @@
 // timerPolls).
 //
 // v.gpu is the virtio-gpu entry (kw_vgpu_*): command(), capset(), format(),
-// fence(), fencesDone(), glErrors(), info(), blit(), present(), read(); see below.
+// fence(), fencesDone(), glErrors(), info(), blit(), present(), read(), and
+// for snapshot sessions setProfile(), covers(), buildId(), save(), restore(),
+// snapStats(); see below.
 
 Module['virgl'] = (() => {
   let scratch = 0, scratchSize = 0, initGL = null;
@@ -147,6 +149,57 @@ Module['virgl'] = (() => {
         const n = w * h * bpp;
         heapReserve(n);
         return _kw_vgpu_read(res, x, y, w, h, bpp, gbuf) < 0 ? null : HEAPU8.slice(gbuf, gbuf + n);
+      },
+      // Snapshot sessions (kw_vgpu_set_profile): the capset profile, before
+      // the first capset() and context: 0 or a negative errno, Linux's
+      // numbers (kw_virgl.h, KW_VGPU_E*: -22 no such profile, -16 too late).
+      PROFILE_NONE: 0,
+      PROFILE_WEBGL2_V1: 1,
+      setProfile: (id) => _kw_vgpu_set_profile(id),
+      // Whether this renderer's real capset ID covers SAVED (a Uint8Array, a
+      // capset as another renderer gave it): 1, 0 (the reason in the log),
+      // or a negative errno (KW_VGPU_E*: -22 no such capset, -19 no renderer).
+      covers(id, saved) {
+        heapReserve(saved.length);
+        HEAPU8.set(saved, gbuf);
+        return _kw_vgpu_covers(id, gbuf, saved.length);
+      },
+      // The module's build id (16 hex digits).
+      buildId() {
+        let s = '';
+        for (let p = _kw_vgpu_build_id(); HEAPU8[p]; p++) s += String.fromCharCode(HEAPU8[p]);
+        return s;
+      },
+      // The renderer's guest state as a KWGPU1 blob (kw_vgpu_save): { code: 0,
+      // data } (a copy; the module's is freed) or { code } (KW_VGPU_E*: -16
+      // busy or a query result to come (again from a later task), -95 a resource it cannot save exactly, -12, -5 a context in error
+      // or a readback failed, -19; the reason in the log).
+      save() {
+        const code = _kw_vgpu_save();
+        if (code < 0) return { code };
+        const p = _kw_vgpu_save_ptr(), n = _kw_vgpu_save_len();
+        const data = HEAPU8.slice(p, p + n);
+        _kw_vgpu_save_free();
+        return { code, data };
+      },
+      // Put a save() blob (a Uint8Array) back into this renderer, whose
+      // contexts and resources were made again, empty (kw_vgpu_restore): 0, or
+      // -22 not KWGPU1, -116 another build, -95 capsets not covered, -5 a
+      // context or resource missing or extra, a replay or a check failed, -12,
+      // -19.
+      restore(bytes) {
+        const p = _malloc(bytes.length || 1);
+        if (!p) return -12;
+        HEAPU8.set(bytes, p);
+        const r = _kw_vgpu_restore(p, bytes.length);
+        _free(p);
+        return r;
+      },
+      // The last save's or restore's counts (zeros after a failed one).
+      snapStats() {
+        const p = _kw_vgpu_snap_stats() >> 2;
+        const [saved, cleared, contentBytes, journalBytes] = HEAPU32.slice(p, p + 4);
+        return { saved, cleared, contentBytes, journalBytes };
       },
     },
   };

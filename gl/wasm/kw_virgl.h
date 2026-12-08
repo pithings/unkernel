@@ -133,4 +133,76 @@ int kw_vgpu_present(uint32_t res, uint32_t x, uint32_t y, uint32_t w, uint32_t h
 // Read a rectangle back (rows from the top, w * bpp bytes each).
 int kw_vgpu_read(uint32_t res, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t bpp, uint8_t *out);
 
+// Snapshot sessions (kw_snap.c; .agents/gl.md, Snapshots with live GL
+// state): a session that may be snapshotted while GL programs run gives the
+// guest fixed capsets, the profile, so that a snapshot made on one WebGL2
+// implementation can be restored on another, and keeps a journal of each
+// context and tables of the contexts and resources.
+#define KW_VGPU_PROFILE_NONE 0      // the real capsets; no journal, no tables (the default)
+#define KW_VGPU_PROFILE_WEBGL2_V1 1 // the profile of 2026-11-24 (kw_snap.c)
+// The snapshot functions fail with these negative errno numbers, Linux's,
+// which the page and the SDK compare against (emscripten's <errno.h>, which
+// the other functions here use, numbers them its own way: EINVAL is 28).
+#define KW_VGPU_EIO 5
+#define KW_VGPU_ENOMEM 12
+#define KW_VGPU_EBUSY 16
+#define KW_VGPU_ENODEV 19
+#define KW_VGPU_EINVAL 22
+#define KW_VGPU_ENOTSUP 95
+#define KW_VGPU_ESTALE 116
+// Choose the profile, before the first kw_vgpu_capset() and the first
+// context or resource: 0, -KW_VGPU_EINVAL (no such profile), -KW_VGPU_EBUSY
+// (too late).
+int kw_vgpu_set_profile(uint32_t profile);
+// Whether this renderer's real capset ID covers a saved one (LEN bytes):
+// format masks and capability bits a superset, limits as large or larger,
+// minimums as small or smaller, alignments dividing the saved ones, the
+// rest equal, the renderer string not compared. 1; 0 (the first field that
+// is not covered on stderr); -KW_VGPU_EINVAL (no such capset), or
+// -KW_VGPU_ENODEV (no renderer yet).
+int kw_vgpu_covers(uint32_t id, const uint8_t *saved, uint32_t len);
+// The build this module is: 16 hex digits of a hash of the virglrenderer
+// source and gl/wasm's files (build.sh).
+const char *kw_vgpu_build_id(void);
+
+// Save and restore a snapshot session's renderer state (kw_snap.c; the blob's
+// layout is in .agents/gl.md). Every failure names its cause on stderr.
+//
+// Write the journals and every resource's content into a KWGPU1 blob:
+// buffers and colour textures the profile reads back exactly, per level,
+// layer and face; depth, stencil and multisample resources CLEARED (no
+// content: a restore makes them as new, WebGL2's zeros, so what they held
+// at the save is lost). 0; -KW_VGPU_EBUSY (an active query or
+// transform feedback, a query ended whose result was not asked for yet, a
+// query result the guest waits for still to come, or a vtest client is
+// open); -KW_VGPU_ENOTSUP (a resource that cannot be read back exactly, or
+// no profile); -KW_VGPU_ENOMEM; -KW_VGPU_EIO (a context in error or a record
+// lost, a readback failed, the WebGL context lost); -KW_VGPU_ENODEV (no
+// renderer yet). The caller first puts a fence after all GL work
+// (kw_vgpu_fence) and waits until kw_vgpu_fences_done() reaches it: the
+// save does not check (GpuRenderer.save() in js/core/gl-gpu.ts does).
+int kw_vgpu_save(void);
+// The last save's blob, valid until kw_vgpu_save_free() or the next save.
+const uint8_t *kw_vgpu_save_ptr(void);
+uint32_t kw_vgpu_save_len(void);
+void kw_vgpu_save_free(void);
+// Put a blob back: the renderer's contexts and resources are the ones it
+// names (made with the same arguments, attached as saved), and empty; any
+// number of other contexts may be there, if never used (no attachment, no
+// command buffer). Checks each content against its hash, uploads the
+// contents, replays the journals, reads every restored content back
+// (buffers and textures) and compares its hashes. 0; -KW_VGPU_EINVAL (not
+// KWGPU1, or malformed: contents that overlap, checked before any hash, and
+// a content whose bytes do not match its hash included); -KW_VGPU_ESTALE
+// (another build id); -KW_VGPU_ENOTSUP (another profile, or the saved
+// capsets are not covered); -KW_VGPU_EIO (a context or resource is missing,
+// extra or differs, an upload or a replay failed, a content reads back
+// otherwise, the WebGL context lost); -KW_VGPU_ENOMEM; -KW_VGPU_ENODEV.
+int kw_vgpu_restore(const uint8_t *blob, uint32_t len);
+// Counts of the last save or restore that succeeded (zeros after a failed
+// one): resources saved with their content, resources CLEARED (depth,
+// stencil, multisample), content bytes (each stored once), journal bytes.
+// 4 words.
+const uint32_t *kw_vgpu_snap_stats(void);
+
 #endif

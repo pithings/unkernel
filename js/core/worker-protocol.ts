@@ -122,6 +122,13 @@ export interface WorkerBootSpec {
 	 */
 	gpu?: boolean | "virgl";
 	/**
+	 * With "virgl": a GPU snapshot session (GlOptions.snapshots): the
+	 * worker's VirglGpuBackend keeps what a snapshot needs, and its saves
+	 * and restores of the renderer's state go to the owner ("gpu-save",
+	 * "gpu-restore").
+	 */
+	gpuSnapshots?: boolean;
+	/**
 	 * The shared transport's control block (worker-shared.ts): console and
 	 * evdev input and frame requests go through it instead of "input",
 	 * "evdev" and "frame-want" messages. Absent: messages only.
@@ -135,8 +142,8 @@ export interface WorkerBootSpec {
 	console?: SharedArrayBuffer;
 	/**
 	 * Resume this snapshot instead of booting (CreateKernelOptions.restore);
-	 * its memory is transferred. The worker builds the disks and devices from
-	 * the spec and checks them against it, as inline.
+	 * its memory and its gpu bytes are transferred. The worker builds the
+	 * disks and devices from the spec and checks them against it, as inline.
 	 */
 	restore?: KernelSnapshot;
 	/**
@@ -146,6 +153,16 @@ export interface WorkerBootSpec {
 	vsockKeep?: string[];
 	/** Sample guest pcs (CreateKernelOptions.profile); the worker starts the sampler thread itself. */
 	profile?: ProfileOptions;
+}
+
+/**
+ * Bytes to post with their buffer transferred: `b` itself when it is the
+ * whole of an ArrayBuffer, else a copy (a view into a larger buffer, such
+ * as a module's heap or a file read whole, must not be detached).
+ */
+export function ownedBytes(b: Uint8Array): [Uint8Array, ArrayBuffer[]] {
+	const c = b.buffer instanceof ArrayBuffer && b.byteOffset === 0 && b.byteLength === b.buffer.byteLength ? b : b.slice();
+	return [c, [c.buffer as ArrayBuffer]];
 }
 
 /**
@@ -222,6 +239,13 @@ export type ToWorker =
 	/** virtio-gpu 3D: the answer to a "gpu" request with that rid (a readback's bytes transferred). */
 	| { t: "gpu-reply"; rid: number; reply: GpuReply }
 	/**
+	 * The answer to "gpu-save" `rid`: the renderer's blob (transferred), or
+	 * why it cannot save now (GpuRenderer.save()'s message, "gpu save: ...").
+	 */
+	| { t: "gpu-saved"; rid: number; blob?: Uint8Array; error?: string }
+	/** The answer to "gpu-restore" `rid`: done, or the GpuRestoreError's `reason`. */
+	| { t: "gpu-restored"; rid: number; error?: string }
+	/**
 	 * Save the machine (KernelInstance.snapshot()); answered by
 	 * "snapshot-result" with the same id. With `commit` (SnapshotOptions)
 	 * the worker first posts "snapshot-held" and keeps the kernel at its
@@ -245,7 +269,8 @@ export type FromWorker =
 	| { t: "log"; msg: string }
 	| { t: "progress"; p: BootProgress }
 	| { t: "started"; cmdline: string; memoryMiB: number; memory64: boolean; stats: InstanceStats; disks: DiskState[]; skipped: SkippedDisk[]; distro?: DistroInfo }
-	| { t: "boot-error"; stage: string; message: string }
+	/** The boot failed; `gpuRestore`: the renderer refused the snapshot's GPU state (the GpuRestoreError's reason). */
+	| { t: "boot-error"; stage: string; message: string; gpuRestore?: string }
 	| { t: "stats"; stats: InstanceStats; disks: DiskState[] }
 	| { t: "synced"; id: number; ok: boolean }
 	/** A disk failed to save a flush (CowDisk onError). */
@@ -294,6 +319,19 @@ export type FromWorker =
 	| { t: "gpu-start" }
 	/** virtio-gpu 3D: the driver reset the device. */
 	| { t: "gpu-reset" }
+	/**
+	 * A GPU snapshot session's snapshot point (the kernel parked): the
+	 * renderer's state (GpuRenderer.save(), after the commands sent before
+	 * it); answered by "gpu-saved".
+	 */
+	| { t: "gpu-save"; rid: number }
+	/**
+	 * A restore with GPU state, before the guest runs: put the blob back
+	 * into the renderer (GpuRenderer.restore(), after the contexts and
+	 * resources made again before it; the blob transferred); answered by
+	 * "gpu-restored".
+	 */
+	| { t: "gpu-restore"; rid: number; blob: Uint8Array }
 	/** The kernel's kwvsock started (VsockDevice onInit). */
 	| { t: "vsock-ready"; guestCid: number; rxMax: number }
 	/** kwserial, the kernel's requests (SerialDevice) to the owner's SerialHost.receive(), in order (write data transferred). */
@@ -323,14 +361,16 @@ export type FromWorker =
 	| { t: "shm-detach"; id: number }
 	/**
 	 * A "snapshot" with `commit` at the kernel's consistent point, its disks
-	 * durable: the snapshot (memory transferred) for the owner to commit; the
-	 * kernel waits for "snapshot-commit". `vsockIn`: the vsock packets the
-	 * kernel had taken at the snapshot point, of those the owner sent.
+	 * durable: the snapshot (gpu bytes transferred; memory transferred, or
+	 * shared from 2 GiB) for the owner to commit; the kernel waits for
+	 * "snapshot-commit". `vsockIn`: the vsock packets the kernel had taken
+	 * at the snapshot point, of those the owner sent.
 	 */
 	| { t: "snapshot-held"; id: number; snapshot: KernelSnapshot; vsockIn: number }
 	/**
-	 * The answer to "snapshot": the snapshot (its memory transferred; none
-	 * after "snapshot-held", whose snapshot it confirms), or why it failed
+	 * The answer to "snapshot": the snapshot (its gpu bytes transferred, its
+	 * memory transferred or shared from 2 GiB; none after
+	 * "snapshot-held", whose snapshot it confirms), or why it failed
 	 * (`commitFailed`: a SnapshotCommitError, the kernel went on unless it
 	 * ended). Always posted before "exit", for every "snapshot" (a snapshot
 	 * with stop or a commit ends the kernel).

@@ -436,12 +436,31 @@ export class VirtioHost {
 		return this.#devices.map((d) => d.model.held?.() ?? "").filter(Boolean).join(", ");
 	}
 
-	/** Each device's transport state (the models keep nothing a snapshot needs while blocker() is ""). */
+	/**
+	 * Each device's transport state (the models keep nothing a snapshot
+	 * needs while blocker() is "", except a GPU snapshot session's 3D state,
+	 * which the kernel takes from VirtioGpu.save3d()).
+	 */
 	saveState(): VirtioTransportSnapshot[] {
 		return this.#devices.map((d) => ({
 			status: d.status, features: d.features.toString(), isr: d.isr,
 			queues: d.queues.map((q) => q?.saveState() ?? null),
 		}));
+	}
+
+	/**
+	 * After a restore with GPU state: each live device's used-buffer
+	 * interrupt, raised once. The snapshot point answered the commands in
+	 * flight, so their answers are in the saved memory, but the restore
+	 * dropped the host's pending interrupt requests (Kernel.loadSnapshot()),
+	 * so the guest would not look at them; a spurious one is harmless.
+	 */
+	interruptAll(): void {
+		const live = this.#devices.filter((d) => d.status & VIRTIO_STATUS_DRIVER_OK);
+		for (const d of live) d.isr |= INT_VRING;
+		if (!live.length) return;
+		this.stats.interrupts++;
+		this.#raise();
 	}
 
 	/** A restored snapshot: the kernel does not set its queues up again. */

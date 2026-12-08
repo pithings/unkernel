@@ -13,12 +13,17 @@
 // cmd= (a command run first, as root; for debugging), eager (gl: { eager:
 // true }: the renderer loads before the boot; by default it loads on the
 // guest's first GL use), glmodule=URL (another virgl.mjs: the harness's
-// late one), glfail=module (a module URL that does not exist:
+// late one, or another build's), glfail=module (a module URL that does not exist:
 // the renderer fails to load at first use), fail (step f: what the guest
-// sees without a renderer, and a dumb-buffer KMS client). The result has
+// sees without a renderer, and a dumb-buffer KMS client), snap (step s),
+// gsnap (gl: { snapshots: true }, a GPU snapshot session, and step S:
+// kwgl-state and kmscube across a snapshot and its restore; gsnap=save and
+// gsnap=restore split it over two page loads: save posts S1's snapshot to
+// /file/gsnap.kwsnap and ends there, restore boots nothing fresh but that
+// snapshot, lets S1's clients go and runs a new kmscube). The result has
 // the renderer's status (vm.gl.status) at boot, at gl.ready and at the end,
 // and when the page fetched virgl.mjs and virgl.wasm (resource timing).
-import { createKernel } from "/dist/web.mjs";
+import { createKernel, decodeSnapshot, encodeSnapshot } from "/dist/web.mjs";
 
 const q = new URLSearchParams(location.search);
 const skip = new Set((q.get("skip") || "").split(",").filter(Boolean));
@@ -56,20 +61,28 @@ const HOLD = "rm -f /tmp/hold.$$ && mkfifo /tmp/hold.$$ && exec 3<>/tmp/hold.$$ 
 const DRM_GLMARK = "--visual-config red=8:green=8:blue=8:alpha=0";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** The display as the page shows it: the scanout's frames drawn from the renderer (no readback), else frame(). */
+/**
+ * The display as the page shows it: the scanout's frames drawn from the
+ * renderer (no readback), else frame(). stop() ends it (another machine's
+ * display takes the canvas); with `st.seqs` an array, each new frame drawn
+ * adds its scanout seq and time.
+ */
 function display(vm) {
 	const canvas = document.getElementById("fb");
 	const ctx = canvas.getContext("2d", { willReadFrequently: true });
-	const st = { painted: 0, glPainted: 0 };
+	const st = { painted: 0, glPainted: 0, seqs: null, stopped: false };
 	const paint = () => {
+		if (st.stopped) return;
 		const m = vm.display?.mode;
 		if (m && (canvas.width !== m.width || canvas.height !== m.height)) {
 			canvas.width = m.width;
 			canvas.height = m.height;
 		}
 		const drew = vm.gl?.gpu?.drawFrame(ctx, false);
-		if (drew) st.glPainted++;
-		else if (drew === null && m) {
+		if (drew) {
+			st.glPainted++;
+			st.seqs?.push({ seq: vm.gl.gpu.scanout?.seq, t: performance.now() });
+		} else if (drew === null && m) {
 			const f = vm.frame();
 			if (f) {
 				ctx.putImageData(new ImageData(f.data, f.width), 0, 0);
@@ -79,7 +92,7 @@ function display(vm) {
 		requestAnimationFrame(paint);
 	};
 	requestAnimationFrame(paint);
-	return { canvas, ctx, st };
+	return { canvas, ctx, st, stop: () => (st.stopped = true) };
 }
 
 /** A checksum of RGBA pixels and how many distinct colours (of the first 4096 seen). */
@@ -100,15 +113,17 @@ const virglFetches = () => performance.getEntriesByType("resource").filter((e) =
 
 async function main() {
 	const result = { size, scenes, steps: {}, frames: [] };
-	const glOpt = q.get("glfail") === "module" ? { module: new URL("/dist/no-such-virgl.mjs", location.href).href }
+	let glOpt = q.get("glfail") === "module" ? { module: new URL("/dist/no-such-virgl.mjs", location.href).href }
 		: q.get("glmodule") ? { module: new URL(q.get("glmodule"), location.href).href, ...(q.has("eager") ? { eager: true } : {}) }
 		: q.has("eager") ? { eager: true } : true;
+	// gsnap: a GPU snapshot session (the renderer loads before the boot)
+	if (q.has("gsnap")) glOpt = { ...(glOpt === true ? {} : glOpt), snapshots: true };
 	result.glOption = glOpt;
 	const vmOpts = {
 		kernel: "/img/unkernel.wasm",
 		distro: "/img/debian.erofs",
-		// snap: the overlay in IndexedDB (this run's own browser profile), so the machine can be snapshotted
-		disks: [{ kind: "http", url: "/img/debian-gl.img", ...(q.has("snap") ? { persist: "kwtest-drm-snapshot" } : {}) }],
+		// snap, gsnap: the overlay in IndexedDB (this run's own browser profile), so the machine can be snapshotted
+		disks: [{ kind: "http", url: "/img/debian-gl.img", ...(q.has("snap") || q.has("gsnap") ? { persist: "kwtest-drm-snapshot" } : {}) }],
 		gl: glOpt,
 		gpu: true,
 		display: { width: W, height: H, dpi: 96 },
@@ -116,7 +131,15 @@ async function main() {
 		memoryMiB: 1024,
 		log,
 	};
-	const vm = await createKernel(vmOpts);
+	// gsnap=restore: the machine is the saving run's S1, restored; nothing boots fresh (the disk's overlay must stay as saved)
+	const restoring = q.get("gsnap") === "restore";
+	const vm = restoring ? await restoreSaved(vmOpts, result) : await createKernel(vmOpts);
+	if (!vm) {
+		result.fetches = virglFetches();
+		await post("/result", JSON.stringify(result));
+		log("done");
+		return;
+	}
 	vm.onOutput((b) => (consoleBuf += new TextDecoder().decode(b)));
 	const shown = display(vm);
 	log(`booted (transport ${vm.transport})`);
@@ -142,15 +165,31 @@ async function main() {
 	result.hasGpu3d = !!vm.gl?.gpu;
 	log(`gl ready: ${result.renderer ?? `rejected: ${result.readyError}`}; status ${JSON.stringify(result.statusAtReady)}; virgl fetches so far ${JSON.stringify(result.fetchesAtReady)}`);
 
-	const run = async (name, cmd, opts = {}) => {
+	// a command in machine v (step S's restored ones too), its output as the step `name`
+	const runIn = async (v, name, cmd, opts = {}) => {
 		log(`run ${name}: ${cmd}`);
 		const t = performance.now();
-		const r = await vm.exec("bash", ["-c", cmd], { timeout: 1800_000, user: "root", ...opts });
+		const r = await v.exec("bash", ["-c", cmd], { timeout: 1800_000, user: "root", ...opts });
 		const s = { exitCode: r.exitCode, signal: r.signal, stdout: r.stdout, stderr: r.stderr, ms: Math.round(performance.now() - t) };
 		log(`${name}: exit ${r.exitCode ?? r.signal} after ${(s.ms / 1000).toFixed(1)} s`);
 		result.steps[name] = s;
 		return s;
 	};
+	const run = (name, cmd, opts) => runIn(vm, name, cmd, opts);
+
+	// gsnap=restore: step S's second half only (no other step: S1's clients wait for /tmp/go)
+	if (restoring) {
+		await gpuSnapshotRestored(vm, shown, result, runIn);
+		result.status = vm.gl?.status;
+		result.fetches = virglFetches();
+		result.gl = vm.gl?.stats;
+		result.display = { painted: shown.st.painted, glPainted: shown.st.glPainted };
+		result.totalS = Number(secs());
+		await post("/result", JSON.stringify(result));
+		log("done");
+		await vm.stop().catch(() => {});
+		return;
+	}
 
 	// the test programs, in /tmp
 	for (const name of ["kwgl-state", "prime", "kms-dumb", "kms-hotplug", "window-image", "int-attrib", "msaa", "feedback"]) {
@@ -331,13 +370,16 @@ async function main() {
 	// submitted and has no resources (prime.c's importer between clients,
 	// as a Wayland relay idles), its restore, and the importer's context
 	// used again there (the restored device makes it again)
-	let vm2 = null;
-	if (q.has("snap")) vm2 = await snapshotIdleContext(vm, vmOpts, result, run);
+	let last = vm;
+	if (q.has("snap")) last = (await snapshotIdleContext(vm, vmOpts, result, run)) ?? vm;
+
+	// (S) gsnap: kwgl-state and kmscube across a snapshot and its restore, in the machine running now
+	if (q.has("gsnap")) last = await gpuSnapshot(last, vmOpts, shown, result, runIn);
 
 	result.totalS = Number(secs());
 	await post("/result", JSON.stringify(result));
 	log("done");
-	await (vm2 ?? vm).stop().catch(() => {});
+	await last?.stop().catch(() => {});
 }
 
 async function resize(vm, shown, result, run) {
@@ -539,6 +581,10 @@ async function snapshotIdleContext(vm, vmOpts, result, run) {
 		log(m);
 	} });
 	out.restoreMs = Math.round(performance.now() - t);
+	// gsnap: the restore made the contexts again (the device's records and the renderer's blob), not first use
+	if (q.has("gsnap"))
+		out.session = { contexts: (snap.devices?.gpu?.virgl?.contexts ?? []).map((c) => ({ id: c.id, attached: c.attached.length, submitted: c.submitted })),
+			blobBytes: snap.gpu?.length ?? 0, restored: vm2.gl?.gpu?.stats.snapshot ?? null };
 	await vm2.exec("touch", ["/tmp/go"]);
 	for (let i = 0; i < 150 && !/^res \d+$/m.test(out.after ?? ""); i++) {
 		await sleep(200);
@@ -556,6 +602,278 @@ async function snapshotIdleContext(vm, vmOpts, result, run) {
 	}
 	out.gpu = vm2.gl.gpu.stats;
 	return vm2;
+}
+
+/** A KWGPU1 blob's resources (gl.md, The blob): each one's create arguments and whether its content was saved. */
+function blobResources(b) {
+	const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), w = (o) => dv.getUint32(o, true);
+	const out = { content: 0, cleared: [] };
+	for (let i = 0, o = w(72); i < w(76); i++) {
+		const [handle, target, format, , width, height, , , , samples] = Array.from({ length: 11 }, (_, k) => w(o + 4 * k));
+		if (w(o + 44) === 0) out.cleared.push({ handle, target, format, samples, width, height });
+		else out.content++;
+		o += 52 + 12 * w(o + 48);
+	}
+	return out;
+}
+
+/** A KWGPU1 blob's build id and the saving WebGL2's renderer string (its header: gl.md, The blob). */
+function blobHeader(b) {
+	const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), w = (o) => dv.getUint32(o, true);
+	const text = (o, n) => new TextDecoder().decode(b.subarray(o, o + n));
+	return { build: text(8, 16), renderer: text(w(56), w(60)) };
+}
+
+const readIn = async (v, file) => (await v.exec("sh", ["-c", `cat ${file} 2>/dev/null`])).stdout;
+/** The failed virtio-gpu commands in machine v's kernel log since its last `dmesg -C`. */
+const failedCommands = async (v, name, runIn) => Number((await runIn(v, name, "dmesg | grep -c 'response 0x12'; dmesg | grep 'response 0x12' | head -3 >&2")).stdout.trim());
+const KMSCUBE_BG = `setsid nohup bash -c '${HOLD} timeout 600 kmscube -D /dev/dri/card0 -c 100000 <&3 >/tmp/kmscube.log 2>&1' </dev/null >/dev/null 2>&1 & echo started`;
+const kmscubeEnd = async (v, runIn) => (await runIn(v, "gsnap-kmscube-end", "pkill kmscube; sleep 1; tail -5 /tmp/kmscube.log")).stdout;
+
+/** S1's paused clients let go in machine v (/tmp/go): their exit, output and the kernel's failed commands, into S. */
+async function letGo(v, S, runIn) {
+	await v.exec("touch", ["/tmp/go"]);
+	let exit = "";
+	for (let i = 0; i < 1500 && !exit; i++) {
+		await sleep(200);
+		exit = (await readIn(v, "/tmp/state.exit")).trim();
+	}
+	S.after = { exitCode: exit === "" ? null : Number(exit), stdout: await readIn(v, "/tmp/state.out"), stderr: await readIn(v, "/tmp/state.err") };
+	S.responses = await failedCommands(v, "gsnap-state-errors", runIn);
+}
+
+/** Three of machine v's frames above seq minSeq, 300 ms apart: the canvas (sh) against the scanout read back in the same task. */
+async function sampleFrames(v, sh, minSeq) {
+	const gpu = v.gl.gpu, frames = [];
+	for (let i = 0; i < 100 && frames.length < 3; i++) {
+		await sleep(300);
+		const s = gpu.scanout;
+		if (!s || s.seq <= minSeq) continue;
+		const drew = gpu.drawFrame(sh.ctx, true);
+		const img = sh.ctx.getImageData(0, 0, s.width, s.height);
+		const back = v.frame();
+		let diff = 0;
+		for (let p = 0; back && p < img.data.length; p += 4)
+			if (img.data[p] !== back.data[p] || img.data[p + 1] !== back.data[p + 1] || img.data[p + 2] !== back.data[p + 2]) diff++;
+		frames.push({ seq: s.seq, size: `${s.width}x${s.height}`, drew, ...summary(img.data), differFromReadback: back ? diff : -1 });
+	}
+	return frames;
+}
+
+/** gsnap=save: S1's snapshot encoded and posted to the harness (/file/gsnap.kwsnap), its blob described in S. */
+async function postSnapshot(S, snap) {
+	S.blobBytes = snap.gpu?.length ?? 0;
+	S.resources = snap.gpu?.length ? blobResources(snap.gpu) : null;
+	S.blob = snap.gpu?.length ? blobHeader(snap.gpu) : null;
+	const t = performance.now();
+	const bytes = encodeSnapshot(snap);
+	S.encodeMs = performance.now() - t;
+	S.encodedBytes = bytes.length;
+	const r = await fetch("/file/gsnap.kwsnap", { method: "POST", body: bytes }).catch((e) => ({ ok: false, status: String(e?.message || e) }));
+	S.posted = !!r.ok;
+	if (!r.ok) S.error = `the snapshot was not posted: ${r.status}`;
+	log(`S1: snapshot encoded, ${bytes.length} bytes in ${S.encodeMs.toFixed(0)} ms; posted ${S.posted}`);
+}
+
+/**
+ * gsnap=restore: the saving run's snapshot (/file/gsnap.kwsnap) restored
+ * as this page's machine. Null when createKernel rejects, its error in
+ * result.gpuSnapshot.restoreError.
+ */
+async function restoreSaved(vmOpts, result) {
+	const out = (result.gpuSnapshot = { mode: "restore", state: {}, kmscube: {}, stats: {} });
+	let t = performance.now();
+	const r = await fetch("/file/gsnap.kwsnap");
+	if (!r.ok || !r.body) throw new Error(`no saved snapshot: GET /file/gsnap.kwsnap gave ${r.status}`);
+	const file = new Uint8Array(await r.arrayBuffer());
+	const bytes = file.length;
+	const snap = decodeSnapshot(file);
+	out.file = { bytes, ms: performance.now() - t };
+	out.blobBytes = snap.gpu?.length ?? 0;
+	out.resources = snap.gpu?.length ? blobResources(snap.gpu) : null;
+	out.blob = snap.gpu?.length ? blobHeader(snap.gpu) : null;
+	log(`the saved snapshot: ${bytes} bytes, decoded in ${out.file.ms.toFixed(0)} ms; its GPU blob ${JSON.stringify(out.blob)}`);
+	// the renderer module the page loaded (--virgl: another build's)
+	const modules = () => performance.getEntriesByType("resource").map((e) => new URL(e.name).pathname).filter((p) => /virgl[^/]*\.(mjs|wasm)$/.test(p));
+	t = performance.now();
+	try {
+		const vm = await createKernel({ ...vmOpts, restore: snap });
+		out.createMs = performance.now() - t;
+		out.restored = true;
+		out.modules = modules();
+		out.stats.restore = vm.gl?.gpu?.stats.snapshot ?? null;
+		log(`restored in ${out.createMs.toFixed(0)} ms; ${JSON.stringify(out.stats.restore)}`);
+		return vm;
+	} catch (e) {
+		out.createMs = performance.now() - t;
+		out.modules = modules();
+		out.restoreError = { name: e?.name, reason: e?.reason ?? null, message: String(e?.message || e) };
+		log(`the restore rejected after ${out.createMs.toFixed(0)} ms: ${e?.name}: ${e?.message || e}`);
+		return null;
+	}
+}
+
+/**
+ * gsnap=restore, in the machine restoreSaved() gave: S1's clients let go
+ * (the rest of S1) and the same command run alone here (this renderer's
+ * reference), then S2's half after a restore, on a kmscube started here:
+ * at least 30 frames on the canvas, three sampled against the scanout. The
+ * harness reports the checksums next to both references.
+ */
+async function gpuSnapshotRestored(vm, shown, result, runIn) {
+	const out = result.gpuSnapshot, S = out.state, K = out.kmscube;
+	await letGo(vm, S, runIn);
+	S.ref = await runIn(vm, "gsnap-state-ref", `set -o pipefail; timeout 900 /tmp/kwgl-state -t 60 ${VARIANTS} | sort`);
+	S.responses = await failedCommands(vm, "gsnap-state-errors", runIn);
+	await runIn(vm, "gsnap-kmscube-clear", "dmesg -C; rm -f /tmp/kmscube.log");
+	// the new kmscube's frames: above the seq the restore presented (1 when the saved machine had a 3D scanout)
+	const seq0 = vm.gl?.gpu?.scanout?.seq ?? 0;
+	shown.st.seqs = [];
+	const t = performance.now();
+	await runIn(vm, "gsnap-kmscube-start", KMSCUBE_BG);
+	const fresh = () => shown.st.seqs.filter((f) => f.seq > seq0);
+	for (let i = 0; i < 600 && fresh().length < 30; i++) await sleep(100);
+	const f = fresh();
+	K.seqAtStart = seq0;
+	K.newFrames = f.length;
+	K.firstMs = f.length ? f[0].t - t : null;
+	K.newFramesMs = f.length >= 30 ? f[29].t - t : null;
+	K.frames = await sampleFrames(vm, shown, seq0);
+	K.responses = await failedCommands(vm, "gsnap-kmscube-errors", runIn);
+	K.log = await kmscubeEnd(vm, runIn);
+	log(`restore run: kwgl-state exit ${S.after.exitCode}; kmscube ${K.newFrames} frames, the 30th ${K.newFramesMs?.toFixed(0)} ms after its start`);
+}
+
+/**
+ * Step S (gsnap): GL programs across a snapshot (unkernel-check.mjs
+ * --gpu-snapshot judges it). S1: kwgl-state's seven clients paused after
+ * their 30th turn, the machine snapshotted (stop) and restored, the clients
+ * let go there. S2, in the machine S1 restored: kmscube running, the same.
+ * gsnap=save: S1's snapshot goes to the harness for the restoring run
+ * (gsnap=restore) and nothing follows. Returns the machine running at the
+ * end (null when a restore failed or the saving run's machine stopped at
+ * its snapshot).
+ */
+async function gpuSnapshot(vm, vmOpts, shown, result, runIn) {
+	const save = q.get("gsnap") === "save";
+	const out = (result.gpuSnapshot = { mode: save ? "save" : "page", state: { attempts: [] }, kmscube: { attempts: [] }, stats: {} });
+	shown.stop();
+	// the machine restored from `snap`, with the console kept; null (and x.error) when the restore fails
+	const restore = async (x, snap) => {
+		x.blobBytes = snap.gpu?.length ?? 0;
+		x.resources = snap.gpu ? blobResources(snap.gpu) : null;
+		const t = performance.now();
+		try {
+			const v = await createKernel({ ...vmOpts, restore: snap });
+			x.createMs = performance.now() - t;
+			x.restored = true;
+			v.onOutput((b) => (consoleBuf += new TextDecoder().decode(b)));
+			return { v, t };
+		} catch (e) {
+			x.error = `restore: ${e?.name}: ${e?.message || e}`;
+			return { v: null, t };
+		}
+	};
+
+	// S1: kwgl-state, the reference first, then paused at its 30th turn
+	const S = out.state;
+	await runIn(vm, "gsnap-state-clear", "dmesg -C; rm -f /tmp/go /tmp/state.out /tmp/state.err /tmp/state.exit");
+	S.ref = await runIn(vm, "gsnap-state-ref", `set -o pipefail; timeout 900 /tmp/kwgl-state -t 60 ${VARIANTS} | sort`);
+	await runIn(vm, "gsnap-state-start", `setsid nohup sh -c 'KWGL_PAUSE=30:/tmp/go timeout 900 /tmp/kwgl-state -t 60 ${VARIANTS} >/tmp/state.out 2>/tmp/state.err; echo $? >/tmp/state.exit' </dev/null >/dev/null 2>&1 & echo started`);
+	let text = "";
+	for (let i = 0; i < 600 && S.paused !== 7; i++) {
+		await sleep(200);
+		text = await readIn(vm, "/tmp/state.out");
+		S.paused = (text.match(/^\S+ paused 30$/gm) ?? []).length;
+		if (await readIn(vm, "/tmp/state.exit")) break;
+	}
+	let cur = vm;
+	if (S.paused !== 7) S.error = `kwgl-state did not pause: ${text.split("\n").slice(-8).join(" | ")} ${await readIn(vm, "/tmp/state.err")}`;
+	else {
+		let snap = null;
+		const t = performance.now();
+		try {
+			snap = await vm.snapshot({ stop: true });
+			S.attempts.push("taken");
+		} catch (e) {
+			S.attempts.push(String(e?.message || e));
+		}
+		S.snapshotMs = performance.now() - t;
+		out.stats.state = { save: vm.gl?.gpu?.stats.snapshot ?? null };
+		log(`S1: snapshot ${JSON.stringify(S.attempts)} in ${S.snapshotMs.toFixed(0)} ms; ${JSON.stringify(out.stats.state)}`);
+		// save: the restore is the next run's (the machine stopped at its snapshot)
+		if (snap && save) {
+			await postSnapshot(S, snap);
+			return null;
+		}
+		if (snap) {
+			const { v } = await restore(S, snap);
+			if (!v) return null;
+			cur = v;
+			out.stats.state.restore = v.gl?.gpu?.stats.snapshot ?? null;
+			log(`S1: restored in ${S.createMs.toFixed(0)} ms; ${JSON.stringify(out.stats.state.restore)}`);
+		}
+	}
+	if (save) {
+		S.error ??= "no snapshot at the first attempt";
+		return cur;
+	}
+	// let the clients go (in the machine running: the restored one, or this one after a refusal)
+	await letGo(cur, S, runIn);
+	if (!S.restored && !S.error) S.error = "no snapshot at the first attempt";
+
+	// S2: kmscube, at least 30 frames on the canvas, then the snapshot (3 attempts) and the restore
+	const K = out.kmscube;
+	await runIn(cur, "gsnap-kmscube-clear", "dmesg -C; rm -f /tmp/kmscube.log");
+	let sh = display(cur);
+	sh.st.seqs = [];
+	await runIn(cur, "gsnap-kmscube-start", KMSCUBE_BG);
+	for (let i = 0; i < 600 && sh.st.seqs.length < 30; i++) await sleep(100);
+	K.before = sh.st.seqs.length;
+	let snap = null;
+	K.attemptMs = [];
+	for (let i = 0; i < 3 && K.before >= 30 && !snap; i++) {
+		const t = performance.now();
+		try {
+			snap = await cur.snapshot({ stop: true });
+			K.attempts.push("taken");
+		} catch (e) {
+			K.attempts.push(String(e?.message || e));
+		}
+		K.attemptMs.push(Math.round(performance.now() - t));
+		K.snapshotMs = performance.now() - t;
+		if (!snap) await sleep(250);
+	}
+	if (!snap) {
+		K.error = K.before < 30 ? `only ${K.before} kmscube frames on the canvas` : "no snapshot within 3 attempts";
+		sh.stop();
+		K.log = await kmscubeEnd(cur, runIn);
+		return cur;
+	}
+	out.stats.kmscube = { save: cur.gl?.gpu?.stats.snapshot ?? null };
+	log(`S2: snapshot ${JSON.stringify(K.attempts)} in ${JSON.stringify(K.attemptMs)} ms; ${JSON.stringify(out.stats.kmscube)}`);
+	sh.stop();
+	const { v, t } = await restore(K, snap);
+	if (!v) return null;
+	const resolved = performance.now();
+	sh = display(v);
+	sh.st.seqs = [];
+	out.stats.kmscube.restore = v.gl?.gpu?.stats.snapshot ?? null;
+	// new frames: seq 1 is the saved one the restore presents
+	const fresh = () => sh.st.seqs.filter((f) => f.seq >= 2);
+	while (fresh().length < 30 && performance.now() - resolved < 30_000) await sleep(50);
+	const f = fresh();
+	K.newFrames = f.length;
+	K.restoreMs = f.length ? f[0].t - t : null;
+	K.newFramesMs = f.length >= 30 ? f[29].t - resolved : null;
+	K.seqAtRestore = sh.st.seqs[0]?.seq ?? null;
+	log(`S2: restored, createKernel ${K.createMs.toFixed(0)} ms; ${K.newFrames} new frames, the first ${K.restoreMs?.toFixed(0)} ms after the createKernel call`);
+	// three new frames (seq 2 on): the canvas against the scanout read back in the same task
+	K.frames = await sampleFrames(v, sh, 1);
+	K.responses = await failedCommands(v, "gsnap-kmscube-errors", runIn);
+	K.log = await kmscubeEnd(v, runIn);
+	sh.stop();
+	return v;
 }
 
 // test/gpu/window-image.c's picture, 64x48, by quadrant (TL, TR, BL, BR) as

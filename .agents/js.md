@@ -203,7 +203,38 @@ parts that are easy to get wrong.
   `encodeSnapshot()`
   leaves out zero 64 KiB chunks (4 KiB pages would save another 6%,
   2026-11-15, so the format stays). Its JSON header has `cpus`; a file
-  without it (from before SMP snapshots) decodes as one CPU. `snapshot()` is on `KernelHandle`.
+  without it (from before SMP snapshots) decodes as one CPU. A file with
+  the GL renderer's bytes (`gpuBytes`, below) is version 2, one without
+  them version 1, so that a decoder from before them refuses such a file
+  by its version instead of reading the blob as memory chunks.
+  `KernelSnapshot.gpu` carries the GL renderer's `KWGPU1` blob, opaque to
+  the format: the file keeps its bytes between the input and the chunks,
+  and the header has `gpuBytes` (right after `inputBytes`) only when there
+  are any, so a snapshot without them encodes as before and an older file
+  decodes with no `gpu`. A `gpuBytes` that is not a whole number from 0 to
+  2 GiB - 1 is refused (`snapshot: bad gpuBytes ...`), and so are gpu
+  bytes that run past the end (`snapshot: the file ended early ...`).
+  `GpuRestoreError` (`reason`) is what a refused renderer restore throws.
+  `snapshot()` is on `KernelHandle`.
+  With `gl: { snapshots: true }` and `gpu` (a GPU snapshot session; gl.md,
+  The machine) the consistent point first waits for the virtio-gpu
+  commands in flight (at most 2 s) and for the renderer's state
+  (`Kernel.#gpuPoint()`, asynchronous like a commit; 5 s at most in all),
+  asking everything the synchronous point asks again after each wait (the
+  drain can take commands the guest queued behind a stalled one, and the
+  host may queue network frames, vsock packets or shm requests
+  meanwhile), and a renderer that cannot save, or anything in flight then,
+  refuses the snapshot with its reason while the guest goes on (a `stop()`
+  meanwhile keeps it parked); the blob is `KernelSnapshot.gpu`, the device's
+  records `devices.gpu.virgl`. A snapshot with GPU state restores only with
+  that option (`snapshot: it holds GPU state; pass gl: { snapshots: true }
+  and gpu`); `boot()` puts the renderer's state back after `loadSnapshot()`
+  and before `kw_resume`, gives the display the saved 3D scanout, raises
+  each virtio device's interrupt once and sets the guest's clock from the
+  snapshot's again; a refused renderer restore rejects `boot()` and
+  `createKernel` with the `GpuRestoreError` itself, and the instance is
+  stopped (boot fresh: the renderer may be half restored) and its eagerly
+  loaded renderer dropped (`dropGl()`: its WebGL2 context lost now).
   The CLI's `{save=FILE}`, `{suspend=FILE}` (`--input` tokens) and
   `--restore FILE` (whose `--cpus` defaults to the snapshot's, so an SMP
   snapshot runs in worker mode) are the test hooks; `test/api.test.ts`
@@ -279,7 +310,8 @@ parts that are easy to get wrong.
   - gpu: kwvirtio's transport state (status, features, each queue's ring
     addresses and next available index); the device model has nothing to
     keep, since a snapshot is refused while it holds resources (virtio and
-    virtio-gpu, below).
+    virtio-gpu, below), except in a GPU snapshot session, whose 3D records
+    are `virgl` (above).
   - vsock: the guest CID and `rx_max`; the restore replays `onVsockInit`.
     Connections do not survive, except host file systems' (`mounts`,
     below): after a restore the kernel resets every connected socket the
@@ -639,7 +671,9 @@ parts that are easy to get wrong.
   resumes them in a worker, and commits while the owner streams to a
   program's stdin. The worker runs
   `KernelInstance.snapshot()` and answers `snapshot-result` with the
-  memory transferred (no second copy; shared from 2 GiB). A shared copy cannot
+  memory transferred (no second copy; shared from 2 GiB, `newSnapshotMemory()`,
+  which crosses by reference, and the file it encodes to is the same as
+  from an ArrayBuffer: `test/snapshot-gpu.test.ts`). A shared copy cannot
   be detached: it is freed only once both threads have collected their
   objects for it, the owner's and the worker's, so back to back snapshots
   of such a machine can hold two copies for a while (the page cannot make
@@ -653,7 +687,7 @@ parts that are easy to get wrong.
   ahead of the IndexedDB seal it waited for, and the owner's exit rejected
   the snapshot (`test/api.test.ts` reproduces it with an in-process worker
   whose disk seal takes 11 s). A commit runs on the owner: the worker posts
-  `snapshot-held` (memory transferred) and holds the kernel until the
+  `snapshot-held` (the memory, as above) and holds the kernel until the
   owner's `snapshot-commit` (or the timeout, in the worker), then answers
   `snapshot-result` (no snapshot: the owner has it). With `hold` the owner
   runs it after its `snapshot-commit` and posts `snapshot-release` (stop or
@@ -684,6 +718,19 @@ parts that are easy to get wrong.
   (`test/api.test.ts`: a worker's snapshot resumed inline and in a worker,
   one with a data disk resumed in a worker, saved again there and resumed
   inline).
+  A GPU snapshot session in worker mode (gl.md, The machine): the kernel
+  and `VirglGpuBackend` are the worker's (the boot spec's `gpuSnapshots`),
+  the renderer the owner's; the backend's saves and restores of the
+  renderer's state are `gpu-save` / `gpu-saved` (the blob transferred, or
+  the `gpu save: ...` error) and `gpu-restore` / `gpu-restored` (the blob
+  transferred; the error is a `GpuRestoreError`'s `reason`, made into one
+  again in the worker). The snapshot's `gpu` bytes are transferred with its
+  memory in `snapshot-held` and `snapshot-result`, and a copy of them in
+  the restore sent to the worker. A refused renderer restore ends the boot
+  with `boot-error` carrying `gpuRestore` (the reason): the owner rejects
+  with `new GpuRestoreError(reason)` and ends the worker. A snapshot with
+  GPU state given to an owner without a renderer (no WebGL2) is refused
+  there, before a worker is started or the kernel loaded.
 - Devices in a worker (`js/core/worker-devices.ts` owner side,
   `worker-serve.ts` worker side, both described at their top). The worker
   handles messages only while the kernel is suspended (idle, or its 20 ms
@@ -1257,7 +1304,10 @@ parts that are easy to get wrong.
   Loading on first use); before the boot only
   `probeWebGl2()` makes a WebGL2 context and drops it, and without one the
   loader is failed from the start (the device is 2D). `gl.eager` loads it
-  before the boot instead. `gl.ready` resolves once the forwarder's LOG
+  before the boot instead, and so does `gl.snapshots` with `gpu` (a GPU
+  snapshot session: `GpuRenderer` and `VirglGpuBackend` with `snapshots`,
+  so the module gives the fixed capset profile before any capset; gl.md,
+  The machine). `gl.ready` resolves once the forwarder's LOG
   line "ready: vtest clients on ..." arrives (the guest's vtest socket
   exists then; lazily, the renderer is not loaded yet), and rejects
   (logged) when there can be no renderer (no WebGL2 context; with `eager`,
@@ -1972,7 +2022,16 @@ parts that are easy to get wrong.
   "virtio-gpu commands" refuse a snapshot; `held()` is the part that lasts
   while a program runs (resources and contexts), which `Kernel.snapshot()`
   refuses at once, before the guest parks (a task waiting on the device
-  might not park in time, and the reason would be lost).
+  might not park in time, and the reason would be lost). In a GPU
+  snapshot session (`GpuBackend.snapshots` with `saveState`,
+  `gl.snapshots`; `snapshots` without `saveState` is held state that
+  refuses every snapshot) the 3D side blocks nothing and commands in
+  flight are waited for:
+  `drainCommands(ms)` (true once every command in flight is answered),
+  `save3d()` and `restore3d()` (the backend's state, and after a restore
+  the saved 3D scanout's mode for the display); `VirtioHost.interruptAll()`
+  raises each live device's interrupt after such a restore (gl.md, The
+  machine).
 - Test: `node test/gpu/check.mjs` (testing.md).
 
 ### virtio-gpu 3D (`js/core/gl-gpu.ts`)
@@ -2088,11 +2147,12 @@ parts that are easy to get wrong.
   done, else why not. `read(resourceId, box)`: a texture's texels back in
   the guest's layout. Guest VA-API's video processing uses both (va.md,
   Zero-copy output).
-- Snapshots (`blocker()`): refused while any 3D resource exists or a
-  context submitted commands; a context that only had buffers attached
-  (a Wayland relay's) passes, and after a restore the device side makes a
-  context it did not see made again before the first command naming it
-  (gl.md, The DRM path, Snapshots).
+- Snapshots (`blocker()`): outside a GPU snapshot session (gl.md, The
+  machine), refused while any 3D resource exists or a context submitted
+  commands; a context that only had buffers attached (a Wayland relay's)
+  passes, and after a restore the device side makes a context it did not
+  see made again before the first command naming it (gl.md, The DRM
+  path, Snapshots).
 - Not shared with kwfb: dumb buffers stay 2D (the 2D model's host copies),
   so a 3D context cannot use one (CTX_ATTACH_RESOURCE of a dumb buffer is
   answered without the renderer, which has no such resource). Blobs, UUIDs and host-visible memory are not offered.

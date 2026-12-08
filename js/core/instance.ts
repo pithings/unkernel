@@ -24,7 +24,7 @@ import { attachOn, connectOn, execOn, spawnOn, ttySessions, watchDefaultUser, ty
 import { fetchOver } from "./http.ts";
 import { CommandTable, parseCommands, type CommandsOption, type HostCommand } from "./commands.ts";
 import { MountTable, parseMounts, snapshotMountMismatch, type FsSource, type Mount, type MountOptions, type MountsOption } from "./mounts.ts";
-import { prepareGl, startGl, type GlHost, type GlModuleSource, type GlOption } from "./gl.ts";
+import { dropGl, glSnapshots, prepareGl, startGl, type GlHost, type GlModuleSource, type GlOption, type GlPrep } from "./gl.ts";
 import { prepareVk, startVk, type VkHost, type VkOption, type VkPlatform } from "./vk.ts";
 import { prepareVa, startVa, type VaHost, type VaOption } from "./va.ts";
 import { inlineGpuLink, VirglGpuBackend } from "./gl-gpu.ts";
@@ -35,7 +35,7 @@ import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
 import { buildNet, isNetSpec, startTailscale, type DeviceRegistry, type DiskSpec, type NetSpec, type SkippedDisk } from "./devices.ts";
 import { openDisks, type DistroInfo, type DistroSource } from "./distro.ts";
 import { ConsoleOutput } from "./output.ts";
-import { snapshotCpuMismatch, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
+import { GpuRestoreError, snapshotCpuMismatch, snapshotHoldsGpu, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
 import { checkWorkerOptions, createKernelInWorker, type WorkerKernel } from "./worker-host.ts";
 import type { WorkerEndpoint } from "./worker-protocol.ts";
 import type { KernelTransport } from "./worker-shared.ts";
@@ -76,7 +76,12 @@ export interface CreateKernelOptions {
 	 * it are opened again by path (a file gone meanwhile answers ESTALE);
 	 * nothing of their files is in the snapshot. Other `mounts` are
 	 * mounted as at boot. `cpus` defaults to the snapshot's CPU count, and
-	 * another count rejects (every task resumes on the CPU it ran on).
+	 * another count rejects (every task resumes on the CPU it ran on). A
+	 * snapshot with GPU state (`gpu` bytes: a GPU snapshot session's) needs
+	 * `gpu` and `gl: { snapshots: true }`; its renderer state is put back
+	 * before the guest runs, and if the renderer refuses it createKernel
+	 * rejects with that GpuRestoreError (not a BootError) and nothing is
+	 * left running: boot fresh then, the renderer may be half restored.
 	 */
 	restore?: KernelSnapshot;
 	/**
@@ -357,7 +362,9 @@ export interface CreateKernelOptions {
 	 * (Debian: Mesa from apt). true, or options. Needs vsock and WebGL2:
 	 * where there is none (Node) it is ignored with a log line, unless
 	 * `renderer` gives one. With `gpu` the same renderer gives the virtio-gpu
-	 * device 3D (see gpu). Default false.
+	 * device 3D (see gpu), and `gl: { snapshots: true }` lets snapshot()
+	 * keep the GL programs' state (GlOptions.snapshots; a snapshot with GPU
+	 * state restores only so). Default false.
 	 */
 	gl?: GlOption;
 	/**
@@ -1092,7 +1099,10 @@ export class KernelInstance implements KernelHandle {
 	 * snapshot point. `commit` stores the snapshot while the kernel waits
 	 * at that point, and the kernel stops only once it succeeded (with
 	 * `hold`, or waits on there until told to stop or go on); if it fails
-	 * the guest goes on (SnapshotOptions, SnapshotCommitError).
+	 * the guest goes on (SnapshotOptions, SnapshotCommitError). With
+	 * `gl: { snapshots: true }` and `gpu` the GL programs' 3D state is kept
+	 * too (`gpu`, GlOptions.snapshots); a renderer that cannot save then
+	 * rejects it with the reason, and the guest goes on.
 	 */
 	snapshot(opts: SnapshotOptions = {}): Promise<KernelSnapshot> {
 		const why = this.#mounts.snapshotBlocker();
@@ -1234,6 +1244,18 @@ export function createKernelOn(platform: Platform, opts: CreateKernelOptions & {
 export function createKernelOn(platform: Platform, opts?: CreateKernelOptions & { worker?: false }): Promise<KernelInstance>;
 export function createKernelOn(platform: Platform, opts?: CreateKernelOptions & WorkerOption): Promise<KernelHandle>;
 export async function createKernelOn(platform: Platform, opts: CreateKernelOptions & WorkerOption = {}): Promise<KernelHandle> {
+	// The renderer prepareGl() made goes with any failure before the kernel takes it (startGl()), a refused
+	// restore included: browsers cap live WebGL2 contexts, and the caller may boot again at once.
+	const held: { gl?: GlPrep } = {};
+	try {
+		return await bootKernelOn(platform, opts, held);
+	} catch (e) {
+		dropGl(held.gl);
+		throw e;
+	}
+}
+
+async function bootKernelOn(platform: Platform, opts: CreateKernelOptions & WorkerOption, held: { gl?: GlPrep }): Promise<KernelHandle> {
 	if (typeof WebAssembly !== "object" || typeof WebAssembly.Suspending !== "function" || typeof WebAssembly.promising !== "function")
 		throw new BootError("support", "This engine has no JSPI (WebAssembly.Suspending / WebAssembly.promising), which the kernel needs");
 	swapArgs(opts); // zram and zswap together reject before anything is built
@@ -1259,9 +1281,14 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 		throw new BootError("boot", `snapshot: it has host file systems (${savedMounts.mounts.map((m) => m.path).join(", ")}), which do not resume with vsock.raw`);
 	const mountsWhy = opts.restore && !raw && snapshotMountMismatch(savedMounts, mounts);
 	if (mountsWhy) throw new BootError("boot", `snapshot: ${mountsWhy}`);
+	// The renderer's state goes back only into a GPU snapshot session's renderer (GlOptions.snapshots); a
+	// device side given whole (gpuBackend: the kernel worker's, made from the owner's options) is checked
+	// by the restore itself (Kernel.boot(): a GpuRestoreError unless it is a session's).
+	if (snapshotHoldsGpu(restoring) && !(opts.gpu && (glSnapshots(opts.gl) || opts.gpuBackend)))
+		throw new BootError("boot", "snapshot: it holds GPU state; pass gl: { snapshots: true } and gpu");
 	// gl (and gpu): before the boot, as the device offers virgl when the driver probes; the renderer
 	// itself loads on the guest's first GL use unless gl.eager (gl.ts).
-	const glPrep = prepareGl(opts.gl, !!opts.gpu, !!vopt && !raw, platform.glModule?.(), opts.log ?? ((m: string) => console.error(m)), !!opts.restore);
+	const glPrep = held.gl = prepareGl(opts.gl, !!opts.gpu, !!vopt && !raw, platform.glModule?.(), opts.log ?? ((m: string) => console.error(m)), !!opts.restore);
 	// vk: nothing loads before the guest's first Vulkan instance (vk.ts).
 	const vkPrep = prepareVk(opts.vk, !!vopt && !raw, platform.vk?.(), opts.log ?? ((m: string) => console.error(m)));
 	// va: nothing is asked of WebCodecs before the guest's first VA-API connection (va.ts).
@@ -1382,7 +1409,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 			camera: opts.camera,
 			cameraStore,
 			gpu: !!opts.gpu,
-			gpuBackend: opts.gpuBackend ?? (glPrep?.gpu && new VirglGpuBackend(inlineGpuLink(glPrep.gpu), log)),
+			gpuBackend: opts.gpuBackend ?? (glPrep?.gpu && new VirglGpuBackend(inlineGpuLink(glPrep.gpu), log, { snapshots: glPrep.session })),
 			vsock: !!vopt,
 			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
 			onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
@@ -1453,6 +1480,8 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	} catch (e) {
 		const err = e as Error;
 		instance.stop({ code: 1, reason: err.message });
+		// A refused renderer restore as it is: the caller boots fresh (its renderer may be half restored).
+		if (e instanceof GpuRestoreError) throw e;
 		throw new BootError(err.name === "MemoryAllocationError" ? "memory" : "boot", err.message, { cause: e });
 	} finally {
 		if (onAbort) signal!.removeEventListener("abort", onAbort);

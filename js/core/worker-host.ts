@@ -30,7 +30,7 @@ import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, 
 import { fetchOver } from "./http.ts";
 import { CommandTable, type HostCommand, type parseCommands } from "./commands.ts";
 import { MountTable, type FsSource, type Mount, type MountOptions, type parseMounts } from "./mounts.ts";
-import type { GlHost } from "./gl.ts";
+import { glSnapshots, type GlHost } from "./gl.ts";
 import type { VkHost } from "./vk.ts";
 import type { VaHost } from "./va.ts";
 import type { GpuRenderer } from "./gl-gpu.ts";
@@ -45,8 +45,9 @@ import { ConsoleRing, ConsoleRingReader, newConsoleRing } from "./console-ring.t
 import { createSoundRing } from "./sound-ring.ts";
 import { createSoundInRing } from "./sound-in-ring.ts";
 import { ConsoleOutput, errorText } from "./output.ts";
-import { SHARED_SNAPSHOT_BYTES, SnapshotCommitError, newSnapshotMemory, receivedSnapshot, restoreSnapshotMemory, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
-import type { FromWorker, ToWorker, WorkerBootSpec, WorkerEndpoint, WorkerExit, WorkerSource } from "./worker-protocol.ts";
+import { GpuRestoreError, SHARED_SNAPSHOT_BYTES, SnapshotCommitError, newSnapshotMemory, receivedSnapshot, restoreSnapshotMemory, sentSnapshot, snapshotHoldsGpu, snapshotTransfer, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
+import { NO_SESSION_RENDERER } from "./virtio-gpu.ts";
+import { ownedBytes, type FromWorker, type ToWorker, type WorkerBootSpec, type WorkerEndpoint, type WorkerExit, type WorkerSource } from "./worker-protocol.ts";
 
 /** How long stop() waits for the worker to confirm (it first lets saves in flight commit, up to 10 s) before it ends the worker anyway. */
 const STOP_GRACE_MS = 12000;
@@ -97,18 +98,21 @@ function toWorkerDisks(specs: DiskSpec[], platform: Platform): [DiskSpec[], Arra
  * where a structured clone took about 340 ms; Node 24, 2026-11-15), unless
  * `transfer`, which hands over the caller's buffer (it is detached then).
  * A shared memory (newSnapshotMemory) is posted as it is, never copied or
- * detached.
+ * detached. Its gpu bytes: a copy transferred, or with `transfer` the
+ * caller's buffer when they are the whole of it.
  */
 function toWorkerRestore(s: KernelSnapshot | undefined, transfer: boolean): [KernelSnapshot | undefined, ArrayBuffer[]] {
 	if (!s) return [undefined, []];
+	const [gpu, gpuTransfer] = s.gpu ? ownedBytes(transfer ? s.gpu : s.gpu.slice()) : [undefined, []];
+	const withGpu = (x: KernelSnapshot) => (gpu ? { ...x, gpu } : x);
 	const m = s.memory;
-	if (!(m.buffer instanceof ArrayBuffer)) return [sentSnapshot(s), []];
+	if (!(m.buffer instanceof ArrayBuffer)) return [sentSnapshot(withGpu(s)), gpuTransfer];
 	const whole = m.byteOffset === 0 && m.byteLength === m.buffer.byteLength;
-	if (transfer && whole && m.byteLength < SHARED_SNAPSHOT_BYTES) return [sentSnapshot(s), [m.buffer]];
+	if (transfer && whole && m.byteLength < SHARED_SNAPSHOT_BYTES) return [sentSnapshot(withGpu(s)), [m.buffer, ...gpuTransfer]];
 	// A sparse copy (shared from 2 GiB): the snapshot's zero pages stay untouched in it.
 	const memory = newSnapshotMemory(m.byteLength);
 	restoreSnapshotMemory(memory, m, 0);
-	return [sentSnapshot({ ...s, memory }), snapshotTransfer(memory)];
+	return [sentSnapshot(withGpu({ ...s, memory })), [...snapshotTransfer(memory), ...gpuTransfer]];
 }
 
 function hasScheme(s: string): boolean {
@@ -448,7 +452,8 @@ export class WorkerKernel implements KernelHandle {
 			this.#resolveStarted();
 			break;
 		case "boot-error":
-			this.#rejectStarted(new BootError(m.stage as BootFailStage, m.message));
+			// A refused renderer restore as inline: the GpuRestoreError itself (its reason the whole cause).
+			this.#rejectStarted(m.gpuRestore !== undefined ? new GpuRestoreError(m.gpuRestore) : new BootError(m.stage as BootFailStage, m.message));
 			this.#finish({ code: 1, reason: m.message, kind: "fatal" });
 			break;
 		case "stats":
@@ -553,6 +558,36 @@ export class WorkerKernel implements KernelHandle {
 		case "gpu-reset":
 			this.#gpu?.reset();
 			break;
+		case "gpu-save": {
+			// The kernel is parked at its snapshot point, waiting for this answer.
+			const { rid } = m;
+			const gpu = this.#gpu;
+			if (!gpu) {
+				this.#endpoint.post({ t: "gpu-saved", rid, error: "gpu save: no renderer on the owner's thread" });
+				break;
+			}
+			gpu.save().then((saved) => {
+				if (this.#result) return;
+				const [blob, transfer] = ownedBytes(saved);
+				this.#endpoint.post({ t: "gpu-saved", rid, blob }, transfer);
+			}, (e: unknown) => {
+				if (!this.#result) this.#endpoint.post({ t: "gpu-saved", rid, error: (e as Error)?.message ?? String(e) });
+			});
+			break;
+		}
+		case "gpu-restore": {
+			const { rid } = m;
+			const gpu = this.#gpu;
+			// The worker rebuilds the GpuRestoreError from its reason.
+			const fail = (e: unknown) => {
+				if (!this.#result) this.#endpoint.post({ t: "gpu-restored", rid, error: e instanceof GpuRestoreError ? e.reason : (e as Error)?.message ?? String(e) });
+			};
+			if (!gpu) fail(new GpuRestoreError(NO_SESSION_RENDERER));
+			else gpu.restore(m.blob).then(() => {
+				if (!this.#result) this.#endpoint.post({ t: "gpu-restored", rid });
+			}, fail);
+			break;
+		}
 		case "shm-result": {
 			const c = this.#shmCalls.get(m.rid);
 			if (!c) break;
@@ -1248,6 +1283,9 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 	const canShare = opts.shared !== false && sharedMemoryAvailable();
 	if (opts.shared === true && !canShare)
 		throw new BootError("support", "createKernel({ worker: true, shared: true }): SharedArrayBuffer cannot be used here (a browser page must be cross-origin isolated: COOP same-origin and COEP require-corp)");
+	// The renderer is this thread's: without one (no WebGL2 here) the snapshot's GPU state has nowhere to
+	// go, so refused before a worker or the kernel's download.
+	if (snapshotHoldsGpu(opts.restore) && !gpu) throw new GpuRestoreError(NO_SESSION_RENDERER);
 	const shared = canShare ? newSharedControl() : undefined;
 	// More than one CPU: their console output comes here through a shared ring (unused if the kernel gets one CPU).
 	const consoleRing = shared && (opts.cpus ?? 1) > 1 ? newConsoleRing() : undefined;
@@ -1336,6 +1374,7 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 			bluetooth: !!opts.bluetooth || undefined,
 			usb: usbPorts(opts.usb) || undefined,
 			gpu: gpu ? "virgl" : !!opts.gpu,
+			gpuSnapshots: !!gpu && glSnapshots(opts.gl),
 			shared,
 			console: consoleRing,
 			restore,

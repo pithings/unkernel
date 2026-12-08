@@ -48,8 +48,8 @@ import { serialTransfer, type SerialDown } from "./serial.ts";
 import { btTransfer, type BtDown } from "./bluetooth.ts";
 import { usbTransfer, type UsbBackend, type UsbDeviceKey } from "./usb.ts";
 import { VirglGpuBackend, type GpuInit, type GpuLink, type GpuReply, type GpuRequest } from "./gl-gpu.ts";
-import { SnapshotCommitError, awakeTimeout, receivedSnapshot, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotHoldDecision, type SnapshotOptions } from "./snapshot.ts";
-import { type FromWorker, type ToWorker, type WorkerBootSpec, type WorkerExit, type WorkerPort } from "./worker-protocol.ts";
+import { GpuRestoreError, SnapshotCommitError, awakeTimeout, receivedSnapshot, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotHoldDecision, type SnapshotOptions } from "./snapshot.ts";
+import { ownedBytes, type FromWorker, type ToWorker, type WorkerBootSpec, type WorkerExit, type WorkerPort } from "./worker-protocol.ts";
 
 export interface ServeKernelOptions {
 	/** Reads file: URLs (and paths) without fetch; see Platform.readFile. */
@@ -223,6 +223,17 @@ function soundSink(spec: { rate?: number; chunks: boolean; ring?: SharedArrayBuf
 	};
 }
 
+/**
+ * A snapshot as it goes to the owner, and what to transfer (nothing is
+ * copied again): its gpu bytes, and its memory unless that is shared
+ * (newSnapshotMemory: 2 GiB or more), which crosses by reference.
+ * Exported for the tests.
+ */
+export function toOwner(snap: KernelSnapshot): [KernelSnapshot, ArrayBuffer[]] {
+	const [gpu, gpuTransfer] = snap.gpu ? ownedBytes(snap.gpu) : [undefined, []];
+	return [sentSnapshot(gpu ? { ...snap, gpu } : snap), [...snapshotTransfer(snap.memory), ...gpuTransfer]];
+}
+
 /** An ExitResult whose error survives structured clone. */
 function cloneableExit(res: ExitResult): WorkerExit {
 	const { error } = res;
@@ -242,11 +253,16 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 	// virtio-gpu 3D: the renderer runs on the owner (gl-gpu.ts); commands go
 	// there as "gpu" messages (posted from inside the notify import), the
 	// guest's first 3D use asks it to load with "gpu-start", its capsets come
-	// in "gpu-init" once it is up and answers in "gpu-reply".
+	// in "gpu-init" once it is up and answers in "gpu-reply". A GPU snapshot
+	// session's saves and restores of its state are "gpu-save" (the kernel at
+	// its snapshot point) and "gpu-restore" (before the restored guest runs),
+	// answered by "gpu-saved" and "gpu-restored".
 	let gpuInitDone!: (init: GpuInit) => void, gpuInitFail!: (e: Error) => void;
 	const gpuInit = new Promise<GpuInit>((res, rej) => ((gpuInitDone = res), (gpuInitFail = rej)));
 	gpuInit.catch(() => {});
 	const gpuReplies = new Map<number, (r: GpuReply) => void>();
+	const gpuSaves = new Map<number, { resolve: (blob: Uint8Array) => void; reject: (e: Error) => void }>();
+	const gpuRestores = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
 	let gpuRid = 0;
 	const gpuTransfer = (req: GpuRequest) => (req.data ? [req.data.buffer as ArrayBuffer] : undefined);
 	const gpuLink: GpuLink = {
@@ -259,6 +275,17 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		post: (req) => post({ t: "gpu", req }, gpuTransfer(req)),
 		start: () => post({ t: "gpu-start" }),
 		reset: () => post({ t: "gpu-reset" }),
+		save: () => new Promise<Uint8Array>((resolve, reject) => {
+			const rid = ++gpuRid;
+			gpuSaves.set(rid, { resolve, reject });
+			post({ t: "gpu-save", rid });
+		}),
+		restore: (blob) => new Promise<void>((resolve, reject) => {
+			const rid = ++gpuRid;
+			gpuRestores.set(rid, { resolve, reject });
+			const [bytes, transfer] = ownedBytes(blob);
+			post({ t: "gpu-restore", rid, blob: bytes }, transfer);
+		}),
 	};
 
 	// Console output in one message per burst (the kernel writes in small pieces).
@@ -482,7 +509,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				bluetooth: spec.bluetooth ? { raw: { send: onBt } } : false,
 				usb: spec.usb ? { ports: spec.usb, bridge: { post: (m) => post({ t: "usb", m }, usbTransfer(m)), openLocal: options.openUsb } } : false,
 				gpu: !!spec.gpu,
-				gpuBackend: spec.gpu === "virgl" ? new VirglGpuBackend(gpuLink, (msg) => post({ t: "log", msg })) : undefined,
+				gpuBackend: spec.gpu === "virgl" ? new VirglGpuBackend(gpuLink, (msg) => post({ t: "log", msg }), { snapshots: !!spec.gpuSnapshots }) : undefined,
 				onOutput,
 				log: (msg) => post({ t: "log", msg }),
 				onProgress: (p) => post({ t: "progress", p }),
@@ -492,7 +519,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			flush();
 			const stage = e instanceof BootError ? e.stage : "boot";
 			const message = (e as Error)?.message ?? String(e);
-			post({ t: "boot-error", stage, message: stage === "support" ? `in the kernel worker: ${message}` : message });
+			post({ t: "boot-error", stage, message: stage === "support" ? `in the kernel worker: ${message}` : message, ...(e instanceof GpuRestoreError ? { gpuRestore: e.reason } : {}) });
 			return;
 		}
 		// The kernel's memory holds the snapshot now: the copy goes, so a restored tab does not keep
@@ -603,6 +630,20 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			done?.(msg.reply);
 			break;
 		}
+		case "gpu-saved": {
+			const c = gpuSaves.get(msg.rid);
+			gpuSaves.delete(msg.rid);
+			if (msg.blob) c?.resolve(msg.blob);
+			else c?.reject(new Error(msg.error ?? "gpu save: the renderer gave nothing"));
+			break;
+		}
+		case "gpu-restored": {
+			const c = gpuRestores.get(msg.rid);
+			gpuRestores.delete(msg.rid);
+			if (msg.error === undefined) c?.resolve();
+			else c?.reject(new GpuRestoreError(msg.error));
+			break;
+		}
 		case "resize":
 			instance?.resize(msg.cols, msg.rows);
 			break;
@@ -630,7 +671,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			}
 			if (snapshots.has(id)) break;
 			const { kernel } = instance;
-			// With commit: the snapshot goes to the owner (memory transferred) while the
+			// With commit: the snapshot goes to the owner (toOwner(): memory transferred or shared) while the
 			// kernel waits at its consistent point, and the owner's verdict ends the wait.
 			const commit = msg.commit ? (snap: KernelSnapshot, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
 				commits.set(id, { resolve, reject });
@@ -639,9 +680,10 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 					reject(signal.reason as Error);
 				}, { once: true });
 				try {
+					const [snapshot, transfer] = toOwner(snap);
 					// Counted as of the snapshot point: the device's queue was empty there (VsockDevice.blocker()),
 					// so what it holds now came while the kernel waited for its disks, after its state was saved.
-					post({ t: "snapshot-held", id, snapshot: sentSnapshot(snap), vsockIn: vsockIn - kernel.vsock.queued }, snapshotTransfer(snap.memory));
+					post({ t: "snapshot-held", id, snapshot, vsockIn: vsockIn - kernel.vsock.queued }, transfer);
 				} catch (e) {
 					commits.delete(id);
 					reject(new Error(`the snapshot could not be posted: ${(e as Error)?.message ?? e}`));
@@ -661,7 +703,11 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			const opts: SnapshotOptions = commit ? { commit, commitTimeoutMs: msg.commitTimeoutMs, ...(hold ? { hold } : {}) } : { stop: msg.stop };
 			if (msg.dropCaches !== undefined) opts.dropCaches = msg.dropCaches;
 			snapshots.set(id, instance.snapshot(opts).then(
-				(snapshot) => commit ? answer({ t: "snapshot-result", id, ok: true }) : answer({ t: "snapshot-result", id, ok: true, snapshot: sentSnapshot(snapshot) }, snapshotTransfer(snapshot.memory)),
+				(snap) => {
+					if (commit) return answer({ t: "snapshot-result", id, ok: true });
+					const [snapshot, transfer] = toOwner(snap);
+					answer({ t: "snapshot-result", id, ok: true, snapshot }, transfer);
+				},
 				(e) => answer({
 					t: "snapshot-result", id, ok: false, error: (e as Error)?.message ?? String(e),
 					...(e instanceof SnapshotCommitError ? { commitFailed: true, timedOut: e.timedOut } : {}),
