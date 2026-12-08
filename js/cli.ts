@@ -514,7 +514,9 @@ const initrdPath = useBundle ? "bundled" : initrdName === "none" || /[/.]/.test(
 	: path.join(root, "vendor/build/initramfs", `${initrdName}.cpio`);
 // --user NAME: the console's user (kw.user=, read by kwtty login on the distro images).
 const userArg = opt("user");
-const cmdline = (image ? "console=hvc0 rdinit=/kw/image-init" : appendArg ?? (useBundle && bundled.cmdline ? bundled.cmdline
+// An image's command starts right after boot, before the kernel would bring
+// up the other CPUs (on its first idle): kw.smp=boot brings them up first.
+const cmdline = (image ? `console=hvc0 rdinit=/kw/image-init${smpCpus > 1 ? " kw.smp=boot" : ""}` : appendArg ?? (useBundle && bundled.cmdline ? bundled.cmdline
 	: (diskSpecs.length || distroOpt) && initrdPath === "none" ? `console=hvc0 root=/dev/wda ${distroOpt ? "ro" : "rw"}` : "console=hvc0 rdinit=/init"))
 	+ (userArg ? ` kw.user=${userArg}` : "");
 // --zram[=MiB], --zswap[=MiB]: swap (CreateKernelOptions.zram, zswap).
