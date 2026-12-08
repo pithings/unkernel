@@ -33,7 +33,9 @@
 
 # distro_unpack NAME VAR: sets $VAR_TARBALL and $stage. Owners, exact modes
 # and hard links come from the tarball later (mktree.py), so the extraction
-# needs no root; neither tarball has device nodes or xattrs.
+# needs no root; no tarball has device nodes. Xattrs are not carried: Arch's
+# has two, the file capabilities of newuidmap and newgidmap, which its image
+# lacks.
 distro_unpack() {
 	local name=$1 t="$2_TARBALL" n="$2_TARBALL_NAME" u="$2_URL" s="$2_SHA256"
 	if [ -z "${!t:-}" ]; then
@@ -44,7 +46,7 @@ distro_unpack() {
 	stage="$distro_out/$name-root"
 	rm -rf "$stage"
 	mkdir -p "$stage"
-	tar -xzf "${!t}" -C "$stage" --no-same-owner
+	tar -xzf "${!t}" -C "$stage" --no-same-owner --delay-directory-restore
 	chmod -R u+rwX "$stage"
 	echo "$name" > "$stage/usr/lib/kw-distro"
 }
