@@ -33,7 +33,9 @@
 
 # distro_unpack NAME VAR: sets $VAR_TARBALL and $stage. Owners, exact modes
 # and hard links come from the tarball later (mktree.py), so the extraction
-# needs no root; neither tarball has device nodes or xattrs.
+# needs no root; no tarball has device nodes. Xattrs are not carried: Arch's
+# has two, the file capabilities of newuidmap and newgidmap, which its image
+# lacks.
 distro_unpack() {
 	local name=$1 t="$2_TARBALL" n="$2_TARBALL_NAME" u="$2_URL" s="$2_SHA256"
 	if [ -z "${!t:-}" ]; then
