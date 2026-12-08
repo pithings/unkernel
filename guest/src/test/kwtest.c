@@ -3521,7 +3521,7 @@ static void fb_checks(void)
  * itself while it waits). Interrupted sleeps must restart transparently;
  * only epoll_wait may return EINTR (as after SIGSTOP and SIGCONT). This
  * process also holds a PSI trigger, whose kernel thread (psimon) must park
- * with the rest.
+ * with the rest and still report CPU pressure after the cycles.
  */
 struct park_info {
 	unsigned req, done, users, kthreads;
@@ -3639,10 +3639,40 @@ static int park_child(int kind, int rfd, volatile int *shared, volatile int *ein
 	return 1;
 }
 
+/*
+ * One more spinner than CPUs: the trigger (written by this process) must
+ * fire, which only psimon does. An event from before is taken first.
+ */
+static int psi_fires(int psi)
+{
+	struct pollfd pf = { psi, POLLPRI, 0 };
+	pid_t kids[9];
+	int n = sysconf(_SC_NPROCESSORS_ONLN) + 1, i, r;
+
+	if (n < 2)
+		n = 2;
+	if (n > 9)
+		n = 9;
+	poll(&pf, 1, 0);
+	for (i = 0; i < n; i++)
+		if (!(kids[i] = fork()))
+			for (volatile unsigned long x = 0;; x++)
+				;
+	pf.revents = 0;
+	r = poll(&pf, 1, 5000);
+	for (i = 0; i < n; i++) {
+		if (kids[i] > 0) {
+			kill(kids[i], SIGKILL);
+			waitpid(kids[i], NULL, 0);
+		}
+	}
+	return r == 1 && (pf.revents & (POLLPRI | POLLERR)) == POLLPRI;
+}
+
 static void park_checks(void)
 {
 	struct park_info p = { 0 }, first;
-	int fds[PK_N][2], st[PK_N], bad_cycles = 0, ok_children = 0, i, n = 0, psi;
+	int fds[PK_N][2], st[PK_N], bad_cycles = 0, ok_children = 0, i, n = 0, psi, fired = 0;
 	unsigned long long us_sum = 0, us_max = 0;
 	volatile int *shared;
 	pid_t pid[PK_N];
@@ -3697,12 +3727,14 @@ static void park_checks(void)
 		close(fds[i][0]);
 		close(fds[i][1]);
 	}
-	CHECK(!bad_cycles && ok_children == PK_N && p.users >= PK_N + 1 && p.kthreads > 0 && psi >= 0,
+	if (psi >= 0)
+		fired = psi_fires(psi);
+	CHECK(!bad_cycles && ok_children == PK_N && p.users >= PK_N + 1 && p.kthreads > 0 && fired,
 	      "park: %d/20 cycles (%u user tasks, %u kernel threads, %llu us mean, %llu us max); "
 	      "read, poll, nanosleep, futex restarted, epoll_wait EINTR %d times, hot() in user mode: %d/%d children ok; "
 	      "PSI trigger %s",
 	      n, p.users, p.kthreads, n ? us_sum / n : 0, us_max, shared[1], ok_children, PK_N,
-	      psi >= 0 ? "held (psimon)" : "REFUSED");
+	      psi < 0 ? "REFUSED" : fired ? "held, fired after the cycles" : "held, DID NOT FIRE after the cycles");
 	if (psi >= 0)
 		close(psi);
 	munmap((void *)shared, 4096);
