@@ -1,0 +1,82 @@
+# (c) 2026, Roberto A. Foglietta <roberto.foglietta@gmail.com>, GPLv2
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Experimental: verify Bun can install and run the published unkernel package,
+# then compare a small guest workload under Bun and Node. This does not rebuild
+# or publish unkernel; Bun is a host runtime/package manager, not a wasm compiler.
+
+name: Bunpack
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bunpack-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bun-runtime:
+    name: Install with Bun and compare host runtimes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Install the published package with Bun
+        run: |
+          mkdir -p "$RUNNER_TEMP/unkernel-bunpack"
+          cd "$RUNNER_TEMP/unkernel-bunpack"
+          bun add unkernel@latest --ignore-scripts
+          bun --version
+          node --version
+          bun pm ls
+
+      - name: Check JSPI and time a guest workload
+        working-directory: ${{ runner.temp }}/unkernel-bunpack
+        run: |
+          cat > bench.mjs <<'EOF'
+          import { checkSupport, createKernel } from "unkernel/node";
+
+          const support = await checkSupport();
+          console.log(`JSPI support: ${support.ok ? "available" : support.problems.join("; ")}`);
+          if (!support.ok) process.exit(1);
+
+          const samples = [];
+          const vm = await createKernel({ jit: true });
+          try {
+            // Exercise guest instructions and the syscall/terminal path without
+            // downloading a distro image. The base initramfs includes BusyBox ash.
+            const command = 'i=0; while [ "$i" -lt 20000 ]; do i=$((i + 1)); done';
+
+            for (let i = 0; i < 4; i++) {
+              const start = performance.now();
+              const result = await vm.exec("sh", ["-c", command]);
+              const elapsed = performance.now() - start;
+              if (result.exitCode !== 0) {
+                throw new Error(`guest command exited ${result.exitCode}`);
+              }
+              if (i !== 0) samples.push(elapsed);
+              console.log(`${i === 0 ? "warmup" : `run ${i}`}: ${elapsed.toFixed(1)} ms`);
+            }
+          } finally {
+            await vm.stop();
+          }
+
+          samples.sort((a, b) => a - b);
+          console.log(`median guest workload: ${samples[1].toFixed(1)} ms`);
+          EOF
+
+          node bench.mjs
+          bun bench.mjs

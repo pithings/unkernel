@@ -59,6 +59,14 @@ on:
         description: Tag this commit v<version>-<YYMMDD>-<commit> and publish a GitHub release (unchecked = smoke run)
         type: boolean
         default: true
+      smoke_tests:
+        description: Run smoke tests for an internal build (releases always run them)
+        type: boolean
+        default: false
+      strip_symbols:
+        description: Strip DWARF symbols from the UP and SMP kernel modules before packaging
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -79,12 +87,16 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       release: ${{ steps.check.outputs.release }}
+      smoke_tests: ${{ steps.check.outputs.smoke_tests }}
+      strip_symbols: ${{ steps.check.outputs.strip_symbols }}
     steps:
       - name: Refuse refs that are not main or a tag on main; pick the version
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_INPUT: ${{ inputs.release }}
+          SMOKE_TESTS_INPUT: ${{ inputs.smoke_tests }}
+          STRIP_SYMBOLS_INPUT: ${{ inputs.strip_symbols }}
         run: |
           case "$GITHUB_REF" in
           refs/heads/main)
@@ -95,6 +107,12 @@ jobs:
             # like 0123456 is fine, and same-base versions sort by date.
             version="$base-$date-${GITHUB_SHA::7}"
             release="${RELEASE_INPUT:-true}"
+            if [ "$release" = true ]; then
+              smoke_tests=true
+            else
+              smoke_tests="${SMOKE_TESTS_INPUT:-false}"
+            fi
+            strip_symbols="${STRIP_SYMBOLS_INPUT:-true}"
             if [ "$release" = true ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --silent 2>/dev/null; then
               echo "::error::tag v$version exists already: this commit has been released"
               exit 1
@@ -109,6 +127,8 @@ jobs:
             esac
             version="${GITHUB_REF_NAME#v}"
             release=true
+            smoke_tests=true
+            strip_symbols=true
             ;;
           *) echo "::error::releases run only from main or a v* tag on main, not $GITHUB_REF"; exit 1 ;;
           esac
@@ -118,7 +138,9 @@ jobs:
             { echo "::error::$version is not a semver version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
-          echo "ok: $GITHUB_REF ($GITHUB_SHA), $([ "$release" = true ] && echo "release" || echo "smoke run") of $version"
+          echo "smoke_tests=$smoke_tests" >> "$GITHUB_OUTPUT"
+          echo "strip_symbols=$strip_symbols" >> "$GITHUB_OUTPUT"
+          echo "ok: $GITHUB_REF ($GITHUB_SHA), $([ "$release" = true ] && echo "release" || echo "internal build"), smoke tests $([ "$smoke_tests" = true ] && echo "enabled" || echo "skipped"), version $version"
 
   build:
     name: Build and smoke-test
@@ -172,7 +194,22 @@ jobs:
             echo "linux=$(sed -n 's/^LINUX_BASE=//p' kernel/build.sh)"
             echo "llvm=$(sed -n 's/^LLVM_COMMIT=//p' kernel/build.sh)"
             echo "clang=$(clang --version | head -1 | sha256sum | cut -c1-16)"
+            echo "gl=$(printf '%s\n' "$(meson --version)" "$(ninja --version)" | sha256sum | cut -c1-16)"
+            echo "rust=$(rustc --version | sha256sum | cut -c1-16)"
           } >> "$GITHUB_OUTPUT"
+
+      # RAF: this should faster the Linux kernel compilation by Zig
+      - name: Restore Zig build cache
+        id: zig
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .zig-cache
+            zig-out
+            vendor/build/kwemu-smp
+          key: zig-${{ runner.os }}-0.16.0-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**', 'include/**') }}-jit-atomics
+          restore-keys: |
+            zig-${{ runner.os }}-0.16.0-
 
       # Patched wasm-ld. With vendor/toolchain/bin/wasm-ld present and its
       # stamp (.llvm-patches) matching kernel/patches/llvm, build.sh skips
@@ -200,7 +237,8 @@ jobs:
             [ -f vendor/toolchain/bin/.llvm-patches ] ||
               cat kernel/patches/llvm/*.patch | sha256sum | cut -d' ' -f1 > vendor/toolchain/bin/.llvm-patches
           else
-            kernel/build.sh toolchain
+            echo "Building wasm-ld with $(nproc) parallel jobs"
+            JOBS="$(nproc)" kernel/build.sh toolchain
           fi
       - name: Save toolchain
         if: steps.toolchain.outputs.cache-hit != 'true'
@@ -253,6 +291,17 @@ jobs:
           zig build -Dkwemu-jit=true -Dcpu=baseline
           zig build -Dkwemu-jit=true -Dkwemu-atomics=true -Dcpu=baseline --prefix vendor/build/kwemu-smp
 
+      # RAF: speed-up the building by Zig
+      - name: Save Zig build cache, pre-build
+        if: steps.zig.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .zig-cache
+            zig-out
+            vendor/build/kwemu-smp
+          key: ${{ steps.zig.outputs.cache-primary-key }}
+
       # Both kernels of the one tree: the bundle carries the UP kernel and a
       # patch to the SMP one (kernel/build.sh, bundle.mjs --smp).
       - name: Build the kernels
@@ -260,8 +309,9 @@ jobs:
           KWEMU: ${{ github.workspace }}/zig-out/lib/libkwemu.a
           KWEMU_SMP: ${{ github.workspace }}/vendor/build/kwemu-smp/lib/libkwemu.a
         run: |
-          kernel/build.sh kernel
-          kernel/build.sh smp
+          echo "Building kernel build with $(nproc) parallel jobs"
+          JOBS="$(nproc)" kernel/build.sh kernel
+          JOBS="$(nproc)" kernel/build.sh smp
 
       - name: Save the kernel tree
         if: steps.linux-src.outputs.cache-hit != 'true'
@@ -288,18 +338,38 @@ jobs:
         env:
           KW_SMP: "1" # the bundle must carry the SMP patch
         run: |
-          kernel/build.sh datadisk
-          kernel/build.sh base
+          echo "Building diskimage build with parallel jobs (info)"
+          JOBS="$(nproc)" kernel/build.sh datadisk
+          JOBS="$(nproc)" kernel/build.sh base
           ls -l vendor/build/bundle/unkernel.wasm vendor/build/initramfs/base.cpio vendor/build/initramfs/base-test.cpio
           sha256sum vendor/build/bundle/unkernel.wasm
+
+      # RAF: caching also the distro for speeding up release process
+      - name: Cache key files
+        id: distro-key
+        run: |
+          bundle="$(sha256sum vendor/build/bundle/unkernel.wasm | cut -d' ' -f1)"
+          echo "bundle=$bundle" >> "$GITHUB_OUTPUT"
+
+      - name: Restore distro build
+        id: distro-out
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/distro
+          key: distro-out-${{ runner.os }}-${{ steps.distro-key.outputs.bundle }}-${{ hashFiles('guest/**') }}
+          restore-keys: |
+            distro-out-${{ runner.os }}-${{ steps.distro-key.outputs.bundle }}-
 
       # alpine.erofs and debian.erofs (and .ext4, not released), their ids
       # and distros.json, after the base bundle: the Debian image boots on it
       # to make apt's source cache, and distros.json takes its ABI and base
       # id from it. Network only for the pinned downloads.
       - name: Build the distro images
+        if: steps.distro-out.outputs.cache-hit != 'true'
         run: |
-          kernel/build.sh distro 2>&1 | tee distro.log
+          echo "Building distro build with parallel jobs (info)"
+          JOBS="$(nproc)" kernel/build.sh distro 2>&1 | tee distro.log
           if grep -q "has no apt cache" distro.log; then
             echo "::error::the Debian image was built without apt's cache"
             exit 1
@@ -325,6 +395,24 @@ jobs:
             console.log(`ok: abi ${j.abi}, ${j.base}, ${j.distros.map((d) => `${d.file} ${d.image}`).join(", ")}`);
           '
 
+      # RAF: caching the distro build for speeding up release process
+      - name: Save distro build
+        if: steps.distro-out.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/distro
+          key: ${{ steps.distro-out.outputs.cache-primary-key }}
+      # RAF: caching the GL render build for speeding up release process
+      - name: Restore GL renderer build
+        id: gl-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/gl-wasm
+            vendor/src/virglrenderer-wasm
+          key: gl-${{ runner.os }}-${{ steps.keys.outputs.gl }}-${{ hashFiles('gl/wasm/**', 'gl/patches/virglrenderer/**') }}
+
       # The guest GL renderer the package carries (dist/virgl.mjs and
       # virgl.wasm): emscripten and virglrenderer, both pinned (gl/wasm/pins.sh;
       # emscripten goes into the downloads cache).
@@ -332,6 +420,26 @@ jobs:
         run: |
           gl/wasm/build.sh
           ls -l vendor/build/gl-wasm/virgl.mjs vendor/build/gl-wasm/virgl.wasm
+
+      # RAF: caching the GL render build for speeding up release process
+      - name: Save GL renderer build
+        if: steps.gl-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/gl-wasm
+            vendor/src/virglrenderer-wasm
+          key: ${{ steps.gl-cache.outputs.cache-primary-key }}
+
+      # RAF: caching the Vulkan translator build for speeding up release process
+      - name: Restore Vulkan translator build
+        id: vk-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/vk/naga-target
+            vendor/build/vk/kwvk-naga.wasm
+          key: vk-naga-${{ runner.os }}-${{ steps.keys.outputs.rust }}-${{ hashFiles('vk/naga/**') }}
 
       # The guest Vulkan renderer's SPIR-V to WGSL translator the package
       # carries (dist/kwvk-naga.wasm): naga for wasm32, its crates pinned by
@@ -341,8 +449,20 @@ jobs:
       - name: Build the Vulkan translator
         run: |
           rustup target add wasm32-unknown-unknown
-          vk/build.sh naga
+          echo "Parallelising the Cargo naga build"
+          CARGO_BUILD_JOBS="$(nproc)" vk/build.sh naga
           ls -l vendor/build/vk/kwvk-naga.wasm
+
+      # RAF: caching the Vulkan translator build for speeding up release process
+      - name: Save Vulkan translator build
+        if: steps.vk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/vk/naga-target
+            vendor/build/vk/kwvk-naga.wasm
+          key: ${{ steps.vk-cache.outputs.cache-primary-key }}
+
 
       - name: Save downloads
         if: steps.downloads.outputs.cache-hit != 'true'
@@ -354,17 +474,20 @@ jobs:
       # The kernel tests boot the base bundle's kernel with base-test.cpio
       # (no distro image): the test program is PID 1.
       - name: kwtest (JIT)
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           node js/cli.ts --timeout 600 --kernel vendor/build/bundle/unkernel.wasm --initrd base-test \
             --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee kwtest.log
           grep -q 'kwtest: 0 failure(s)' kwtest.log
       - name: kwtest (no JIT)
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           node js/cli.ts --timeout 900 --no-jit --kernel vendor/build/bundle/unkernel.wasm --initrd base-test \
             --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee kwtest.log
           grep -q 'kwtest: 0 failure(s)' kwtest.log
 
       - name: kwtest (SMP, 2 CPUs)
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           node js/cli.ts --timeout 900 --smp 2 --kernel vendor/build/bundle/unkernel.wasm --initrd base-test \
             --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee kwtest.log
@@ -373,6 +496,7 @@ jobs:
       # The arm64 user ABI without a libc (guest/src/test/abitest.c), on the
       # UP kernel and on the SMP kernel with 2 CPUs.
       - name: abitest (UP, SMP)
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           for cpus in 1 2; do
             node js/cli.ts --timeout 300 --smp "$cpus" --kernel vendor/build/bundle/unkernel.wasm --initrd base-test \
@@ -381,15 +505,18 @@ jobs:
           done
 
       - name: Typecheck
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           pnpm typecheck
           pnpm typecheck:web
       - name: Kernel patch tests
+        if: needs.guard.outputs.smoke_tests == 'true'
         env:
           KPATCH_UP: vendor/build/kernel/vmlinux32.wasm
           KPATCH_SMP: vendor/build/kernel-smp/vmlinux32.wasm
         run: pnpm test:kpatch
       - name: SDK unit tests
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           pnpm test:tty
           pnpm test:http
@@ -398,7 +525,43 @@ jobs:
       # The base bundle with each image (createKernel({ distro })): boot,
       # the root overlay on a data disk, snapshots.
       - name: Distro tests
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: pnpm test:distro
+
+      # RAF: reducing the size of the Linux kernel artifacts
+      #      STATUS=experimental, it requires even more testing
+      # The build procedure require debug, but at running time?
+      - name: Strip DWARF from lowered kernel modules
+        if: needs.guard.outputs.strip_symbols == 'true'
+        run: |
+          wasm_opt=vendor/toolchain/binaryen/bin/wasm-opt
+          [ -x "$wasm_opt" ] || {
+            echo "::error::wasm-opt not found at $wasm_opt"
+            exit 1
+          }
+          "$wasm_opt" --help | grep -q -- '--strip-dwarf' || {
+            echo "::error::pinned wasm-opt does not support --strip-dwarf"
+            exit 1
+          }
+          for f in \
+            vendor/build/kernel/vmlinux32.wasm \
+            vendor/build/kernel-smp/vmlinux32.wasm; do
+            [ -s "$f" ] || {
+              echo "::error::kernel module missing or empty: $f"
+              exit 1
+            }
+            before=$(stat -c %s "$f")
+            tmp="$f.strip.tmp"
+            rm -f "$tmp"
+            "$wasm_opt" "$f" --strip-dwarf -o "$tmp"
+            [ -s "$tmp" ] || {
+              echo "::error::stripping produced an empty module: $f"
+              exit 1
+            }
+            after=$(stat -c %s "$tmp")
+            echo "$f: $before -> $after bytes (saved $((before - after)) bytes)"
+            mv "$tmp" "$f"
+          done
 
       - name: Build the package
         env:
@@ -414,6 +577,7 @@ jobs:
       # as the sources, plus the packaging (its distro tests read
       # vendor/build/distro/alpine.erofs).
       - name: Test the built package
+        if: needs.guard.outputs.smoke_tests == 'true'
         run: |
           node dist/cli.mjs --timeout 600 --kernel dist/unkernel.wasm --initrd vendor/build/initramfs/base-test.cpio \
             --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee kwtest.log

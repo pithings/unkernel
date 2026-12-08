@@ -69,6 +69,8 @@ mkdir -p "$stage/bin" "$out/base-apk"
 # as one archive and warns about apk's own pax headers.
 tar -xzf "$dl/$BUSYBOX_STATIC_APK" -C "$out/base-apk" bin/busybox.static 2>/dev/null
 install -m 755 "$out/base-apk/bin/busybox.static" "$stage/bin/busybox"
+echo "busybox: $(stat -c %s "$stage/bin/busybox") bytes"
+
 rm -rf "$out/base-apk"
 # Every applet as a relative link in /bin, so /run/kw-lower/bin works after
 # the switch whatever the distro has in /bin. The names come from busybox's
@@ -97,6 +99,35 @@ for a in sh mount umount pivot_root chroot dd tr init sed awk mountpoint udhcpc 
 done
 while read -r a; do ln -s busybox "$stage/bin/$a"; done < "$out/base-applets"
 rm "$out/base-applets"
+
+# RAF: add static wget with TLS support, in such a way base can https its own system
+wget_dir="$out/busybox-static"
+if [ ! -x "$wget_dir/wget" ]; then
+  if ! sha256sum "$dl/$BUSYBOX_WGET_ARCHIVE" 2>/dev/null | grep -q "$BUSYBOX_WGET_SHA256"; then
+    fetch_verified "$BUSYBOX_WGET_URL" "$dl/$BUSYBOX_WGET_ARCHIVE" "$BUSYBOX_WGET_SHA256"
+  fi
+  rm -rf "$wget_dir"
+  mkdir -p "$wget_dir"
+  tar -xJf "$dl/$BUSYBOX_WGET_ARCHIVE" -C "$wget_dir" ./wget
+fi
+# RAF: still might not exist for whatever reason, check
+if [ ! -x "$wget_dir/wget" ]; then
+  echo "base: archive does not contain executable ./wget" >&2
+  exit 1
+fi
+# RAF: replacing already created link /bin/wget -> busybox
+rm "$stage/bin/wget"
+install -m 755 "$wget_dir/wget" "$stage/bin/wget"
+echo "standalone wget: $(stat -c %s "$stage/bin/wget") bytes"
+rm -rf "$wget_dir"
+# RAF: install an essential root CA (still missing s_client)
+cacrtdir="$stage/etc/ssl/certs"
+cacrtnme="$cacrtdir/ca-certificates.crt"
+fetch_verified "$CA_BUNDLE_URL" "$dl/$CA_BUNDLE_FILE" "$CA_BUNDLE_SHA256"
+mkdir -p "$cacrtdir"
+install -m 644 "$dl/$CA_BUNDLE_FILE" "$cacrtnme"
+ln -s certs/ca-certificates.crt "$cacrtdir/cert.pem"
+echo "CA bundle: $(stat -c %s "$cacrtnme") bytes"
 
 # Mount points and the directories /init uses.
 mkdir -p "$stage"/{dev,proc,sys,run,tmp,data,mnt,root,etc,kw/distro,kw/tmp,kw/lib,usr/bin,usr/sbin,usr/lib}
@@ -189,3 +220,4 @@ else
 	cp "$out/base-test.cpio" "$out/base.cpio"
 fi
 echo "initramfs: $out/base.cpio ($(du -k --apparent-size "$out/base.cpio" | cut -f1) KiB, $(gzip -9c "$out/base.cpio" | wc -c | awk '{ printf "%d", $1 / 1024 }') KiB gzipped)"
+echo "initramfs bytes: $(stat -c %s "$out/base.cpio")"
