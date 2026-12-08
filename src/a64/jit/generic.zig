@@ -1375,8 +1375,7 @@ fn fpFast(e: *Emit, f: Fast, at: At) void {
             isFinite(e, t0, dbl);
             e.op(W.i32_and);
             e.open(W.@"if", W.void_t);
-            e.get(t0);
-            cm.setScalar(e, vlo(f.d));
+            putRes(e, f, t0);
             e.op(W.@"else");
             if (f.kind == .farith and f.op >= 2) { // FADD, FSUB
                 // TwoSum (exact without overflow, and with denormals): bb = r - a,

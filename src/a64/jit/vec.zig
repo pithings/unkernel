@@ -3087,7 +3087,8 @@ fn emitFpBin(e: *Emit, v: V, at: At) void {
     e.op(W.i32_and);
     e.open(W.@"if", W.void_t);
     e.get(r_loc);
-    cm.setVq(e, v.d, v.q);
+    if (v.x == 4) e.vop(if (dbl) cm.S.f64x2_abs else cm.S.f32x4_abs);
+    setFpRes(e, v);
     e.op(W.@"else");
     vecFpSlow(e, v, at);
     e.close();
@@ -3379,7 +3380,7 @@ fn emitFpMlaFused(e: *Emit, v: V, at: At) void {
     e.op(W.i32_and);
     e.open(W.@"if", W.void_t);
     e.get(r_loc);
-    cm.setVq(e, v.d, v.q);
+    setFpRes(e, v);
     e.op(W.@"else");
     vecFpSlow(e, v, at);
     e.close();
@@ -3622,7 +3623,7 @@ fn emitFpMla(e: *Emit, v: V, at: At) void {
         e.get(r1_loc);
         shuffle(e, .{ 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23 });
     }
-    cm.setV(e, v.d);
+    if (isSc(v)) setFpRes(e, v) else cm.setV(e, v.d);
     e.op(W.@"else");
     vecFpSlow(e, v, at);
     e.close();

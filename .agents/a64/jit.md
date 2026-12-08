@@ -312,7 +312,11 @@ zero sum always; FMUL, FDIV and FSQRT only from a zero first operand,
 either for FMUL), and with FPSR.IXC clear IXC is computed exactly: TwoSum
 for FADD/FSUB, the exact product in double for single FMUL/FDIV/FSQRT,
 significant bits for SCVTF/UCVTF, the round trip for FCVT to single;
-double FMUL/FDIV/FSQRT call the interpreter then. Scalar
+double FMUL/FDIV/FSQRT call the interpreter then. With RMode nearest, FZ
+clear and FPSR.IXC and UFC both set, any finite result of FADD, FSUB,
+FMUL, FNMUL, FDIV, FSQRT and the fused FMADD forms (a subnormal or an
+underflow to zero included) is written as wasm computed it: no other flag
+can arise and wasm rounds as IEEE does. Scalar
 FMAX/FMIN/FMAXNM/FMINNM run inline via wasm min/max for non-NaN results
 with no subnormal operands when FZ is set. Scalar FMADD/FMSUB/FNMADD/FNMSUB run inline while
 FPCR allows fast path and FPSR.IXC is already set, with operands in range
@@ -460,6 +464,10 @@ exactly that meaning.
   Individual FADDPs also accept all-zero results with IXC clear, and
   FMLA/FMLS accepts zero multiplicands with zero addends after checking
   the result and FZ inputs.
+  With RMode nearest, FZ clear and FPSR.IXC and UFC both set, finite
+  results (subnormals included) of the arithmetic, FSQRT and fused
+  FMLA/FMLS are written as computed; without fused multiply-adds, 2S/4S
+  FMLA/FMLS take a sum in f64 that TwoSum shows exact, demoted once.
   Other input ranges and FP modes execute the individual checked operations.
   The same paths run FABD (FSUB's guard), FACGE/FACGT (FCMGE/FCMGT of
   absolute values), FMAXP, FMINP, FMAXNMP, FMINNMP (FMAX's guard over the
