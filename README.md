@@ -225,6 +225,8 @@ npx unkernel --mem 1024 --no-net             # more memory, no network
 npx unkernel --mount .:/work                 # this directory at /work in the guest (:ro for read-only)
 npx unkernel --forward 8000:80               # host 127.0.0.1:8000 to port 80 in the guest
 npx unkernel --timeout 60 --input '{8}uname -a\n{2}poweroff\n'   # scripted: wait, type, wait, type
+npx unkernel --run 'uname -a'               # run a command, power off, exit with its status
+npx unkernel --mount .:/work --cwd /work --run 'make test'   # ... in this directory
 npx unkernel --help                          # everything else
 ```
 
@@ -234,7 +236,9 @@ gone at exit; with it, each distro keeps its own in `/data/distros/<name>/`.
 `UNKERNEL_CACHE_DIR` moves the download cache.
 
 Exit codes: 0 power off, 1 halt or boot failure, 2 restart, 124 timeout, 253
-kernel panic, 254 wasm trap, 255 fatal error. The CLI is built on the
+kernel panic, 254 wasm trap, 255 fatal error; with `--run`, the command's
+status (128 + N when signal N ended it), or 125 when it could not be started.
+The CLI is built on the
 [JavaScript SDK](#-use-it-from-javascript): `--mount` uses its [host
 mounts](#mount-host-files) and `--forward` its
 [`vm.connect()`](#talk-over-vsock).

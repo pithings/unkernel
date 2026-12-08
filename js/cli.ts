@@ -3,7 +3,9 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // unkernel CLI: boot the kernel under Node with the console on stdio.
 // Usage below (`unkernel --help`); exit codes: 0 power off, 1 halt (or boot
-// failure), 2 restart, 124 --timeout, 253 panic, 254 wasm trap, 255 fatal.
+// failure), 2 restart, 124 --timeout, 253 panic, 254 wasm trap, 255 fatal;
+// with --run, the program's status (128 + N for signal N), 125 if it could
+// not be started.
 
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -24,6 +26,7 @@ import type { MountsOption } from "./core/mounts.ts";
 import type { ProfileOptions } from "./core/profile.ts";
 import type { JitStats, KwemuStats } from "./core/jit.ts";
 import type { FetchDistroProgress } from "./node/distro-fetch.ts";
+import type { PtyEnd } from "./core/tty.ts";
 
 // Node's compile cache (V8's code cache and, from a checkout, the sources
 // with their types stripped), on before the SDK's modules load: they come in
@@ -56,7 +59,7 @@ const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro al
        [--tailscale-exit-node NAME]
        [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--camera[=h264]] [--no-vsock] [--shm] [--serial] [--bluetooth] [--usb] [--worker[=shared|messages]] [--cpus N]
        [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--wasi]
-       [--restore FILE]
+       [--restore FILE] [--run "command" [--cwd GUESTDIR]]
 
 With no arguments it boots Alpine on the bundled kernel, interactive on this
 terminal; Ctrl-] quits. The bundled kernel (unkernel.wasm: vmlinux32.wasm with
@@ -276,6 +279,20 @@ the next block flush is logged; {fb=FILE} = write the display's frame to FILE
 as a PPM, with --display); handy for tests. Otherwise a piped stdin is
 the console input.
 
+--run "command" runs the command with /bin/sh -c in the guest once it has
+booted (through kwtty over vsock, as the console's user or --user's), then
+powers the machine off and exits with the command's status (128 + N when
+signal N ended it, 125 when it could not be started; when the guest never
+answered, its console output is printed on stderr). Its output is all that
+reaches stdout: the console is not shown, and stdin goes to the command.
+When stdin and stdout are both terminals the command gets a pty (Ctrl-]
+quits, exit 130); otherwise it gets pipes, with its stdout and stderr on this
+process's stdout and stderr (closing one, as "| head" does, sends the
+command SIGPIPE: 141). It needs vsock and cannot be combined with
+--input. It starts in the user's home, or in --cwd GUESTDIR (an absolute
+guest path; one that cannot be entered is a failed start, 125), e.g.
+--mount .:/work --cwd /work --run "make test".
+
 Snapshots: {save=FILE} in --input saves the running machine to FILE and lets
 it run on, {suspend=FILE} saves it and stops it (exit 0, no clean shutdown;
 when FILE cannot be written, the machine runs on and FILE stays as it was),
@@ -300,7 +317,8 @@ The guest console (hvc0) gets the window size of stdout when it is a TTY, and
 follows its resizes; --size COLSxROWS sets a fixed size instead.
 
 Exit codes: 0 power off, 1 halt (kwtest on failure) or boot failure, 2 restart,
-124 --timeout, 253 kernel panic, 254 wasm trap, 255 host runtime error.`;
+124 --timeout, 253 kernel panic, 254 wasm trap, 255 host runtime error; with
+--run, the command's status, or 125 when it could not be started.`;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -375,6 +393,23 @@ const worker = !!workerArg || smpCpus > 1;
 const workerTransport = workerArg?.slice(9);
 if (workerTransport && workerTransport !== "shared" && workerTransport !== "messages") {
 	process.stderr.write("[host] --worker=shared|messages\n");
+	process.exit(1);
+}
+// --run "command": /bin/sh -c in the guest; stdin and stdout are the command's.
+const runCmd = opt("run");
+if (args.includes("--run")) {
+	const why = !runCmd || runCmd.startsWith("--") ? "--run \"command\": a command for /bin/sh -c"
+		: flag("no-vsock") ? "--run needs vsock (kwtty runs the command); drop --no-vsock"
+		: scripted !== undefined ? "--run and --input both want the input; use one" : undefined;
+	if (why) {
+		process.stderr.write(`[host] ${why}\n`);
+		process.exit(1);
+	}
+}
+// --cwd GUESTDIR: --run's working directory (kwtty's chdir; a failure is a failed start).
+const runCwd = opt("cwd");
+if (args.includes("--cwd") && (!runCwd?.startsWith("/") || !runCmd)) {
+	process.stderr.write(`[host] ${!runCmd ? "--cwd needs --run (the console's shell is the guest init's)" : "--cwd GUESTDIR: an absolute path in the guest"}\n`);
 	process.exit(1);
 }
 
@@ -614,8 +649,19 @@ if (forwards.length && flag("no-vsock")) {
 	process.stderr.write("[host] --forward needs vsock (kwtty connects in the guest); drop --no-vsock\n");
 	process.exit(1);
 }
+// The --run command's own pty when this is a terminal both ways, as ssh does.
+const runPty = !!runCmd && !!process.stdin.isTTY && !!process.stdout.isTTY;
+// With --run the console is not shown; its tail explains a failed start.
+let consoleTail = Buffer.alloc(0);
+const CONSOLE_TAIL_BYTES = 64 * 1024;
+/** How long --run waits for kwtty (the guest's boot, up to its network) and then for the power off. */
+const RUN_START_TIMEOUT_MS = 120000, RUN_POWEROFF_TIMEOUT_MS = 30000;
+// --run's status once the command ended (the exit code from then on), and why.
+let runStatus: number | undefined;
+let runReason = "";
+let kernelExited = false;
 
-const interactive = process.stdin.isTTY && !scripted;
+const interactive = process.stdin.isTTY && !scripted && !runCmd;
 let vm: KernelHandle;
 let vmReady!: (vm: KernelHandle) => void;
 const booted = new Promise<KernelHandle>((r) => (vmReady = r));
@@ -677,7 +723,11 @@ async function forward(sock: Socket, guestPort: number): Promise<void> {
 }
 try {
 	const common = {
-		kernel: module, initrd, cmdline, memoryMiB, consoleSize, log, jit: !flag("no-jit"), aslr: flag("aslr"), cpus: smpCpus, onOutput: (bytes: Uint8Array) => process.stdout.write(bytes),
+		kernel: module, initrd, cmdline, memoryMiB, consoleSize, log, jit: !flag("no-jit"), aslr: flag("aslr"), cpus: smpCpus,
+		onOutput: runCmd ? (bytes: Uint8Array) => {
+			consoleTail = Buffer.concat([consoleTail, bytes]);
+			if (consoleTail.length > CONSOLE_TAIL_BYTES) consoleTail = consoleTail.subarray(-CONSOLE_TAIL_BYTES);
+		} : (bytes: Uint8Array) => process.stdout.write(bytes),
 		display: displaySize ?? (flag("display") || flag("gpu")),
 		gpu: flag("gpu"),
 		onDisplay: (m: DisplayMode | null) => log(m ? `[host] display: ${m.width}x${m.height}, stride ${m.stride}` : "[host] display: closed"),
@@ -715,7 +765,9 @@ const local = vm instanceof KernelInstance ? vm : undefined;
 
 if (!sizeOpt && process.stdout.isTTY) process.stdout.on("resize", () => vm.resize(process.stdout.columns, process.stdout.rows));
 
-if (interactive) {
+if (runCmd) {
+	void runProgram(runCmd);
+} else if (interactive) {
 	process.stdin.setRawMode(true);
 	process.stdin.on("data", (d: Buffer) => {
 		if (d.includes(0x1d)) {
@@ -742,6 +794,102 @@ if (interactive) {
 	});
 } else if (!process.stdin.isTTY) {
 	process.stdin.on("data", (d: Buffer) => vm.write(new Uint8Array(d)));
+}
+
+// --run: start the command once kwtty answers (spawn() retries while the
+// guest boots), connect it to stdio, then power off with its status.
+async function runProgram(cmd: string): Promise<void> {
+	const opts = { user: userArg, cwd: runCwd, timeout: RUN_START_TIMEOUT_MS };
+	let end: PtyEnd;
+	try {
+		if (runPty) {
+			const pty = await vm.spawn("/bin/sh", ["-c", cmd], { ...opts, cols: consoleSize?.cols || undefined, rows: consoleSize?.rows || undefined }); // 0 (an unsized terminal): kwtty's default
+			process.stdin.setRawMode(true);
+			process.stdin.on("data", (d: Buffer) => {
+				if (d.includes(0x1d)) {
+					process.stderr.write("\n[host] Ctrl-] pressed, exiting\n");
+					finish({ code: 130, reason: "user quit", kind: "stopped" });
+				}
+				pty.write(new Uint8Array(d)).catch(() => {});
+			});
+			if (!sizeOpt) process.stdout.on("resize", () => pty.resize(process.stdout.columns, process.stdout.rows));
+			const out = copyTo(pty.output, process.stdout);
+			end = await pty.ended;
+			await out;
+		} else {
+			const p = await vm.spawn("/bin/sh", ["-c", cmd], { ...opts, pty: false });
+			const stdin = p.stdin.getWriter();
+			process.stdin.on("data", (d: Buffer) => {
+				process.stdin.pause();
+				stdin.write(new Uint8Array(d)).then(() => process.stdin.resume(), () => {});
+			});
+			process.stdin.on("end", () => void stdin.close().catch(() => {}));
+			// A closed stdout or stderr (`| head`) is SIGPIPE for the command, as in a pipeline: it ends with 141.
+			const broken = () => p.kill("SIGPIPE");
+			const outs = [copyTo(p.stdout, process.stdout, broken), copyTo(p.stderr, process.stderr, broken)];
+			end = await p.ended;
+			await Promise.all(outs);
+		}
+	} catch (e) {
+		if (kernelExited) return;
+		// Only a guest that never answered needs its console to explain why.
+		const tail = (e as { code?: string }).code === "ETIMEDOUT" ? consoleTail.toString("utf8") : "";
+		process.stderr.write(`[host] --run: ${(e as Error).message}\n` +
+			(tail ? `[host] the guest's console:\n${tail}${tail.endsWith("\n") ? "" : "\n"}` : ""));
+		return powerOff(125, "--run: the command could not be started");
+	}
+	if (kernelExited) return;
+	if (end.type === "exit") return powerOff(end.code, `--run: the command exited with ${end.code}`);
+	if (end.type === "signal") return powerOff(128 + end.signal, `--run: signal ${end.signal} ended the command`);
+	// Lost: the kernel exited under it (its exit code stands), or kwtty went away.
+	await Promise.race([vm.exited, new Promise((r) => setTimeout(r, 5000))]);
+	if (!kernelExited) return powerOff(125, "--run: the connection to the command was lost");
+}
+
+/**
+ * Copy a guest stream to stdout or stderr, with back-pressure; an error ends it
+ * quietly (`ended` reports it). Once `out` fails (EPIPE: its reader went away),
+ * the rest is discarded and `broken` is called.
+ */
+async function copyTo(rs: ReadableStream<Uint8Array>, out: NodeJS.WriteStream, broken?: () => void): Promise<void> {
+	const r = rs.getReader();
+	let failed = false;
+	out.on("error", () => (failed = true)); // stays: a later write to the closed stream must not throw either
+	try {
+		for (let c = await r.read(); !c.done && !failed; c = await r.read()) {
+			if (out.write(c.value)) continue;
+			await new Promise<void>((resolve) => {
+				const done = () => {
+					out.off("drain", done);
+					out.off("error", done);
+					resolve();
+				};
+				out.on("drain", done);
+				out.on("error", done);
+			});
+		}
+	} catch {
+		// the stream errors with the PtyError that `ended` rejects with
+	}
+	if (failed) {
+		broken?.();
+		await r.cancel().catch(() => {}); // discards the rest, so that `ended` still settles
+	}
+}
+
+// --run: power the guest off as root (its shutdown stops every process and
+// leaves /data clean), or sync and stop it if that takes too long; the
+// kernel's exit (vm.exited, below) then exits with `status`.
+async function powerOff(status: number, reason: string): Promise<void> {
+	runStatus = status;
+	runReason = reason;
+	// stdout and stderr may be asynchronous pipes: let the command's output out first.
+	await Promise.all([process.stdout, process.stderr].map((s) => new Promise((r) => s.write("", r))));
+	vm.exec("poweroff", [], { user: "root", timeout: 10000 }).catch(() => {}); // its session ends with the guest
+	setTimeout(() => {
+		log(`[host] --run: no power off within ${RUN_POWEROFF_TIMEOUT_MS / 1000} s; syncing and stopping the guest`);
+		void vm.sync({ timeout: 5000 }).finally(() => void vm.stop({ code: status, reason }));
+	}, RUN_POWEROFF_TIMEOUT_MS).unref();
 }
 
 // {save=FILE}, {suspend=FILE}: snapshot the running machine into FILE
@@ -881,7 +1029,7 @@ function finish(res: ExitResult): void {
 }
 
 function finishNow(res: ExitResult): never {
-	if (interactive) process.stdin.setRawMode(false);
+	if (interactive || runPty) process.stdin.setRawMode(false);
 	sound.close(flag("stats") ? vm.stats().sound : undefined);
 	soundIn.close(flag("stats") ? vm.stats().soundIn : undefined);
 	camera.close(flag("stats") ? vm.stats().camera : undefined);
@@ -921,6 +1069,9 @@ if (timeout > 0) {
 	setTimeout(() => finish({ code: 124, reason: `timeout after ${timeout}s`, kind: "stopped" }), timeout * 1000);
 }
 vm.exited.then(async (res) => {
+	kernelExited = true;
 	await snapshotWrite; // a {save=FILE} may still be writing
-	finish(res);
+	// --run: the power off (or the stop after it) ends with the command's status; a panic or trap keeps its code.
+	finish(runStatus !== undefined && (res.code === 0 || res.code === runStatus)
+		? { ...res, code: runStatus, reason: `${res.reason}; ${runReason}` } : res);
 });

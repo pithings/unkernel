@@ -4,7 +4,8 @@ The browser tests (`web/test/`, see web.md) are run only when asked; the
 page is tested by hand with `pnpm dev`.
 
 CLI exit codes: 0 = power off, 1 = halt or boot failure, 2 = restart,
-124 = `--timeout`, 253 = panic, 254 = wasm trap, 255 = fatal.
+124 = `--timeout`, 253 = panic, 254 = wasm trap, 255 = fatal; with
+`--run`, the command's status (128 + N for signal N), 125 = not started.
 
 ## Quick checks
 
@@ -23,7 +24,7 @@ Run the row for what you changed, and no more.
 | Bluetooth (kwbt, `js/core/bluetooth*.ts`, `js/web/bluetooth.ts`) | `pnpm typecheck`; `pnpm test:bluetooth` (the host's unit tests, then `test/bluetooth/kwbt.c` on the kernel, UP and 2 CPUs); BlueZ against the CLI's `--bluetooth` peripheral in Debian after `apt install bluez`: `bluetoothctl` scan on, connect, `menu gatt` list-attributes, read, write, notify on (kernel/devices.md, kwbt) |
 | USB (kwusb, `js/core/usb*.ts`, `js/web/usb.ts`) | `pnpm test:usb` (the host's unit tests, `test/usb-host.test.ts`, and the kernel end to end, `test/usb.test.ts`: UP, and 2 CPUs in worker mode); `pnpm test:serial` and `pnpm typecheck` |
 | Block, ext4, data disk | `pnpm test:block` |
-| SDK (`js/`) | `pnpm typecheck`; `pnpm test:api` |
+| SDK (`js/`) | `pnpm typecheck`; `pnpm test:api`; for `js/cli.ts`, `pnpm test:cli` |
 | The SDK's Wasm SIMD module (`js/core/simd.zig`, `simd.ts`: zero-block scan, frame conversion, checksum sums) | `pnpm test:simd` (rebuilds the embedded bytes and compares when Zig 0.16 is on PATH); then `pnpm test:block`, `pnpm test:net`, `pnpm test:display` |
 | The page's desktop core (`web/src/core/`; `wm.ts`, `wmsnap.ts`) | `pnpm typecheck:web`; `node --test web/test/desktop.test.ts` |
 | Web Audio sink and microphone (`js/web/audio.ts`, `audio-in.ts`, `js/core/sound-in-ring.ts`) | `pnpm typecheck`; `pnpm test:audio`; for the microphone `node test/mic-check.mjs` |
