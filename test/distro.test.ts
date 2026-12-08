@@ -134,6 +134,37 @@ for (const name of ["alpine", "debian"]) {
 			await poweroff(vm2);
 		});
 
+		test("the console's shell history survives a reboot (written as each command runs, not at the shell's exit)", async (t) => {
+			const data = await dataDisk(`${name}-history`);
+			const hist = `${HOME}/${name === "alpine" ? ".ash_history" : ".bash_history"}`;
+			const tok = Math.random().toString(36).slice(2, 10);
+			const cmd = `echo kw-hist-${tok}-$((6*7))`;
+			const dec = new TextDecoder();
+			let out = "";
+			const vm1 = await boot(t, { distro: img!.file, disks: [{ kind: "file", path: data }] });
+			vm1.onOutput((b) => { out += dec.decode(b, { stream: true }); });
+			await sh(vm1, "true");
+			vm1.write(`\n${cmd}\n`);
+			for (let i = 0; i < 600 && !out.includes(`kw-hist-${tok}-42`); i++) await new Promise((r) => setTimeout(r, 100));
+			assert.ok(out.includes(`kw-hist-${tok}-42`), `the console ran ${cmd}; output:\n${out.slice(-1000)}`);
+			// The shell exits only with the machine (poweroff here, a closed page on the web): the line must be in the file before.
+			let saved = "";
+			for (let i = 0; i < 50 && !saved.includes(cmd); i++) {
+				saved = await sh(vm1, `cat ${hist} 2>/dev/null || true`);
+				if (!saved.includes(cmd)) await new Promise((r) => setTimeout(r, 200));
+			}
+			assert.ok(saved.includes(cmd), `${hist} has the command while the shell runs: ${JSON.stringify(saved)}`);
+			await poweroff(vm1);
+			const vm2 = await boot(t, { distro: img!.file, disks: [{ kind: "file", path: data }] });
+			out = "";
+			vm2.onOutput((b) => { out += dec.decode(b, { stream: true }); });
+			await sh(vm2, "true");
+			vm2.write("\nhistory\n");
+			for (let i = 0; i < 600 && !out.includes(cmd); i++) await new Promise((r) => setTimeout(r, 100));
+			assert.ok(out.includes(cmd), `the next boot's console shell has it in its history; output:\n${out.slice(-1000)}`);
+			await poweroff(vm2);
+		});
+
 		/** Boot with a data disk; the console's text so far is out(). */
 		const bootData = async (t: { after(fn: () => unknown): void }, data: string, cmdline?: string) => {
 			const vm = await boot(t, { distro: img!.file, disks: [{ kind: "file", path: data }], ...(cmdline ? { cmdline: `${bundled!.cmdline} ${cmdline}` } : {}) });

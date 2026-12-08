@@ -34,8 +34,8 @@ calls.
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
  arch/wasm/configs/kw_defconfig  | 280 ++++++++++++++++++++++++++++++++
- arch/wasm/configs/kw_smp.config |  39 +++++
- 2 files changed, 319 insertions(+)
+ arch/wasm/configs/kw_smp.config |  47 ++++++
+ 2 files changed, 327 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
 
@@ -328,7 +328,7 @@ diff --git a/arch/wasm/configs/kw_smp.config b/arch/wasm/configs/kw_smp.config
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_smp.config
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,47 @@
 +# unkernel SMP build: merged over kw_defconfig (make kw_defconfig kw_smp.config).
 +# One wasm instance per CPU on a shared memory; see arch/wasm/Kconfig, SMP.
 +CONFIG_SMP=y
@@ -368,3 +368,11 @@ new file mode 100644
 +# LOG target
 +CONFIG_NFT_LIMIT=y
 +CONFIG_NETFILTER_XT_TARGET_LOG=y
++
++# 256 KiB pageblocks, not 4 MiB: alloc_contig_pages() (percpu-km's SMP
++# chunks) checks whole pageblocks, and smaller ones keep unmovable pages
++# grouped when the page cache fills RAM
++CONFIG_PAGE_BLOCK_MAX_ORDER=6
++# mm/Kconfig turns this on for percpu-km's SMP chunks; listed so that the
++# build fails if it ever goes off
++CONFIG_CONTIG_ALLOC=y

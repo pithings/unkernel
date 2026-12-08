@@ -205,6 +205,41 @@
   rules and fails; the legacy one fails, and ufw skips IPv6). `ufw limit`
   rules are skipped: they need NETFILTER_XT_MATCH_RECENT (+4,167 gzip),
   which is off (2026-12-03, LLVM 22.1.8 and Binaryen 133).
+- percpu-km's SMP chunks (smp.md), in the SMP kernel only, so the UP
+  kernel stays as it is: MEMORY_ISOLATION, which the km-on-SMP patch
+  selects for `NEED_PER_CPU_KM` with SMP, VMALLOC_FLAT and COMPACTION,
+  CONTIG_ALLOC, which follows (`alloc_contig_pages()`), and
+  `PAGE_BLOCK_MAX_ORDER=6` in `kw_smp.config`: pageblocks of 256 KiB
+  instead of 4 MiB. `kw_smp.config` also lists `CONTIG_ALLOC=y`: without
+  it the new code builds to empty stubs, so the build stops there if the
+  select ever stops turning it on. Range isolation refuses a range when
+  an unmovable page lies anywhere in its pageblocks
+  (mm/page_isolation.c), and an unmovable allocation that falls back to
+  a movable pageblock claims the whole block only when half of it is free
+  or alike (mm/page_alloc.c). So with the page cache filling RAM and
+  4 MiB blocks, slab and page-table pages land in every block and no
+  chunk can be isolated; 256 KiB blocks keep them grouped. With the
+  km-on-SMP code they serve, the SMP `vmlinux32.wasm` grows 12,443 bytes
+  (10,374,807 to 10,387,250; the pageblock line alone 1,342), the UP one
+  not at all, and the bundle 20,566 bytes (13,220,608 to 13,241,174),
+  +9,011 gzip -9 (5,007,360 to 5,016,371). MemTotal after boot is 8 kB
+  lower at 2 GiB (2026-12-07, against main 7b3d700: Linux 7.3.8, LLVM
+  22.1.8). A chunk taken this way costs a scan for a range, which holds
+  the zone lock with interrupts off, a drain of every CPU's page lists
+  and the migration of the range's pages, outside `pcpu_alloc_mutex`. In
+  a debug build of this code (2026-12-04, smp.md's load at 4 to 16 CPUs,
+  5 runs) the spare chunk was ready 0.8 to 1.8 ms on average after an
+  allocation took the last free one, and 54 ms at most; a scan that found
+  no range in the whole zone took under 1 ms. The spare chunk is held
+  from boot: 256 KiB, 512 KiB and 1 MiB at 4, 8 and 16 CPUs. With 4 MiB
+  blocks and the same code (2026-12-07, smp.md's load, 3 runs each), the
+  runs with files stopped at 205 to 278 pods at 4, 8 and 16 CPUs, and the
+  raw disk made 1500 at 4 and 8 CPUs and 1078 and 1179 at 16 (the third
+  run lost fork). Both sizes ended with as much memory in Unmovable
+  blocks: 1.8 to 1.9 GiB on the raw disk, whose page cache is itself
+  unmovable, and with files 0.07 to 0.23 MiB per pod made (256 KiB)
+  against 0.09 to 0.23 MiB (4 MiB). Other large allocations are not
+  measured (THP is off).
 - Landlock with the LSM framework (SECURITY, SECURITY_LANDLOCK; the
   `.config` gains SECURITY_PATH, SECURITY_NETWORK and INTEGRITY with them,
   and LSM keeps its default list, of which only landlock is built): sandbox
