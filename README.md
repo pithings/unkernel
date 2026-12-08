@@ -233,6 +233,48 @@ gone at exit; with it, each distro keeps its own in `/data/distros/<name>/`.
 `--distro` also takes an image file or an http(s) URL, and
 `UNKERNEL_CACHE_DIR` moves the download cache.
 
+You can also boot a Linux arm64 Docker image by tag or from a saved archive.
+
+```sh
+npx unkernel --image busybox:latest
+
+docker pull --platform linux/arm64 busybox:latest
+docker image save -o ~/busybox.tar busybox:latest
+npx unkernel --image-tar ~/busybox.tar
+```
+
+`--image` uses the Docker CLI and reuses the local arm64 image when available.
+If it is missing, unkernel runs `docker pull --platform linux/arm64`.
+`--image-tar` reads a saved archive and selects the sole Linux arm64 image, or the unique `:latest`
+when the Linux arm64 images belong to one repository. Ambiguous archives report
+their tags so you can save a single tag or use `--image REPO:TAG`.
+
+Both options cache an uncompressed, read-only EROFS root disk with 4 KiB blocks
+under the system temporary directory. The disk is named `unkernel-<sha256>.erofs`,
+using the Docker image ID when available or the SHA-256 of the archive bytes.
+Disks are stored in an `erofs-uncompressed-v1` subdirectory. Set
+`UNKERNEL_IMAGE_CACHE_DIR` to a private directory to store these images on
+another disk. Missing or incomplete cache entries are rebuilt with `mkfs.erofs`
+from `erofs-utils`, or with a temporary Docker builder when the tool is
+unavailable. `UNKERNEL_MKFS_EROFS` selects a local executable. The guest reads
+the disk on demand and keeps writes in a temporary overlay.
+
+Install `mkfs.erofs` locally with `erofs-utils`.
+
+```sh
+# Linux (Debian 13)
+sudo apt install erofs-utils
+
+# macOS (Homebrew)
+brew install erofs-utils
+```
+
+The image's `ENTRYPOINT` and `CMD` determine the startup command. Pass
+`-- COMMAND [ARG...]` to replace `CMD`. The CLI returns the command's exit
+status. Runtime changes disappear at exit. Images that set `USER` require a
+base bundle with `kwbox image-user`. In a source checkout, rebuild the bundle
+with `kernel/build.sh base`.
+
 Exit codes: 0 power off, 1 halt or boot failure, 2 restart, 124 timeout, 253
 kernel panic, 254 wasm trap, 255 fatal error. The CLI is built on the
 [JavaScript SDK](#-use-it-from-javascript): `--mount` uses its [host

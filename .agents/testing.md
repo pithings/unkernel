@@ -5,6 +5,8 @@ page is tested by hand with `pnpm dev`.
 
 CLI exit codes: 0 = power off, 1 = halt or boot failure, 2 = restart,
 124 = `--timeout`, 253 = panic, 254 = wasm trap, 255 = fatal.
+For `--image` and `--image-tar`, a completed image command supplies its own
+exit status on normal poweroff.
 
 ## Quick checks
 
@@ -25,6 +27,7 @@ Run the row for what you changed, and no more.
 | USB (kwusb, `js/core/usb*.ts`, `js/web/usb.ts`) | `pnpm test:usb` (the host's unit tests, `test/usb-host.test.ts`, and the kernel end to end, `test/usb.test.ts`: UP, and 2 CPUs in worker mode); `pnpm test:serial` and `pnpm typecheck` |
 | Block, ext4, data disk | `pnpm test:block` |
 | SDK (`js/`) | `pnpm typecheck`; `pnpm test:api` |
+| Docker image import and boot | `node --test test/docker-image.test.ts` (also run by `pnpm test:distro`); with Docker and `mkfs.erofs` available, `node js/cli.ts --image busybox:latest -- /bin/sh -c 'exit 42'` (exit 42), also with `--worker` and `--no-vsock` |
 | The SDK's Wasm SIMD module (`js/core/simd.zig`, `simd.ts`: zero-block scan, frame conversion, checksum sums) | `pnpm test:simd` (rebuilds the embedded bytes and compares when Zig 0.16 is on PATH); then `pnpm test:block`, `pnpm test:net`, `pnpm test:display` |
 | The page's desktop core (`web/src/core/`; `wm.ts`, `wmsnap.ts`) | `pnpm typecheck:web`; `node --test web/test/desktop.test.ts` |
 | Web Audio sink and microphone (`js/web/audio.ts`, `audio-in.ts`, `js/core/sound-in-ring.ts`) | `pnpm typecheck`; `pnpm test:audio`; for the microphone `node test/mic-check.mjs` |

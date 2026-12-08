@@ -24,6 +24,7 @@ import type { MountsOption } from "./core/mounts.ts";
 import type { ProfileOptions } from "./core/profile.ts";
 import type { JitStats, KwemuStats } from "./core/jit.ts";
 import type { FetchDistroProgress } from "./node/distro-fetch.ts";
+import type { ImageCommandOutput } from "./node/docker-image.ts";
 
 // Node's compile cache (V8's code cache and, from a checkout, the sources
 // with their types stripped), on before the SDK's modules load: they come in
@@ -45,6 +46,7 @@ const bundledKernelUrl = new URL("./unkernel.wasm", import.meta.url);
 const fetchDistro = distroFetcher(new URL("..", String(import.meta.url)));
 
 const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro alpine|debian|none|FILE|URL]
+       [--image REPO:TAG | --image-tar FILE]
        [--initrd none|NAME|file.cpio[.gz]] [--append "cmdline"] [--user NAME] [--aslr]
        [--mem MiB] [--timeout seconds] [--input "text"] [--input-delay seconds]
        [--size COLSxROWS] [--stats] [--profile FILE [--profile-hz N] [--profile-insns N] [--profile-root DIR]]
@@ -56,15 +58,15 @@ const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro al
        [--tailscale-exit-node NAME]
        [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--camera[=h264]] [--no-vsock] [--shm] [--serial] [--bluetooth] [--usb] [--worker[=shared|messages]] [--cpus N]
        [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--wasi]
-       [--restore FILE]
+       [--restore FILE] [-- COMMAND [ARG...]]
 
 With no arguments it boots Alpine on the bundled kernel, interactive on this
 terminal; Ctrl-] quits. The bundled kernel (unkernel.wasm: vmlinux32.wasm with
 a small base initramfs, its command line, the data disk template and the patch
 to the SMP kernel in custom sections) mounts a distro image read-only under an
 overlay root and runs its /sbin/init; the root's changes go to the data disk's
-/data/distros/NAME/ with --data, else to memory. Without a distro it starts the
-base shell (busybox and the kw tools).
+/data/distros/NAME/ with --data, else to memory. The base shell provides busybox
+and the kw tools when booting the base initramfs on its own.
 
 --distro picks the distro image: alpine (the default) or debian, none (the
 base shell), an image FILE, or an http(s) URL served with Range support. An
@@ -80,6 +82,21 @@ used from there without the network (UNKERNEL_RELEASE_URL replaces the
 release; its distros.json is read on each run). With --initrd, --append or
 --disk there is no default distro (add --distro to have one), and --restore
 uses the image the snapshot names.
+
+--image REPO:TAG uses a local Linux arm64 Docker image, pulling it with Docker
+if needed. It streams docker image save to disk on a cache miss.
+--image-tar FILE imports a local docker image save archive. It selects the only
+Linux arm64 image, or the unique :latest among tags of one repository.
+Both options boot the root from an uncompressed, read-only EROFS disk in the
+system temporary directory (UNKERNEL_IMAGE_CACHE_DIR overrides it). Missing or
+incomplete entries are rebuilt with mkfs.erofs (erofs-utils), or a temporary
+Docker builder if it is unavailable.
+The image runs its ENTRYPOINT and CMD, with the arguments after -- replacing
+CMD. Runtime changes are kept in a temporary overlay in guest memory.
+The CLI returns the image command's exit status. Images that set USER require
+a base bundle with kwbox image-user (kernel/build.sh base in a source checkout).
+Both image options are incompatible with --distro, --initrd, --append, --user, --data,
+--mount, --restore and --wasi.
 
 The distro images' console and the SDK's sessions run as the user "user" (uid
 1000, home /home/user), who has sudo without a password; --user NAME makes the
@@ -106,8 +123,8 @@ on a failure).
 --disk attaches a kwblk disk (/dev/wda, then wdb, ...; repeatable): a disk image
 file (read and written in place), or an http(s) URL served with Range support
 (writes kept in memory). A :ro suffix attaches it read-only (the guest's writes
-fail). With a disk and no --distro, --initrd or --append, it boots
-"root=/dev/wda rw" without an initramfs (an ext4 root file system of your own).
+fail). With a disk and no distro, Docker image, initrd or custom command line,
+it boots "root=/dev/wda rw" without an initramfs (an ext4 root file system of your own).
 --snapshot keeps writes to file images in memory (discarded at exit).
 
 --data FILE attaches the persistent data disk (the ext4 file system labelled
@@ -305,7 +322,10 @@ Exit codes: 0 power off, 1 halt (kwtest on failure) or boot failure, 2 restart,
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 
-const args = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const separator = argv.indexOf("--");
+const args = separator < 0 ? argv : argv.slice(0, separator);
+const imageCommand = separator < 0 ? [] : argv.slice(separator + 1);
 if (args.includes("--help") || args.includes("-h")) {
 	process.stdout.write(`${USAGE}\n`);
 	process.exit(0);
@@ -315,6 +335,25 @@ const opt = (name: string, def?: string): string | undefined => {
 	return i >= 0 ? args[i + 1] : def;
 };
 const flag = (name: string) => args.includes(`--${name}`);
+
+const imageRef = opt("image");
+const imagePath = opt("image-tar");
+if ((flag("image") && (!imageRef || imageRef.startsWith("--"))) || (flag("image-tar") && (!imagePath || imagePath.startsWith("--"))) || (imageRef && imagePath)) {
+	process.stderr.write("[host] use --image REPO:TAG or --image-tar FILE [-- COMMAND [ARG...]]\n");
+	process.exit(1);
+}
+const image = imageRef ? { option: "--image", value: imageRef } : imagePath ? { option: "--image-tar", value: imagePath } : undefined;
+if (!image && imageCommand.length) {
+	process.stderr.write("[host] a command after -- requires --image or --image-tar\n");
+	process.exit(1);
+}
+if (image) {
+	const conflict = ["distro", "initrd", "append", "user", "data", "mount", "restore", "wasi"].find(flag);
+	if (conflict) {
+		process.stderr.write(`[host] ${image.option} cannot be combined with --${conflict}\n`);
+		process.exit(1);
+	}
+}
 
 const positional = args[0] && !args[0].startsWith("--") ? args[0] : undefined;
 const diskSpecs = args.flatMap((a, i) => (a === "--disk" ? [args[i + 1]!] : []));
@@ -335,10 +374,10 @@ if (restorePath) {
 // snapshot names (its path or URL), if it had one.
 const distroArg = opt("distro");
 const snapDistro = restore?.disks[0]?.identity.startsWith("distro ") ? restore.disks[0].name : undefined;
-const distroOpt = distroArg === "none" ? undefined : distroArg ?? (restore ? snapDistro
+const distroOpt = image || distroArg === "none" ? undefined : distroArg ?? (restore ? snapDistro
 	: initrdArg !== undefined || appendArg !== undefined || diskSpecs.length ? undefined : "alpine");
 // --disk without --distro boots root=/dev/wda without an initramfs (unless --initrd says otherwise).
-const diskBoot = diskSpecs.length > 0 && !distroOpt;
+const diskBoot = diskSpecs.length > 0 && !distroOpt && !image;
 const initrdOpt = initrdArg ?? (diskBoot ? "none" : "bundled");
 const kernelOpt = positional ?? opt("kernel");
 const kernelPath = kernelOpt ?? fileURLToPath(bundledKernelUrl);
@@ -406,7 +445,8 @@ const bundled = bundledBoot(module);
 // The bundle's initramfs; for a kernel without one, a source checkout's base.cpio.
 const useBundle = initrdOpt === "bundled" && !!bundled.initrd;
 if (initrdOpt === "bundled" && !useBundle && !existsSync(path.join(root, "vendor/build/initramfs/base.cpio"))) {
-	process.stderr.write(`[host] the kernel ${rel(kernelPath)} has no bundled initramfs: pass --initrd FILE (or none)\n`);
+	const hint = image ? "use a kernel bundle with the base initramfs" : "pass --initrd FILE (or none)";
+	process.stderr.write(`[host] the kernel ${rel(kernelPath)} has no bundled initramfs: ${hint}\n`);
 	process.exit(1);
 }
 // A bare name (no "/" or ".") is an image from vendor/build/initramfs/.
@@ -415,10 +455,14 @@ const initrdPath = useBundle ? "bundled" : initrdName === "none" || /[/.]/.test(
 	: path.join(root, "vendor/build/initramfs", `${initrdName}.cpio`);
 // --user NAME: the console's user (kw.user=, read by kwtty login on the distro images).
 const userArg = opt("user");
-const cmdline = (appendArg ?? (useBundle && bundled.cmdline ? bundled.cmdline
+// An image's command starts right after boot, before the kernel would bring
+// up the other CPUs (on its first idle): kw.smp=boot brings them up first.
+const cmdline = (image ? `console=hvc0 rdinit=/kw/image-init${smpCpus > 1 ? " kw.smp=boot" : ""}` : appendArg ?? (useBundle && bundled.cmdline ? bundled.cmdline
 	: (diskSpecs.length || distroOpt) && initrdPath === "none" ? `console=hvc0 root=/dev/wda ${distroOpt ? "ro" : "rw"}` : "console=hvc0 rdinit=/init"))
 	+ (userArg ? ` kw.user=${userArg}` : "");
 let initrd: Uint8Array | null | undefined;
+let imageDisk: string | undefined;
+let imageOutput: ImageCommandOutput | undefined;
 try {
 	initrd = useBundle ? undefined : initrdPath === "none" ? null : new Uint8Array(readFileSync(initrdPath));
 } catch (e) {
@@ -426,6 +470,22 @@ try {
 		: ` (a NAME is a file of a source checkout's vendor/build/initramfs/; pass a path)`;
 	process.stderr.write(`[host] cannot load the initrd ${rel(initrdPath)}: ${(e as Error).message}${hint}\n`);
 	process.exit(1);
+}
+if (image) {
+	const local = image.option === "--image-tar";
+	const name = local ? rel(image.value) : image.value;
+	process.stderr.write(`[host] importing Docker image ${name}\n`);
+	try {
+		const { prepareDockerImage } = await import("./node/docker-image.ts");
+		const prepared = await prepareDockerImage(local ? { archive: image.value } : { ref: image.value }, initrd ?? bundled.initrd!, imageCommand);
+		initrd = prepared.initrd;
+		imageDisk = prepared.path;
+		imageOutput = prepared.output;
+		process.stderr.write(`[host] ${prepared.cached ? "using cached" : "built"} image root disk ${imageDisk}\n`);
+	} catch (e) {
+		process.stderr.write(`[host] ${image.option} ${name}: ${(e as Error).message}\n`);
+		process.exit(1);
+	}
 }
 let progressOpen = false;
 // --distro NAME|FILE|URL: a bare name is, in a source checkout,
@@ -487,15 +547,17 @@ process.stderr.write(`[host] kernel ${rel(kernelPath)}, initrd ${useBundle ? "bu
 // Inline the disks are opened here; with --worker they cross as specs and the worker opens them.
 const disks: BlockDevice[] = [];
 const diskSpecsOut: DiskSpec[] = [];
-// IMG:ro is IMG read-only (unless a file of that whole name exists).
-const addDisk = async (arg: string) => {
-	const ro = arg.endsWith(":ro") && !existsSync(arg);
-	const spec = ro ? arg.slice(0, -3) : arg;
-	if (!worker) disks.push(await openDisk(spec, { snapshot: flag("snapshot"), readOnly: ro }));
-	else diskSpecsOut.push(/^https?:\/\//.test(spec) ? { kind: "http", url: spec, readOnly: ro } : { kind: "file", path: spec, snapshot: flag("snapshot"), readOnly: ro });
+const addDisk = async (spec: string, readOnly = false) => {
+	if (!worker) disks.push(await openDisk(spec, { snapshot: flag("snapshot"), readOnly }));
+	else diskSpecsOut.push(/^https?:\/\//.test(spec) ? { kind: "http", url: spec, readOnly } : { kind: "file", path: spec, snapshot: flag("snapshot"), readOnly });
 };
 const diskCount = () => (distro ? 1 : 0) + disks.length + diskSpecsOut.length;
-for (const spec of diskSpecs) await addDisk(spec);
+if (imageDisk) await addDisk(imageDisk, true);
+for (const spec of diskSpecs) {
+	// IMG:ro is IMG read-only (unless a file of that whole name exists).
+	const readOnly = spec.endsWith(":ro") && !existsSync(spec);
+	await addDisk(readOnly ? spec.slice(0, -3) : spec, readOnly);
+}
 const dataPath = opt("data");
 if (dataPath) {
 	if (!existsSync(dataPath)) {
@@ -675,9 +737,11 @@ async function forward(sock: Socket, guestPort: number): Promise<void> {
 		sock.resetAndDestroy(); // the guest side was reset
 	}
 }
+const writeOutput = (bytes: Uint8Array) => process.stdout.write(bytes);
 try {
 	const common = {
-		kernel: module, initrd, cmdline, memoryMiB, consoleSize, log, jit: !flag("no-jit"), aslr: flag("aslr"), cpus: smpCpus, onOutput: (bytes: Uint8Array) => process.stdout.write(bytes),
+		kernel: module, initrd, cmdline, memoryMiB, consoleSize, log, jit: !flag("no-jit"), aslr: flag("aslr"), cpus: smpCpus,
+		onOutput: (bytes: Uint8Array) => imageOutput ? imageOutput.write(bytes, writeOutput) : writeOutput(bytes),
 		display: displaySize ?? (flag("display") || flag("gpu")),
 		gpu: flag("gpu"),
 		onDisplay: (m: DisplayMode | null) => log(m ? `[host] display: ${m.width}x${m.height}, stride ${m.stride}` : "[host] display: closed"),
@@ -913,8 +977,9 @@ function finishNow(res: ExitResult): never {
 				`${b.discards} discards, ${b.async} async\n`);
 		}
 	}
+	const commandStatus = imageOutput?.finish(writeOutput);
 	process.stderr.write(`[host] kernel exited: ${res.reason} (code ${res.code})\n`);
-	process.exit(res.code);
+	process.exit(res.kind === "halt" && res.code === 0 ? commandStatus ?? res.code : res.code);
 }
 
 if (timeout > 0) {

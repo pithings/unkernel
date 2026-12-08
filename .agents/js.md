@@ -2184,6 +2184,13 @@ parts that are easy to get wrong.
   `snapshotDiskMismatch()`. Without an initramfs and `cmdline`,
   `createKernel` refuses a distro. `test/distro.test.ts`
   (`pnpm test:distro`) boots each built image.
+- The Node CLI's `--image REPO:TAG` and `--image-tar FILE` boot Linux arm64
+  Docker images. The importer caches an uncompressed EROFS disk, attached
+  read-only as `/dev/wda`, under `erofs-uncompressed-v1/` in the system
+  temporary cache (`UNKERNEL_IMAGE_CACHE_DIR` overrides the cache root).
+  The guest keeps writes in a temporary overlay. The command after `--`
+  replaces `CMD` and its exit status becomes the CLI's exit status. Images
+  that set `USER` need a base bundle with `kwbox image-user`.
 - Distro images by name (`js/node/distro-fetch.ts`, `fetchDistro(name,
   opts)` in node.ts, the CLI's `--distro NAME`): in a source checkout
   (the package root has `kernel/build.sh`) `vendor/build/distro/NAME.erofs`
