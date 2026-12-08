@@ -20,8 +20,9 @@
 //   ("frame-want", at most FRAME_CREDITS outstanding), each with a returned
 //   frame buffer to reuse; the worker answers one credit once the picture
 //   may have changed (the kernel ran since the last frame), with the raw
-//   rows in the reported pixel format transferred. RGBA conversion happens here, once per
-//   frame() call, into the caller's buffer: the worker thread only copies.
+//   rows (in the mode's format) transferred. RGBA conversion happens here,
+//   once per frame() call, into the caller's buffer: the worker thread only
+//   copies.
 // - With the shared transport (worker-shared.ts) evdev calls go straight
 //   into a shared ring (no batching: there is no message to save), frame
 //   requests into the control block, and frames come back through a shared

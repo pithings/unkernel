@@ -71,13 +71,14 @@
 //
 // Frames (one SharedArrayBuffer per display size, made by the worker, sent
 // as "frame-buffer" before the "display" message of that mode): three slots
-// of packed rows in the reported pixel format, a triple buffer. The worker writes its back slot
-// and swaps it with the middle one (STATE: middle index | FRESH); the owner
-// swaps a fresh middle slot with its front one and converts the front slot,
-// which the worker never touches, so no frame is torn by the copy and nobody
-// waits. A frame is copied only when asked for (FRAME_WANT, FRAME_NOW) and
-// only if the kernel ran since the last one (or the mode changed): at the
-// next clock read when the kernel runs; at once on a "kick" if it is idle.
+// of packed rows (in the format each slot's header names), a triple buffer.
+// The worker writes its back slot and swaps it with the middle one (STATE:
+// middle index | FRESH); the owner swaps a fresh middle slot with its front
+// one and converts the front slot, which the worker never touches, so no
+// frame is torn by the copy and nobody waits. A frame is copied only when
+// asked for (FRAME_WANT, FRAME_NOW) and only if the kernel ran since the
+// last one (or the mode changed): at the next clock read when the kernel
+// runs; at once on a "kick" if it is idle.
 
 import { xrgbToRgba, type DisplayFrame, type DisplayMode } from "./display.ts";
 import type { InputHost } from "./input.ts";

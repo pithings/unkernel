@@ -640,8 +640,8 @@ parts that are easy to get wrong.
   yields), so everything the owner sends waits for that unless the shared
   transport carries it.
   - Display: frames are "latest frame", sent against credits (at most 2,
-    each carrying a buffer to reuse). The worker copies packed rows in the display format;
-    the owner converts to RGBA, off the kernel's thread. No OffscreenCanvas
+    each carrying a buffer to reuse). The worker copies packed rows in the
+    display's format; the owner converts to RGBA, off the kernel's thread. No OffscreenCanvas
     in the worker: it would make `frame()` platform-dependent and draw on
     the kernel's thread. The `display` size function stays on the owner.
   - `evdev` is `RemoteEvdev`: InputHost's methods forwarded in order to
