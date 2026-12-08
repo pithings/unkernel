@@ -258,8 +258,8 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
  extern "C" {
  #endif
  
--#define KW_ABI_VERSION 4
-+#define KW_ABI_VERSION 6
+-#define KW_ABI_VERSION 5
++#define KW_ABI_VERSION 7
  
  /*
   * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
@@ -275,7 +275,7 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
  };
  
  enum kw_access {
-@@ -228,6 +239,114 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
+@@ -229,6 +240,114 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
   */
  void kw_host_reset(struct kw_cpu *cpu);
  
@@ -706,7 +706,7 @@ diff --git a/arch/wasm/include/asm/thread_info.h b/arch/wasm/include/asm/thread_
  #define THREAD_SIZE		(PAGE_SIZE << THREAD_SIZE_ORDER)
  #define THREAD_MASK		(~(THREAD_SIZE - 1))
  
-@@ -44,5 +49,9 @@ struct thread_info {
+@@ -47,5 +52,9 @@ void arch_setup_new_exec(void);
  /* ptrace single-step: kw_run() one instruction at a time (traps.c) */
  #define TIF_SINGLESTEP		18
  #define _TIF_SINGLESTEP		(1 << TIF_SINGLESTEP)
@@ -1022,7 +1022,7 @@ diff --git a/arch/wasm/kernel/Makefile b/arch/wasm/kernel/Makefile
 diff --git a/arch/wasm/kernel/cpu.c b/arch/wasm/kernel/cpu.c
 --- a/arch/wasm/kernel/cpu.c
 +++ b/arch/wasm/kernel/cpu.c
-@@ -171,6 +171,11 @@ static int c_show(struct seq_file *m, void *v)
+@@ -172,6 +172,11 @@ static int c_show(struct seq_file *m, void *v)
  {
  	unsigned long cpu_id = (unsigned long)v - 1;
  
@@ -1070,7 +1070,7 @@ diff --git a/arch/wasm/kernel/kwemu_stub.c b/arch/wasm/kernel/kwemu_stub.c
 diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
 --- a/arch/wasm/kernel/process.c
 +++ b/arch/wasm/kernel/process.c
-@@ -26,6 +26,7 @@
+@@ -28,6 +28,7 @@
  #include <asm/kwcpu.h>
  #include <asm/park.h>
  #include <asm/wasm.h>
@@ -1078,7 +1078,7 @@ diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
  
  #ifdef CONFIG_SMP
  /*
-@@ -434,12 +435,21 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
+@@ -436,12 +437,21 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
  		p->thread.fn_arg = args->fn_arg;
  	} else {
  		*childregs = *current_pt_regs();
@@ -1100,7 +1100,7 @@ diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
  		p->thread.fn = NULL;
  		p->thread.fn_arg = NULL;
  	}
-@@ -472,6 +482,14 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
+@@ -501,6 +511,14 @@ void arch_setup_new_exec(void)
   */
  void start_thread(struct pt_regs *regs, unsigned long pc, unsigned long sp)
  {
@@ -1115,7 +1115,7 @@ diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
  	memset(&regs->user, 0, sizeof(regs->user));
  	regs->user.pc = pc;
  	regs->user.sp = sp;
-@@ -483,6 +501,12 @@ void show_regs(struct pt_regs *regs)
+@@ -512,6 +530,12 @@ void show_regs(struct pt_regs *regs)
  	int i;
  
  	show_regs_print_info(KERN_DEFAULT);
@@ -1172,7 +1172,7 @@ diff --git a/arch/wasm/kernel/ptrace.c b/arch/wasm/kernel/ptrace.c
  #include <asm/syscall.h>
  
  #define PSR_NZCV	(PSR_N_BIT | PSR_Z_BIT | PSR_C_BIT | PSR_V_BIT)
-@@ -235,6 +236,10 @@ static const struct user_regset_view user_aarch64_view = {
+@@ -236,6 +237,10 @@ static const struct user_regset_view user_aarch64_view = {
  
  const struct user_regset_view *task_user_regset_view(struct task_struct *task)
  {
@@ -1647,7 +1647,7 @@ new file mode 100644
 diff --git a/arch/wasm/kernel/traps.c b/arch/wasm/kernel/traps.c
 --- a/arch/wasm/kernel/traps.c
 +++ b/arch/wasm/kernel/traps.c
-@@ -22,6 +22,7 @@
+@@ -23,6 +23,7 @@
  #include <asm/syscall.h>
  #include <asm/tlbflush.h>
  #include <asm/wasm.h>
@@ -1655,8 +1655,8 @@ diff --git a/arch/wasm/kernel/traps.c b/arch/wasm/kernel/traps.c
  
  /*
   * Instructions per slice; timers, host IRQs and the host yield are checked
-@@ -142,7 +143,8 @@ static void do_user_interrupt(struct pt_regs *regs)
- 	}
+@@ -130,7 +131,8 @@ static void do_user_interrupt(struct pt_regs *regs)
+ 		kw_yield_now();
  }
  
 -void __noreturn user_mode_loop(struct pt_regs *regs)
@@ -1665,7 +1665,7 @@ diff --git a/arch/wasm/kernel/traps.c b/arch/wasm/kernel/traps.c
  {
  	struct kw_cpu *cpu = wasm_kw_cpu;
  	unsigned int ev;
-@@ -232,6 +234,9 @@ void __noreturn user_mode_loop(struct pt_regs *regs)
+@@ -220,6 +222,9 @@ void __noreturn user_mode_loop(struct pt_regs *regs)
  		switch (ev) {
  		case KW_EV_SYSCALL:
  			do_syscall(regs);
@@ -1675,7 +1675,7 @@ diff --git a/arch/wasm/kernel/traps.c b/arch/wasm/kernel/traps.c
  			break;
  		case KW_EV_FAULT:
  			do_user_fault(regs, cpu->ev.addr, cpu->ev.access);
-@@ -256,3 +261,291 @@ void __noreturn user_mode_loop(struct pt_regs *regs)
+@@ -244,3 +249,291 @@ void __noreturn user_mode_loop(struct pt_regs *regs)
  		}
  	}
  }
@@ -3183,7 +3183,7 @@ new file mode 100644
 diff --git a/arch/wasm/mm/fault.c b/arch/wasm/mm/fault.c
 --- a/arch/wasm/mm/fault.c
 +++ b/arch/wasm/mm/fault.c
-@@ -177,6 +177,20 @@ void do_user_page_fault(struct pt_regs *regs, unsigned long addr,
+@@ -201,6 +201,20 @@ void do_user_page_fault(struct pt_regs *regs, unsigned long addr,
  	vm_fault_t fault;
  	int code;
  
