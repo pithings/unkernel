@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: tro <thomas@exein.io>
+Date: Wed, 9 Dec 2026 12:00:00 +0100
+Subject: [PATCH] scripts: kallsyms: make the generated table wasm-assemblable
+
+The LLVM wasm integrated assembler (used for the wasm kernel build)
+behaves differently from GAS in two ways that break the generated
+.tmp_vmlinuxN.kallsyms.S once CONFIG_KALLSYMS is enabled:
+
+1) Its .section directive requires the comma-separated flags syntax
+   (".section name, \"flags\""), and rejects both the bare
+   ".section .rodata" and GAS-style flag strings ("unknown flag").
+   The plain ".data" directive, on the other hand, works everywhere,
+   so emit that instead of ".section .rodata, \"a\"".
+
+2) Its backend requires every global data symbol to carry a .size
+   ("data symbols must have a size set with .size").  write_src()
+   already emits .size for kallsyms_names, kallsyms_markers,
+   kallsyms_token_table and kallsyms_offsets, but not for
+   kallsyms_num_syms, kallsyms_token_index and
+   kallsyms_seqs_of_names.  Add the missing .size directives using
+   the same ".size sym, . - sym" pattern.
+
+Both changes are harmless on other architectures: ".data"
+is valid GAS syntax and merged into the normal data section, and
+.size directives are standard.
+
+This lets a kernel enable CONFIG_KALLSYMS (/proc/kallsyms, wchan).
+---
+ scripts/kallsyms.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/scripts/kallsyms.c b/scripts/kallsyms.c
+index 494852a..d46f724 100644
+--- a/scripts/kallsyms.c
++++ b/scripts/kallsyms.c
+@@ -343,10 +343,11 @@ static void write_src(void)
+ 	unsigned int *markers, markers_cnt;
+ 	char buf[KSYM_NAME_LEN];
+ 
+-	printf("\t.section .rodata, \"a\"\n");
++	printf("\t.data\n");
+ 
+ 	output_label("kallsyms_num_syms");
+ 	printf("\t.long\t%u\n", table_cnt);
++	printf(".size kallsyms_num_syms, . - kallsyms_num_syms\n");
+ 	printf("\n");
+ 
+ 	/* table of offset markers, that give the offset in the compressed stream
+@@ -423,6 +424,7 @@ static void write_src(void)
+ 	output_label("kallsyms_token_index");
+ 	for (i = 0; i < 256; i++)
+ 		printf("\t.short\t%d\n", best_idx[i]);
++	printf(".size kallsyms_token_index, . - kallsyms_token_index\n");
+ 	printf("\n");
+ 
+ 	output_label("kallsyms_offsets");
+@@ -455,6 +457,7 @@ static void write_src(void)
+ 			(unsigned char)(table[i]->seq >> 8),
+ 			(unsigned char)(table[i]->seq >> 0),
+ 		       table[i]->sym);
++	printf(".size kallsyms_seqs_of_names, . - kallsyms_seqs_of_names\n");
+ 	printf("\n");
+ }
+ 

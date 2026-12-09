@@ -215,7 +215,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/thread_info.h      |   51 +
  arch/wasm/include/asm/time.h             |   19 +
  arch/wasm/include/asm/tlbflush.h         |   30 +
- arch/wasm/include/asm/uaccess.h          |  108 ++
+ arch/wasm/include/asm/uaccess.h          |  119 ++
  arch/wasm/include/asm/unistd.h           |   13 +
  arch/wasm/include/asm/vmalloc.h          |    6 +
  arch/wasm/include/asm/wasi.h             |  143 +++
@@ -275,7 +275,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 +++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10824 insertions(+)
+ 106 files changed, 10835 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -3441,7 +3441,7 @@ diff --git a/arch/wasm/include/asm/uaccess.h b/arch/wasm/include/asm/uaccess.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/uaccess.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,119 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_UACCESS_H
@@ -3533,18 +3533,29 @@ new file mode 100644
 +}
 +#define __put_user_fn(sz, u, k)	__put_user_fn(sz, u, k)
 +
++/*
++ * Kernel memory is the linear memory: an access past its end traps the
++ * whole instance instead of faulting. BPF probe reads (bpf_probe_read_kernel,
++ * PROBE_MEM loads on the interpreter) hand any pointer here, so bound it.
++ * Low addresses do not trap on wasm and kernel data may start in the first
++ * page, so there is no lower bound.
++ */
++#define __wasm_kernel_nofault_ok(p, size)				\
++	((unsigned long)(p) <=						\
++	 __builtin_wasm_memory_size(0) * 65536UL - (size))
++
 +#define __get_kernel_nofault(dst, src, type, err_label)			\
 +do {									\
-+	*((type *)dst) = get_unaligned((type *)(src));			\
-+	if (0) /* make sure the label looks used to the compiler */	\
++	if (!__wasm_kernel_nofault_ok(src, sizeof(type)))		\
 +		goto err_label;						\
++	*((type *)dst) = get_unaligned((type *)(src));			\
 +} while (0)
 +
 +#define __put_kernel_nofault(dst, src, type, err_label)			\
 +do {									\
-+	put_unaligned(*((type *)src), (type *)(dst));			\
-+	if (0) /* make sure the label looks used to the compiler */	\
++	if (!__wasm_kernel_nofault_ok(dst, sizeof(type)))		\
 +		goto err_label;						\
++	put_unaligned(*((type *)src), (type *)(dst));			\
 +} while (0)
 +
 +#include <asm-generic/uaccess.h>
