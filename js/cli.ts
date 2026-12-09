@@ -916,6 +916,8 @@ if (runCmd) {
 	});
 } else if (!process.stdin.isTTY) {
 	process.stdin.on("data", (d: Buffer) => vm.write(new Uint8Array(d)));
+	// Two Ctrl-Ds also finish a last line without a newline on the guest console.
+	if (image) process.stdin.once("end", () => vm.write("\x04\x04"));
 }
 
 // --run: start the command once kwtty answers (spawn() retries while the
