@@ -202,7 +202,8 @@ function launcher(config: Record<string, unknown>, command: string[]): string {
 	if (!argv.length) argv.push("/bin/sh");
 	if (!argv[0]) throw new Error("empty Docker image command");
 	const bb = "/run/unkernel/busybox";
-	const run = user ? ["/run/unkernel/kwbox", "image-user", user, ...argv] : [bb, "sh", "-c", 'exec "$@"', "sh", ...argv];
+	// setpriv without options execs directly, preserving the image's environment.
+	const run = user ? ["/run/unkernel/kwbox", "image-user", user, ...argv] : [bb, "setpriv", "--", ...argv];
 	return `set -e
 b=${bb}
 if [ -s /run/unkernel/resolv.conf ]; then
