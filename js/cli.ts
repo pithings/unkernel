@@ -829,6 +829,8 @@ if (interactive) {
 	});
 } else if (!process.stdin.isTTY) {
 	process.stdin.on("data", (d: Buffer) => vm.write(new Uint8Array(d)));
+	// Two Ctrl-Ds also finish a last line without a newline on the guest console.
+	if (image) process.stdin.once("end", () => vm.write("\x04\x04"));
 }
 
 // {save=FILE}, {suspend=FILE}: snapshot the running machine into FILE
