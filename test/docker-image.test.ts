@@ -2,12 +2,13 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import test, { after } from "node:test";
+import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { prepareDockerImage } from "../js/node/docker-image.ts";
 import { readMetadata, readTar, wholeFile } from "../js/node/image-tar.ts";
@@ -57,11 +58,11 @@ function tar(entries: [name: string, data: Buffer | string, type?: string, targe
 	return Buffer.concat([...chunks, Buffer.alloc(1024)]);
 }
 
-function archive(...images: { layers: Buffer[]; tag?: string | null; architecture?: string; entrypoint?: string[] }[]): Buffer {
+function archive(...images: { layers: Buffer[]; tag?: string | null; architecture?: string; entrypoint?: string[]; env?: string[] }[]): Buffer {
 	const entries: [string, Buffer | string][] = [];
-	const manifest = images.map(({ layers, tag = "sample:latest", architecture = "arm64", entrypoint = ["/bin/app"] }, index) => {
+	const manifest = images.map(({ layers, tag = "sample:latest", architecture = "arm64", entrypoint = ["/bin/app"], env }, index) => {
 		const Config = `config${index}.json`;
-		const config = { os: "linux", architecture, config: { Entrypoint: entrypoint, Cmd: [tag ?? "untagged"], WorkingDir: "/work" } };
+		const config = { os: "linux", architecture, config: { Entrypoint: entrypoint, Cmd: [tag ?? "untagged"], WorkingDir: "/work", Env: env } };
 		const files: [string, Buffer][] = layers.map((layer, i) => [`image${index}/layer${i}.tar`, layer]);
 		entries.push([Config, JSON.stringify(config)], ...files);
 		return { Config, RepoTags: tag ? [tag] : null, Layers: files.map(([name]) => name) };
@@ -106,6 +107,35 @@ test("Docker image exit records survive split console output", async () => {
 	for (const byte of consoleBytes) output.write(Uint8Array.of(byte), collect);
 	assert.equal(output.finish(collect), 42);
 	assert.deepEqual(Buffer.concat(forwarded), Buffer.concat([before, after]));
+});
+
+const kernel = process.env.UNKERNEL_TEST_BASE_KERNEL ?? fileURLToPath(new URL("../js/unkernel.wasm", import.meta.url));
+const formatter = oldMkfs || "mkfs.erofs";
+const noImageBoot = !existsSync(kernel) ? "build the base bundle with kernel/build.sh base"
+	: spawnSync(formatter, ["-V"]).status !== 0 ? "mkfs.erofs is unavailable" : false;
+const cli = fileURLToPath(new URL("../js/cli.ts", import.meta.url));
+const busybox = "/run/unkernel/busybox";
+const imageFlags = [cli, "--kernel", kernel, "--no-vsock", "--timeout", "15"];
+
+test("Docker image CLI preserves explicit environment values on cold and cached boots", { skip: noImageBoot }, () => {
+	const path = join(temp, "env.tar");
+	const env = ["PWD=/image/pwd", "SHLVL=9", "HOME=/image/home", "PATH=/opt/bin:/bin", "EMPTY=", "VALUE=a=b 'quoted' $literal\nnext"];
+	writeFileSync(path, archive({ layers: [], entrypoint: [], env }));
+	for (const cache of ["built", "using cached"]) {
+		// Use the guest console so this test also runs without the CLI's stdio pipes.
+		const result = spawnSync(process.execPath, [...imageFlags, "--input", "{0}", "--image-tar", path, "--", busybox, "env", "-0"], {
+			env: { ...process.env, UNKERNEL_MKFS_EROFS: formatter, UNKERNEL_TEST_HOST_ONLY: "host" }, timeout: 20000,
+		});
+		assert.ifError(result.error);
+		const stderr = result.stderr.toString("utf8");
+		assert.equal(result.status, 0, stderr);
+		assert.ok(stderr.includes(`${cache} image root disk`), stderr);
+		const output = `\n${result.stdout.toString("utf8").replaceAll("\r\n", "\n")}`;
+		for (const value of env) {
+			assert.ok(output.includes(`\0${value}\0`) || output.includes(`\n${value}\0`), JSON.stringify(output.slice(-800)));
+		}
+		assert.ok(!output.includes("UNKERNEL_TEST_HOST_ONLY=host\0"));
+	}
 });
 
 test("Docker save layers keep hard links and apply whiteouts only to lower layers", async () => {
