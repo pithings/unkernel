@@ -2597,6 +2597,19 @@ pub fn Jit(comptime I: type) type {
             e.close();
         }
 
+        /// Leave from a checked entry with pc = `pc` and `code_done_stop`. Every
+        /// branch into a checked entry (`toMember`, `transferV2`) already synced
+        /// ISA state, whereas `e.x` still holds the previous member's emission
+        /// state until `emitMember` calls `I.beginMember`, so this must not call
+        /// `I.sync`.
+        fn stopExit(e: *Emit, pc: u64) void {
+            e.k64(pc);
+            e.set(I.l_npc);
+            e.k64(code_done_stop);
+            e.set(I.l_code);
+            e.brExit();
+        }
+
         /// Member m's checked entry (see above): checks, charge, then fall through
         /// into m; or return to `run` with pc = m's start.
         fn checkedEntry(e: *Emit, rg: *Region, m: usize) void {
@@ -2611,8 +2624,7 @@ pub fn Jit(comptime I: type) type {
             e.op(W.i32_or);
             e.open(W.@"if", W.void_t);
             e.statInc(Jx.region_stop);
-            e.exit(b.pc, code_done_stop);
-            e.brExit();
+            stopExit(e, b.pc);
             e.close();
             // At the first entry into m in this run of the function (l_g, the
             // members checked so far; compiled code changes no block and no
@@ -2650,8 +2662,7 @@ pub fn Jit(comptime I: type) type {
             e.op(W.i32_or);
             e.open(W.@"if", W.void_t);
             e.statInc(Jx.region_stale);
-            e.exit(b.pc, code_done_stop);
-            e.brExit();
+            stopExit(e, b.pc);
             e.close();
             e.get(l_g);
             e.k64(bit);
