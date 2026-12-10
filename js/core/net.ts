@@ -41,7 +41,7 @@
 // set; the tunnel then routes everything beyond the stack's own ranges)
 // no name does: the others (but AAAA) are forwarded as they are through
 // the tunnel to its DNS servers, and fail (SERVFAIL) while it has none;
-// the backends' name addresses (198.18.0.0/15, 198.51.100.0/24) handed
+// the backends' name addresses (198.18.0.0/15, 198.51.100.0/24, 192.0.2.0/24) handed
 // out before are refused then.
 //
 // Not implemented: IPv6, IP fragments (so no datagram larger than the MTU
@@ -113,6 +113,11 @@ export interface NetDatagramSocket {
  *     answer. A hook for other backends: directBackend() and wispBackend()
  *     have none, and without it the guest's echo requests to hosts beyond
  *     the gateway get ICMP "administratively prohibited"
+ *   attachGuest(exec) (optional): createKernel() calls it once the guest
+ *     runs (inline mode), with a way to run shell scripts in the guest as
+ *     root (without vsock, an exec that rejects); a backend that needs the
+ *     guest set up (tlsIntercept installs its CA) does that there. Wrappers
+ *     pass it to their inner backend
  *   close() (optional) drops every connection and the transport
  */
 export interface NetBackend {
@@ -120,8 +125,12 @@ export interface NetBackend {
 	udp?(addr: { host: string; port: number }, ev: NetDatagramEvents): NetDatagramSocket;
 	lookup(name: string): Promise<string[]>;
 	ping?(host: string, timeoutMs: number): Promise<boolean>;
+	attachGuest?(exec: NetGuestExec): void;
 	close?(): void;
 }
+
+/** Runs a shell script as root in the guest (kwtty, `sh -c`); resolves with its exit code and output. */
+export type NetGuestExec = (script: string, signal: AbortSignal) => Promise<{ exitCode: number | null; stdout: string; stderr: string }>;
 
 /**
  * A layer-3 tunnel beside the backend (e.g. a Tailscale node, loaded only
@@ -669,12 +678,12 @@ export class NetStack implements NetDevice {
 	 * gateway, DNS and the guest; with hostLoopback the gateway is the
 	 * host), 0/8, loopback, multicast and above, Tailscale's resolver
 	 * address, and the backends' name ranges (Wisp's 198.18.0.0/15,
-	 * fetchRoutes' 198.51.100.0/24). None goes into a tunnel or comes out
-	 * of one.
+	 * fetchRoutes' 198.51.100.0/24, tlsIntercept's 192.0.2.0/24). None goes
+	 * into a tunnel or comes out of one.
 	 */
 	ownRange(ip: number): boolean {
 		return ((ip & this.mask) >>> 0) === this.net || ip >>> 24 === 0 || ip >>> 24 === 127 || ip >>> 28 >= 14
-			|| ip === QUAD100 || ip >>> 17 === 0x6309 || ip >>> 8 === 0xc63364;
+			|| ip === QUAD100 || ip >>> 17 === 0x6309 || ip >>> 8 === 0xc63364 || ip >>> 8 === 0xc00002;
 	}
 
 	backendHost(ip: number): string | null {

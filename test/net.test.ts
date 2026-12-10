@@ -269,6 +269,23 @@ test("fetchRoutes: TCP to a routed name on another port goes to the inner backen
 	assert.match(err!.message, /serves port 80 only/);
 });
 
+test("fetchRoutes: a function route's Response with a Content-Encoding (a fetch() answer wrapped in a new Response) goes out chunked, not with the coded length", async () => {
+	const fr = fetchRoutes(undefined, {
+		"mirror.test": () => new Response("decoded body", { headers: { "content-encoding": "gzip", "content-length": "99" } }),
+	});
+	const [routed] = await fr.lookup("mirror.test");
+	let text = "";
+	let closed = false;
+	const c = fr.connect({ host: routed!, port: 80 }, {
+		onConnect() {}, onData: (d) => { text += new TextDecoder().decode(d); }, onEnd() {}, onDrain() {}, onClose: () => { closed = true; },
+	});
+	c.write(new TextEncoder().encode("GET /x HTTP/1.1\r\nHost: mirror.test\r\nConnection: close\r\n\r\n"));
+	await until(() => closed);
+	assert.match(text, /^HTTP\/1\.1 200 OK\r\nTransfer-Encoding: chunked\r\n/);
+	assert.doesNotMatch(text, /Content-Length/i);
+	assert.match(text, /\r\n\r\nc\r\ndecoded body\r\n0\r\n\r\n$/);
+});
+
 test("UDP flows that fail the same way are logged once", () => {
 	const logs: string[] = [];
 	const backend: Partial<NetBackend> = { udp(_a, ev) { ev.onClose(new Error("down")); return { send() {}, close() {} }; } };

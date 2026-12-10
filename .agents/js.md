@@ -2386,8 +2386,69 @@ parts that are easy to get wrong.
   `connectByName` (default off: it would change where connections to
   /etc/hosts entries, pinned addresses or the `hostLoopback` gateway go)
   `inner` gets the sniffed name instead of the address. `lookup`, `ping`
-  (when `inner` has one) and `close` go to `inner`. The policy is a
-  function, so the worker's `net` spec cannot carry it.
+  (when `inner` has one), `attachGuest` and `close` go to `inner`. The
+  policy is a function, so the worker's `net` spec cannot carry it.
+- `tlsIntercept(inner, opts)` (`net-tls.ts`; experimental, off unless
+  used, nothing in the default path imports it) is the TLS server for the
+  guest's connections to chosen names, so the host reads their HTTP: on
+  `ports` (443) it holds the guest's bytes until the ClientHello is in
+  (`sniffTls`), then decides from the SNI before any byte goes back:
+  `hosts` (names it alone serves, resolved to 192.0.2.0/24, an `ownRange`
+  of NetStack) and names `intercept` lists or approves are intercepted
+  when the guest trusts the CA and `negotiate()` (`tls-server.ts`) can
+  answer the ClientHello; anything else is replayed to `inner` as
+  `policyBackend` does (a TLS 1.2-only client, ALPN without http/1.1, no
+  common group, no SNI). Each decrypted request goes to the caller's
+  `handler`, which is required (a `TypeError` at construction when
+  `intercept` or `hosts` is given without one): there is no built-in
+  answer, and what reaches the real origin, if anything, is the handler's
+  choice. A handler that throws, rejects or returns no `Response` is a 502
+  with the reason, on a connection that goes on. `tls-server.ts` is TLS 1.3 only on
+  WebCrypto (AES-GCM, X25519 where WebCrypto has it, else P-256, with
+  HelloRetryRequest; ECDSA P-256; KeyUpdate; no PSK, tickets or 0-RTT);
+  WebCrypto is asynchronous, so each connection runs on two promise chains
+  and a record's keys and sequence number are taken when it is queued.
+  `tls-cert.ts` writes the DER (the CA's key non-extractable by default, a
+  leaf per name cached until a day before its 7 days end). The plaintext
+  side is `httpServe()` (`net-fetch.ts`, shared with `fetchRoutes`, which
+  runs it with `maxBody: 0`: GET and HEAD only; it parses at most 16 requests, or `maxBody` bytes of their bodies, ahead of the one being answered, and the rest waits in `buffered`, which closes the guest's window). The TLS server pauses the plaintext side while more than 256 KiB wait for encryption (WebCrypto is asynchronous, so NetStack's pause() alone would not hold it). A `Host` or absolute-form target naming another host than the SNI is a 421.
+- The CA reaches the guest through `NetBackend.attachGuest(exec)`, which
+  createKernel calls (inline mode, after `commands`) with `exec` as root
+  through kwtty (without vsock, an `exec` that rejects, so `ready`
+  rejects); wrappers forward it. tlsIntercept's script writes the CA to
+  `/usr/local/share/ca-certificates/unkernel.crt` (the one copy, replaced
+  at each install) and replaces a block between `# kw-ca:` lines at the
+  end of `/etc/ssl/certs/ca-certificates.crt`, the same on every image.
+  It never runs `update-ca-certificates` (about 4 s in the Debian guest,
+  for `openssl rehash`), so the CA has no hash link in `/etc/ssl/certs`
+  until the guest runs the tool, which then finds the .crt and puts it in
+  the bundle unmarked. The script takes that state as it is: nothing is
+  written when the .crt and the bundle hold this CA already; with a new
+  CA it removes the tool's `unkernel.pem` (the old hash link then leads
+  nowhere, and the tool's next run rehashes) and, with awk, an unmarked
+  copy of the old or new CA from the bundle (only when there is one:
+  busybox awk takes 0.4 s on Alpine's bundle). It writes
+  `/etc/profile.d/kw-ca.sh`, which sets NODE_EXTRA_CA_CERTS (the .crt) and
+  REQUESTS_CA_BUNDLE (the bundle) while the .crt exists. All of it stays
+  on the root, so on a data disk (the upper layer: the .crt, the bundle,
+  the profile script), at most one CA. With the default CA, whose key is
+  non-extractable and lives only in the host's process, a CA left behind
+  trusts nothing anyone can sign with; a caller's `ca` or an extractable
+  one stays trusted by that disk after the feature is off. The bundle
+  copied up hides a newer image's bundle after an image change
+  (data-disk.md), even with the feature on, until `update-ca-certificates`
+  runs (the image's bundle is at `/run/kw-lower/kw/distro/etc/ssl/certs`
+  if a rebuild from it is ever wanted). Attach to armed: about 0.35 s on
+  Debian and Alpine, 30 ms with the same CA again (2026-12-02). Until the
+  script succeeded (`ready`, `status.armed`) every connection passes
+  through and `hosts` are refused. Worker mode refuses a backend object,
+  so it does not work there. Tests: `test/net-tls.test.ts` (in `pnpm
+  test:net`; Node's TLS client, openssl and curl, the install script
+  under a scratch root) and `test/net-tls-distro.test.ts` (`pnpm
+  test:net-tls-distro`: Alpine and Debian, two boots on one data disk
+  with `update-ca-certificates` between them; `UNKERNEL_TEST_ONLINE=1`
+  adds apk and apt over https, answered by a handler in the test that
+  calls `fetch()`).
 - Not implemented: IPv6, IP fragments, ICMP other than echo, SACK,
   timestamps and inbound connections and datagrams (except from a
   tunnel's peers: `NetSpec.tailscale`; the guest then gets the tailnet

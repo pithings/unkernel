@@ -432,6 +432,7 @@ export function policyBackend(inner: NetBackend, policy: NetPolicy, opts: Policy
 			});
 		},
 		...(innerPing && { ping: innerPing }),
+		...(inner.attachGuest && { attachGuest: inner.attachGuest.bind(inner) }),
 		close() {
 			for (const abort of [...waiting]) abort();
 			inner.close?.();

@@ -13,7 +13,7 @@ export type { OpfsDiskDir, OpfsDiskOptions, OpfsDiskStats, OpfsFormat, OpfsHeade
 export { KWSPARSE_MAGIC, decodeKwsparse, encodeKwsparse, gunzipIfNeeded, gzipBlob, isZeroBlock, kwsparseHeader, readKwsparse } from "./kwsparse.ts";
 export type { KwsparseImage } from "./kwsparse.ts";
 export { NetStack, ip4, ip4str } from "./net.ts";
-export type { NetBackend, NetConnection, NetConnectionEvents, NetStackOptions, NetStats, NetTunnel, NetTunnelResolver } from "./net.ts";
+export type { NetBackend, NetConnection, NetConnectionEvents, NetGuestExec, NetStackOptions, NetStats, NetTunnel, NetTunnelResolver } from "./net.ts";
 export { RemoteTunnel, TUNNEL_MTU } from "./net-tunnel.ts";
 export type { NetTunnelConfig, NetTunnelStats } from "./net-tunnel.ts";
 // Tailscale: types only here; the client is imported on demand (its own chunk).
@@ -25,6 +25,11 @@ export { fetchRoutes } from "./net-fetch.ts";
 export type { FetchRoute, FetchRoutesBackend, FetchRoutesOptions } from "./net-fetch.ts";
 export { policyBackend } from "./net-policy.ts";
 export type { NetPolicy, NetPolicyInfo, NetPolicyVerdict, PolicyBackend, PolicyBackendOptions, SniffProtocol } from "./net-policy.ts";
+// Experimental: TLS interception for chosen names (its own TLS 1.3 server and CA).
+export { tlsIntercept } from "./net-tls.ts";
+export type { TlsInterceptBackend, TlsInterceptHandler, TlsInterceptInfo, TlsInterceptOptions, TlsInterceptStatus, TlsRequestInfo } from "./net-tls.ts";
+export { generateTlsCa } from "./tls-cert.ts";
+export type { GenerateTlsCaOptions, GeneratedTlsCa, TlsCa } from "./tls-cert.ts";
 export { ANSI, ConsoleRouter, IMPORTANT, KSTAMP } from "./console.ts";
 export type { ConsoleRouterOptions, KernelLineInfo } from "./console.ts";
 export { checkJspi, checkSupport } from "./support.ts";
