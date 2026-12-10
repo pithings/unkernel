@@ -256,6 +256,24 @@ test "a64 run: illegal, breakpoint, misaligned pc, interrupt polling" {
     m.cpu.irq_pending = null;
 }
 
+test "a64 run: indirect branches ignore the top byte of their target" {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    m.code(0x10000, &.{0xd420_0000}); // brk #0
+    // br x2, blr x2, ret x2 to 0x10000 with bit 60 set, as OCaml 5 marks
+    // a scanned return address.
+    const branches = [_]u32{ 0xd61f_0040, 0xd63f_0040, 0xd65f_0040 };
+    for (branches, 0..) |inst, i| {
+        const va = 0x11000 + 0x1000 * @as(u64, i);
+        m.code(va, &.{inst});
+        m.regs.pc = va;
+        m.regs.x[2] = 0x1000_0000_0001_0000;
+        try t.expectEqual(@as(u32, mach.EV_BREAKPOINT), m.run(10));
+        try t.expectEqual(@as(u64, 0x10000), m.regs.pc);
+        if (i == 1) try t.expectEqual(va + 4, m.regs.x[30]);
+    }
+}
+
 test "a64 run: faults are precise (pair store across a page end, writeback, loads)" {
     var m = try Machine.init(t.allocator);
     defer m.deinit();

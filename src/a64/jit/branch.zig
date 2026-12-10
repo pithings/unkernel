@@ -159,6 +159,11 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
             jit.sync(e);
             // The target first: BLR X30 jumps to the old x30.
             cm.get(e, o.b);
+            // c.untag: the top byte copies bit 55.
+            e.k64(8);
+            e.op(W.i64_shl);
+            e.k64(8);
+            e.op(W.i64_shr_s);
             e.set(cm.l_npc);
             if (o.h == .blr) {
                 e.k64(at.b.end_pc);
@@ -593,6 +598,23 @@ fn forms(p: *Pair, c: CondB, regs0: Regs, is_taken: bool) !void {
     p.load(&big, &.{});
     try tt.expectEqual(@as(u32, if (is_taken) mach.EV_BUDGET else mach.EV_SYSCALL), try p.go(regs, 1001));
     if (is_taken and jc.enabled) try tt.expect(regionFormed(&p.m[0]));
+}
+
+test "a64 jit branch: indirect targets ignore their top byte" {
+    var p = try Pair.init();
+    defer p.deinit();
+    // BR, BLR and RET to 0x20010 with a tag in the top byte, as OCaml 5
+    // marks a scanned return address with bit 60; SVC there.
+    for ([_]u32{ encBr(20), encBlr(20), encRet(20) }) |inst| {
+        p.load(&.{inst}, &.{});
+        for ([_]u64{ 0x1000_0000_0002_0010, 0xff00_0000_0002_0010 }) |t| {
+            var regs: Regs = .{};
+            regs.pc = 0x10000;
+            regs.x[20] = t;
+            try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(regs, 1000));
+            try tt.expectEqual(@as(u64, 0x20014), p.m[0].regs.pc);
+        }
+    }
 }
 
 test "a64 jit branch: B.cond, every condition against every NZCV value" {

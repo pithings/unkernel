@@ -424,7 +424,7 @@ MTE, PAC, BTI, GCS or POE.
   1 << 48 (256 TiB), arm64's 48-bit VA: all four levels' index bits, with
   no sign-extended upper half (kwemu faults any address at or above
   1 << 48), so large reservations such as .NET's 256 GiB GC regions range
-  and Ladybird's 4 TiB GC cage fit. kwemu has no top-byte-ignore, so tagged pointers fault (SIGSEGV),
+  and Ladybird's 4 TiB GC cage fit. kwemu ignores the top byte of branch targets only, as TBI0 would, so tagged data pointers fault (SIGSEGV),
   and there is no tagged address ABI (`PR_SET_TAGGED_ADDR_CTRL`).
   Randomisation is Linux's default (`randomize_va_space` 2); the base's
   `/init` turns it off unless `kw.aslr=1` (kernel/guest.md). Without it
