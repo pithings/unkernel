@@ -105,12 +105,13 @@ pub fn breakpoint(s: St, inst: u32) Exit {
     return .trap;
 }
 
-/// The address an indirect branch to `target` reaches. Linux sets
-/// TCR_EL1.TBI0, so bits 63:56 become copies of bit 55, the top byte
-/// ignored as hardware does. OCaml 5 marks scanned return addresses
-/// with bit 60 and returns through them.
+/// The address a branch to `target` reaches (AArch64.BranchAddr). Linux
+/// sets TCR_EL1.TBI0 and clears TBI1, so the top byte of an address whose
+/// bit 55 is clear reads as zero, and an address whose bit 55 is set is
+/// kept whole, as Linux's untagged_addr() does. OCaml 5 marks scanned
+/// return addresses with bit 60 and returns through them.
 pub inline fn untag(target: u64) u64 {
-    return @bitCast(@as(i64, @bitCast(target << 8)) >> 8);
+    return target & @as(u64, @bitCast(@as(i64, @bitCast(target << 8)) >> 8));
 }
 
 /// A taken branch to `target`.
