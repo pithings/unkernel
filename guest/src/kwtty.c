@@ -69,7 +69,8 @@
  *                            and STDERR; bit 1: CONNECT; bit 2: USER; bit 3:
  *                            DETACH, ATTACH and REPLAY), u32 program pid
  *                            (0 with CONNECT), u32 pts number (0xffffffff
- *                            with PIPES or CONNECT)
+ *                            with PIPES or CONNECT), then on ATTACH a u32
+ *                            byte count of replay before live output
  *                  2 DATA    bytes from the pty, or stdout
  *                  4 EXIT    u8 how (0 exited, 1 signal), u8 exit status or
  *                            signal number, u8 core dumped
@@ -1273,7 +1274,7 @@ static void attach(int fd, const unsigned char *msg)
 		.ws_row = get16(msg), .ws_col = get16(msg + 2),
 		.ws_xpixel = get16(msg + 4), .ws_ypixel = get16(msg + 6),
 	};
-	unsigned char opened[14];
+	unsigned char opened[18];
 
 	if (x.s >= 0)
 		close(x.s);	/* another connection had it: it ends, its host sees the session lost */
@@ -1292,6 +1293,7 @@ static void attach(int fd, const unsigned char *msg)
 	put32(opened + 2, FEATURES);
 	put32(opened + 6, x.pid);
 	put32(opened + 10, x.pts);
+	put32(opened + 14, x.rplen);
 	queue(T_OPENED, opened, sizeof(opened));
 }
 

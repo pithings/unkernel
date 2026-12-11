@@ -2233,8 +2233,10 @@ deletes it: the fresh boot changes the disk; autosuspend.ts
   the alternate screen: its last full draw in the replay is what shows).
   The guest keeps a detached session for 60 s; one gone by then gives a
   tty N terminal a new shell with a gray line saying so, and an app's
-  terminal shows that it ended; a record without terminals reopens none. Not yet
-  checked in a browser (the SDK side: `test/api.test.ts`). Network
+  terminal shows that it ended; a record without terminals reopens none.
+  The `term-resume` scenario in `web/test/terminals.mjs` checks that the console
+  and reattached sessions redraw without answering saved queries a second time
+  (the SDK side: `test/api.test.ts`). Network
   connections do not survive (their TCP ends are reset), nor do
   `vm.exec()` pipes. A guest server keeps running and listening, but
   its connections from the old page (the preview's requests) are reset. The
