@@ -35,8 +35,8 @@ pub const Event = extern struct {
 const page_shift = 12;
 const page_size: u64 = 1 << page_shift;
 const page_mask: u64 = page_size - 1;
-/// Exec TLB sets.
-const tlb_bits = 8;
+/// Exec TLB sets (2048 sets x 2 ways = 4096 code pages = 16 MiB).
+const tlb_bits = 11;
 const tlb_n = 1 << tlb_bits;
 /// Data TLB entries (read and write each). The JIT derives its index mask
 /// from the array length.
@@ -47,9 +47,12 @@ pub const dtlb_n = 1 << dtlb_bits;
 /// is one of the logged ones, so `flushAll` (every context switch) visits
 /// only those instead of 2 * dtlb_n entries.
 const dlog_len = 256;
+const xlog_len = 256;
 /// The fill log: entry = TLB index | 0x8000 for the write TLB; `n` counts
 /// fills up to dlog_len + 1 (overflowed: the whole TLBs must be cleared).
 const DLog = extern struct { n: u64, e: [dlog_len]u16 };
+/// Exec-TLB fill log: set indices filled since the last `flushAll`.
+const XLog = extern struct { n: u64, e: [xlog_len]u16 };
 /// A reverse map from host page to the valid write-TLB entries that map it,
 /// so that `markCode` (a page gets its first marked chunk: about 40K times
 /// per run of npm --version, most of them again after nursery resets) and
@@ -141,7 +144,13 @@ const nblocks = block_ways * nsets;
 /// compiled (`tenure`). A full nursery is reset without touching compiled
 /// code (`resetNursery`); the tenured part is a ring whose oldest blocks
 /// make room (their code is dropped).
-const nops = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops;
+const nops = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops - xtlb_extra_ops;
+/// Ops given up for expanding `tlb_x` beyond 256 sets + `XLog` so `KW_CPU_SIZE`
+/// stays unchanged.
+const xtlb_extra_ops = blk: {
+    const extra: usize = 2 * (tlb_n - 256) * @sizeOf(XTlb) + @sizeOf(XLog);
+    break :blk (extra + 16 * 1024 - 1) / (16 * 1024) * 1024;
+};
 /// Ops given up for the JIT transfer cache (`jc.xfer_n` 16-byte entries + log + page filter)
 /// so `KW_CPU_SIZE` stays unchanged.
 const xfer_extra_ops = if (jc.enabled) jc.xfer_n + 64 else 0;
@@ -357,6 +366,7 @@ const Priv = extern struct {
     tlb_r: [dtlb_n]Tlb,
     tlb_w: [dtlb_n]Tlb,
     dlog: DLog,
+    xlog: XLog,
     wrmap: WRmap,
     tlb_x: [2 * tlb_n]XTlb,
     marks: [nmarks]Mark,
@@ -437,11 +447,23 @@ pub const Cpu = extern struct {
             for (0..dtlb_n) |i| h[i] = 0;
         }
         d.n = 0;
-        const x: [*]volatile XTlb = &self.priv.tlb_x;
-        for (0..2 * tlb_n) |i| {
-            x[i].tag = invalid_tag;
-            x[i].gen = 0;
+        const xl = &self.priv.xlog;
+        if (xl.n <= xlog_len) {
+            for (xl.e[0..@intCast(xl.n)]) |si| {
+                const s: usize = si;
+                self.priv.tlb_x[2 * s].tag = invalid_tag;
+                self.priv.tlb_x[2 * s].gen = 0;
+                self.priv.tlb_x[2 * s + 1].tag = invalid_tag;
+                self.priv.tlb_x[2 * s + 1].gen = 0;
+            }
+        } else {
+            const x: [*]volatile XTlb = &self.priv.tlb_x;
+            for (0..2 * tlb_n) |i| {
+                x[i].tag = invalid_tag;
+                x[i].gen = 0;
+            }
         }
+        xl.n = 0;
         if (jc.enabled) jc.clearXfer(self);
         if (rmap_check) self.rmapCheck();
     }
@@ -627,6 +649,11 @@ pub const Cpu = extern struct {
                 const x = self.priv.tlb_x[2 * i ..][0..2];
                 if (x[0].tag != invalid_tag) x[1] = x[0];
                 x[0] = .{ .tag = vpn, .add = add, .gen = self.newGen() };
+                const xl = &self.priv.xlog;
+                if (xl.n < xlog_len) {
+                    xl.e[@intCast(xl.n)] = @intCast(i);
+                    xl.n += 1;
+                } else xl.n = xlog_len + 1;
             },
         }
         return host;
@@ -1274,6 +1301,7 @@ pub fn cpuInit(cpu: *Cpu) void {
     cpu.priv.nursery = nops - ten_default;
     cpu.priv.ten_mask = ten_default - 1;
     cpu.priv.dlog.n = dlog_len + 1; // every entry may hold anything
+    cpu.priv.xlog.n = xlog_len + 1;
     cpu.flushAll();
     cpu.resetCache();
     if (jc.enabled) jc.init(cpu);
