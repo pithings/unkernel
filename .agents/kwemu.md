@@ -220,9 +220,11 @@ is a `loop` over a `br_table` with two entries per member: its checked
 entry, which falls through into the member, and the member itself (only
 for the member `run` entered). A member that leaves towards a member
 (terminator, side exit, or an indirect branch whose target matches a
-member's pc) sets the index and branches to the loop; other exits return
-to `run`, or enter the next module themselves (Chaining). `cpu.jit.cur`
-names the member a region left from.
+member's pc) branches directly to a later member's checked entry in the
+same function or uses the dispatch loop for an earlier member. A self-edge
+uses the member's own loop. In v2, edges between clusters call the target
+cluster. Other exits return to `run` or enter the next module (Chaining).
+`cpu.jit.cur` names the member a region left from.
 
 - **Home and guest members.** A block's state word names one region, its
   home (`compiled | member << 16 | pool entry`), and `run` enters it only
@@ -279,9 +281,8 @@ names the member a region left from.
   Then it charges m. An
   indirect branch to the start of the running member tests only `jl` and
   `*irqp`. A failed check returns "done" with pc = m's start, and `run`
-  looks m up. The checks exist once per member, and a branch site is 6
-  bytes (an indirect target 18); inline checks per site would be 40% of
-  module bytes in apk (riscv64 guest).
+  looks m up. The checks exist once per member; inline checks per site
+  would be 40% of module bytes in apk (riscv64 guest).
 - **Register file.** The prologue loads the union of the registers any
   member uses (the ISA's `blockUse`), the single epilogue writes back the
   union of those written. ISA state kept as emit-time knowledge (A64:

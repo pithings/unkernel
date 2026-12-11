@@ -898,14 +898,14 @@ pub const Error = error{ Unsupported, Overflow };
 // stay in wasm locals across the whole region: a member that leaves through
 // its terminator (an indirect jump compares its target against every
 // member's pc) or a side exit towards a member (itself included) continues
-// there inside the module, through a `loop` over a `br_table`. The table has
+// there inside the module. Its dispatch loop has a `br_table` with
 // two entries per member: its checked entry (the checks below, then the
 // member) and the member itself (only for the member `run` entered; an
 // indirect jump to the start of the member being run continues in the
-// member's own loop). A branch site only sets the index and branches to the
-// loop, so a module carries the checks once per member, not once per branch
-// site and target. Only exits to other pcs, hand-backs and stops return to
-// `run`.
+// member's own loop). A branch to a later member reaches its checked entry
+// directly; a branch to an earlier one selects its checked entry through
+// the dispatch loop. Only exits to other pcs, hand-backs and stops return
+// to `run`.
 //
 // Home and guest members: a block's `st` names one region, its home, and
 // `run` enters the block only through that module. A region may also hold
@@ -914,8 +914,8 @@ pub const Error = error{ Unsupported, Overflow };
 // still holds the same decode; the checks below do not look at `st`.
 //
 // Entering a member: `run` looked the entered block up, so it is valid
-// under its page's current exec-TLB fill. A branch to a member m (from any
-// member, m itself included) goes through m's checked entry:
+// under its page's current exec-TLB fill. A branch from another member to
+// member m goes through m's checked entry:
 //  - blocks[m].op is the op number m had when the module was emitted.
 //    Members' ops are in the tenured ring (kwemu.zig, `tenure`), numbered
 //    on for good, and a re-decode gives a block nursery ops (another
@@ -973,6 +973,8 @@ pub const Region = struct {
     /// Nesting levels of the dispatch loop and of the current member's loop.
     top: u32 = 0,
     self: u32 = 0,
+    /// Nesting level of each block whose end leads to checkedEntry.
+    checked: [max_members]u32 = undefined,
     /// v2 (`emitRegionV2` sets them): per member, its cluster (function 1 +
     /// cluster holds it) and its position in that function's `br_table`.
     cl: [max_members]u8 = undefined,
@@ -1461,12 +1463,17 @@ pub fn Jit(comptime I: type) type {
                 }
                 if ((rg.block(t).pc ^ rg.block(rg.cur).pc) >> 12 != 0) e.statInc(Jx.region_cross);
                 if (e.v2 and rg.cl[t] != rg.cl[rg.cur]) return e.transferV2(rg, t);
-                e.k64(2 * @as(u64, if (e.v2) rg.pos[t] else t));
-                e.set(l_next);
+                const pos = if (e.v2) rg.pos[t] else t;
+                const cur_pos = if (e.v2) rg.pos[rg.cur] else rg.cur;
+                const target = if (pos > cur_pos) rg.checked[t] else back: {
+                    e.k64(2 * @as(u64, pos));
+                    e.set(l_next);
+                    break :back rg.top;
+                };
                 e.site = 2;
                 I.sync(e);
                 e.op(W.br);
-                e.uleb(e.nest - rg.top);
+                e.uleb(e.nest - target);
             }
 
             /// Code ran that may have changed blocks or exec-TLB entries (an
@@ -2600,7 +2607,11 @@ pub fn Jit(comptime I: type) type {
             const k = list.len;
             e.open(W.loop, W.void_t);
             rg.top = e.nest;
-            for (0..2 * k) |_| e.open(W.block, W.void_t);
+            for (0..k) |i| {
+                e.open(W.block, W.void_t); // member body
+                e.open(W.block, W.void_t); // checked entry
+                rg.checked[list[k - 1 - i]] = e.nest;
+            }
             e.get(l_next);
             e.op(W.i32_wrap);
             e.op(W.br_table);

@@ -469,6 +469,62 @@ test "a64 jit: two blocks on two pages that branch to each other form a region" 
     };
 }
 
+test "a64 jit: a forward branch checks a remapped member before running it" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const from = 0x10000;
+    const to = 0x20000;
+    m.code(to, &.{ movz_x0_1, b(to + 4, from) });
+    m.code(from, &.{ movz_x1_5, b(from + 4, to) });
+
+    // Decode the target first so the eager compile at 'from' includes it.
+    const target = try m.cpu.lookupIn(tier.Blocks, to);
+    try t.expectEqual(@as(u32, mach.EV_BUDGET), m.run(4));
+    const source = try m.cpu.lookupIn(tier.Blocks, from);
+    try t.expect(jc.slotOf(source) != 0);
+    try t.expectEqual(jc.slotOf(source), jc.slotOf(target));
+    try t.expect(jc.memberOf(source) < jc.memberOf(target));
+    try t.expectEqual(@as(u64, 1), jitStats(&m).entries);
+    try t.expectEqual(@as(u64, 1), m.regs.x[0]);
+
+    // The source revalidates at the same address. Its old region still
+    // contains the MOV #1, but the target's exec-TLB generation expired.
+    m.code(to, &.{ movz_x0_7, svc });
+    m.regs.pc = from;
+    const event = m.run(8);
+    try t.expectEqual(@as(u64, 7), m.regs.x[0]);
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), event);
+    try t.expectEqual(@as(u64, to + 8), m.regs.pc);
+    try t.expectEqual(@as(u64, 8), m.cpu.icount);
+}
+
+test "a64 jit: a forward region edge stops for a pending interrupt" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const from = 0x10000;
+    const to = 0x20000;
+    m.code(to, &.{ movz_x0_1, b(to + 4, from) });
+    m.code(from, &.{ movz_x1_5, b(from + 4, to) });
+    const target = try m.cpu.lookupIn(tier.Blocks, to);
+
+    // Interrupt the first compiled pass after run() has checked for IRQs.
+    var irq: u32 = 0;
+    m.cpu.irq_pending = &irq;
+    hook = .{ .irq = &irq };
+    defer hook = .{};
+    try t.expectEqual(@as(u32, mach.EV_INTERRUPT), m.run(100));
+    const source = try m.cpu.lookupIn(tier.Blocks, from);
+    try t.expect(jc.slotOf(source) != 0);
+    try t.expectEqual(jc.slotOf(source), jc.slotOf(target));
+    try t.expect(jc.memberOf(source) < jc.memberOf(target));
+    try t.expectEqual(@as(u64, 2), m.cpu.icount);
+    try t.expectEqual(@as(u64, to), m.regs.pc);
+    try t.expectEqual(@as(u64, 5), m.regs.x[1]); // source ran
+    try t.expectEqual(@as(u64, 0), m.regs.x[0]); // target did not
+}
+
 test "a64 jit: a flush asked for during a compile looks the block up again" {
     if (!jc.enabled) return error.SkipZigTest;
     var m = try Machine.init(t.allocator);
