@@ -19,7 +19,8 @@
 // js/web/wasi.ts; WorkerPool), posting it the compiled module. kwwasi sends
 // the file's identity first (size, dev, ino, mtime, ctime) and the bytes
 // only when asked: ModuleCache maps identities to modules compiled before,
-// for this machine. The program
+// for this machine. A guest reference is read by the same protocol and
+// selects a prepared module registered with this service. The program
 // runs there (wasi-program.ts) and hands kwwasi's requests to this side,
 // which writes them to the connection and hands the replies back: through
 // a SharedArrayBuffer per program where this thread can use one
@@ -71,11 +72,53 @@ export type { WasiFromProgram, WasiProgramEndpoint, WasiProgramPort, WasiToProgr
 /** The host port kwwasi connects to (guest/src/kwwasi.c KWWASI_PORT). */
 export const WASI_EXEC_PORT = 1021;
 
+const HOST_REFERENCE_NAME = "unkernel.host";
+const WASM_HEADER = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+const MAX_HOST_ID_BYTES = 96;
+const MAX_HOST_REFERENCE_BYTES = WASM_HEADER.length + 4 + HOST_REFERENCE_NAME.length + MAX_HOST_ID_BYTES;
+const hostIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._/+@-]{0,95}$/;
+
+/** A module prepared by this SDK, reusable across independent WASI services. */
+export interface PreparedWasiModule {
+	readonly [preparedModuleBrand]: true;
+}
+declare const preparedModuleBrand: unique symbol;
+const preparedModules = new WeakMap<PreparedWasiModule, Compiled & { bytes: number }>();
+
+/** A prepared host WASI module, or a promise for one still compiling. */
+export type WasiHostModule = PreparedWasiModule | PromiseLike<PreparedWasiModule>;
+/** Host modules registered with a WASI service, keyed by the exact ID in a guest reference. */
+export type WasiHostModules = ReadonlyMap<string, WasiHostModule> | Readonly<Record<string, WasiHostModule>>;
+
+/** Make a small WASM file to install as an executable in the guest image. */
+export function wasiHostReference(id: string): Uint8Array {
+	if (!hostIdPattern.test(id)) throw new TypeError("invalid host WASI module ID");
+	const name = utf8.encode(HOST_REFERENCE_NAME), key = utf8.encode(id);
+	return Uint8Array.of(...WASM_HEADER, 0, 2 + name.length + key.length, name.length, ...name, 1, ...key);
+}
+
+// A reference is exactly one small custom section, following the Wasm header.
+// All lengths are single-byte LEB128; the first payload byte is the format version.
+function hostReference(bytes: Uint8Array): string | undefined {
+	const nameAt = WASM_HEADER.length + 3;
+	if (bytes.length > MAX_HOST_REFERENCE_BYTES || !WASM_HEADER.every((byte, i) => bytes[i] === byte) ||
+		bytes[WASM_HEADER.length] !== 0 || bytes[nameAt - 1] !== HOST_REFERENCE_NAME.length ||
+		utf8d.decode(bytes.subarray(nameAt, nameAt + HOST_REFERENCE_NAME.length)) !== HOST_REFERENCE_NAME) return undefined;
+	const versionAt = nameAt + HOST_REFERENCE_NAME.length;
+	const id = utf8d.decode(bytes.subarray(versionAt + 1));
+	if (bytes[WASM_HEADER.length + 1] !== bytes.length - WASM_HEADER.length - 2 ||
+		bytes[versionAt] !== 1 || id.length !== bytes.length - versionAt - 1 ||
+		!hostIdPattern.test(id)) throw new Error("invalid host WASI module reference");
+	return id;
+}
+
 export interface WasiExecOptions {
 	/** The vsock port to listen on (default WASI_EXEC_PORT, 1021). */
 	port?: number;
-	/** The largest module accepted (default 256 MiB). */
+	/** The largest module accepted from either source (default 256 MiB). */
 	maxModuleBytes?: number;
+	/** Host modules available to this service, keyed by the exact ID in a guest reference. The service copies this table. */
+	hostModules?: WasiHostModules;
 	log?: (msg: string) => void;
 	/** Workers kept for the next program once theirs ended by itself (default 2). */
 	idleWorkers?: number;
@@ -117,8 +160,11 @@ export interface WasiExecStats {
 	threads: number;
 	/** Requests made to kwwasi. */
 	requests: number;
-	/** Modules kwwasi sent (it sends none the host has), and compiled modules kept. */
+	/** Module files or references kwwasi sent. */
 	received: number;
+	/** Module payload bytes received from kwwasi, including references. */
+	receivedBytes: number;
+	/** Compiled guest modules kept in the per-service cache. */
 	cached: number;
 	/** Worker threads alive (running a program or idle), and the idle ones. */
 	workers: number;
@@ -160,8 +206,10 @@ class ByteReader {
 	#reader: ReadableStreamDefaultReader<Uint8Array>;
 	#chunks: Uint8Array[] = [];
 	#have = 0;
-	constructor(stream: ReadableStream<Uint8Array>) {
+	#propagateError: boolean;
+	constructor(stream: ReadableStream<Uint8Array>, propagateError = false) {
 		this.#reader = stream.getReader();
+		this.#propagateError = propagateError;
 	}
 	async exact(n: number): Promise<Uint8Array | null> {
 		if (!(await this.#fill(n))) return null;
@@ -181,13 +229,27 @@ class ByteReader {
 		this.#take(out);
 		return true;
 	}
+	/** Skip a payload without assembling it into a single buffer. */
+	async skip(n: number): Promise<boolean> {
+		while (n > 0) {
+			if (!(await this.#fill(1))) return false;
+			const chunk = this.#chunks[0]!;
+			const take = Math.min(n, chunk.length);
+			if (take === chunk.length) this.#chunks.shift();
+			else this.#chunks[0] = chunk.subarray(take);
+			this.#have -= take;
+			n -= take;
+		}
+		return true;
+	}
 	/** Have at least `n` bytes; false at the stream's end. */
 	async #fill(n: number): Promise<boolean> {
 		while (this.#have < n) {
 			let r: ReadableStreamReadResult<Uint8Array>;
 			try {
 				r = await this.#reader.read();
-			} catch {
+			} catch (e) {
+				if (this.#propagateError) throw e;
 				return false;
 			}
 			if (r.done) return false;
@@ -228,13 +290,22 @@ export function serveWasiProgramsWith(vsock: Vsock, opts: WasiExecOptions & Wasi
 	const maxModule = opts.maxModuleBytes ?? 256 << 20;
 	const busy = new Busy();
 	const stats: WasiExecStats = {
-		started: 0, running: 0, threads: 0, failed: 0, requests: 0, received: 0, cached: 0, workers: 0, idle: 0, channels: 0,
+		started: 0, running: 0, threads: 0, failed: 0, requests: 0, received: 0, receivedBytes: 0, cached: 0, workers: 0, idle: 0, channels: 0,
 		get busyMs() { return busy.ms(); },
 	};
 	const cache = new ModuleCache(opts.moduleCache?.count ?? 16, opts.moduleCache?.bytes ?? 512 << 20, stats);
 	const pool = new WorkerPool(opts.spawn, opts.idleWorkers ?? 2, stats);
 	const shared = opts.sharedMemory ?? wasiSharedChannelAvailable();
-	const ctx: RunContext = { log, maxModule, stats, busy, cache, pool, shared, programs: new Map() };
+	const hostModules = new Map<string, WasiHostModule>(
+		opts.hostModules
+			? Symbol.iterator in opts.hostModules
+				? opts.hostModules
+				: Object.entries(opts.hostModules)
+			: undefined,
+	);
+	// A preload can fail before the first guest requests it. Keep the error for that request.
+	for (const handle of hostModules.values()) void Promise.resolve(handle).catch(() => {});
+	const ctx: RunContext = { log, maxModule, stats, busy, cache, pool, shared, hostModules, programs: new Map() };
 	const listener: VsockListener = vsock.listen(port, (conn) => {
 		void accept(conn, ctx).catch((e) => log(`[wasi] ${errorText(e)}`));
 	});
@@ -274,6 +345,7 @@ interface RunContext {
 	stats: WasiExecStats;
 	busy: Busy;
 	cache: ModuleCache;
+	hostModules: ReadonlyMap<string, WasiHostModule>;
 	pool: WorkerPool;
 	shared: boolean;
 	/** Running programs by their token (MODULE gave it to kwwasi; its THREAD frames bring it back). */
@@ -327,7 +399,28 @@ interface MemoryImport {
  * module that compiles.
  */
 function importedMemory(b: Uint8Array): MemoryImport | undefined {
-	let at = 8;
+	let at = WASM_HEADER.length;
+	while (at < b.length) {
+		const id = b[at++]!;
+		let size = 0, shift = 0, part: number;
+		do {
+			if (at >= b.length || shift > 28) throw new RangeError("invalid wasm section length");
+			part = b[at++]!;
+			size += (part & 0x7f) * 2 ** shift;
+			shift += 7;
+		} while (part & 0x80);
+		if (id > 5) break;
+		if (id === 2 || id === 5) {
+			const memory = memoryInSection(id, b.subarray(at, at + size));
+			if (memory || id === 5) return memory;
+		}
+		at += size;
+	}
+	return undefined;
+}
+
+function memoryInSection(id: 2 | 5, b: Uint8Array): MemoryImport | undefined {
+	let at = 0;
 	const byte = () => {
 		if (at >= b.length) throw new RangeError("truncated module");
 		return b[at++]!;
@@ -351,39 +444,125 @@ function importedMemory(b: Uint8Array): MemoryImport | undefined {
 		const t = byte();
 		if (t === 0x63 || t === 0x64) leb();
 	};
-	while (at < b.length) {
-		const id = byte(), size = leb(), end = at + size;
-		// The import section (2) comes after the custom (0) and type (1) sections only; the memory section is 5.
-		if (id > 5) return undefined;
-		if (id === 5) {
-			// A memory of its own: only whether it is 64-bit (wasm64) matters, which no WASI preview 1 host runs.
-			if (leb() > 0 && byte() & 4) return { initial: 0, shared: false, memory64: true, own: true };
+	if (id === 5) {
+		// Only the module's own memory64 needs to be reported.
+		if (leb() > 0 && byte() & 4) return { initial: 0, shared: false, memory64: true, own: true };
+		return undefined;
+	}
+	for (let n = leb(); n > 0; n--) {
+		const mod = name(), field = name(), kind = byte();
+		if (kind === 0) {
+			leb(); // a function: its type
+		} else if (kind === 1 || kind === 2) {
+			if (kind === 1) valtype(); // a table: its element type, then limits
+			const flags = byte(), initial = leb(), maximum = flags & 1 ? leb() : undefined;
+			if (kind === 2 && mod === WASI_MEMORY.module && field === WASI_MEMORY.name)
+				return { initial, maximum, shared: (flags & 2) !== 0, memory64: (flags & 4) !== 0 };
+		} else if (kind === 3) {
+			valtype(); // a global: its type and mutability
+			byte();
+		} else if (kind === 4) {
+			byte(); // a tag: its attribute and type
+			leb();
+		} else {
 			return undefined;
 		}
-		if (id === 2) {
-			for (let n = leb(); n > 0; n--) {
-				const mod = name(), field = name(), kind = byte();
-				if (kind === 0) {
-					leb(); // a function: its type
-				} else if (kind === 1 || kind === 2) {
-					if (kind === 1) valtype(); // a table: its element type, then limits
-					const flags = byte(), initial = leb(), maximum = flags & 1 ? leb() : undefined;
-					if (kind === 2 && mod === WASI_MEMORY.module && field === WASI_MEMORY.name)
-						return { initial, maximum, shared: (flags & 2) !== 0, memory64: (flags & 4) !== 0 };
-				} else if (kind === 3) {
-					valtype(); // a global: its type and mutability
-					byte();
-				} else if (kind === 4) {
-					byte(); // a tag: its attribute and type
-					leb();
-				} else {
-					return undefined;
-				}
-			}
-		}
-		at = end;
 	}
 	return undefined;
+}
+
+async function streamedMemory(stream: ReadableStream<Uint8Array>): Promise<MemoryImport | undefined> {
+	const reader = new ByteReader(stream, true);
+	try {
+		if (!(await reader.exact(WASM_HEADER.length))) throw new RangeError("truncated wasm header");
+		for (;;) {
+			const section = await reader.exact(1);
+			if (!section) return undefined;
+			const id = section[0]!;
+			if (id > 5) return undefined;
+			let size = 0, shift = 0, part: number;
+			do {
+				const b = await reader.exact(1);
+				if (!b || shift > 28) throw new RangeError("invalid wasm section length");
+				part = b[0]!;
+				size += (part & 0x7f) * 2 ** shift;
+				shift += 7;
+			} while (part & 0x80);
+			if (size > 0xffff_ffff) throw new RangeError("invalid wasm section length");
+			if (id === 2 || id === 5) {
+				if (!size || size > 16 << 20) throw new RangeError("invalid or oversized wasm memory metadata section");
+				const payload = await reader.exact(size);
+				if (!payload) throw new RangeError("truncated wasm memory metadata section");
+				const memory = memoryInSection(id, payload);
+				if (memory || id === 5) return memory;
+			} else if (!(await reader.skip(size))) {
+				throw new RangeError("truncated wasm section");
+			}
+		}
+	} finally {
+		reader.cancel();
+	}
+}
+
+/** Stream or precompile a host-supplied WASI module, up to maxModuleBytes (256 MiB by default). */
+export async function prepareWasiModule(
+	source: BufferSource | Response | PromiseLike<Response>,
+	options: { maxModuleBytes?: number } = {},
+): Promise<PreparedWasiModule> {
+	const limit = options.maxModuleBytes ?? (256 << 20);
+	if (!Number.isSafeInteger(limit) || limit <= 0) throw new RangeError("invalid WASI module byte limit");
+	const checkSize = (bytes: number) => {
+		if (bytes > limit) throw new RangeError(`WASI module exceeds ${limit} bytes`);
+	};
+	const resolved = await source;
+	let module: WebAssembly.Module, memory: MemoryImport | undefined;
+	let bytes: number;
+	if (typeof Response === "function" && resolved instanceof Response) {
+		if (!resolved.ok || !resolved.body) throw new TypeError(`unreadable WASI module response (HTTP ${resolved.status})`);
+		const abort = new AbortController();
+		let count = 0;
+		const counted = resolved.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+			transform(chunk, controller) {
+				count += chunk.byteLength;
+				checkSize(count);
+				controller.enqueue(chunk);
+			},
+		}), { signal: abort.signal });
+		const [wasm, metadata] = counted.tee();
+		const response = new Response(wasm, { headers: { "Content-Type": "application/wasm" } });
+		const memoryResult = streamedMemory(metadata).then(
+			(value) => ({ ok: true as const, value }),
+			(error) => ({ ok: false as const, error }),
+		);
+		try {
+			module = await WebAssembly.compileStreaming(response);
+		} catch (error) {
+			abort.abort(error);
+			await memoryResult;
+			throw error;
+		}
+		const mem = await memoryResult;
+		if (!mem.ok) throw mem.error;
+		memory = mem.value;
+		bytes = count;
+	} else {
+		if (!ArrayBuffer.isView(resolved) && !(resolved instanceof ArrayBuffer))
+			throw new TypeError("WASI module source must be a BufferSource or Response");
+		bytes = resolved.byteLength;
+		checkSize(bytes);
+		const data = ArrayBuffer.isView(resolved)
+			? new Uint8Array(resolved.buffer, resolved.byteOffset, bytes)
+			: new Uint8Array(resolved);
+		module = await WebAssembly.compile(data as BufferSource);
+		try {
+			memory = importedMemory(data);
+		} catch {
+			// A compiled module whose memory metadata could not be parsed; runProgram reports if env.memory is imported.
+		}
+	}
+	const handle = Object.freeze({}) as PreparedWasiModule;
+	preparedModules.set(handle, { module, memory, bytes });
+	return handle;
 }
 
 /**
@@ -400,7 +579,7 @@ function importedMemory(b: Uint8Array): MemoryImport | undefined {
 class ModuleCache {
 	#modules = new Map<string, { module: Promise<Compiled>; bytes: number }>();
 	#bytes = 0;
-	#ids = new Map<string, Promise<string | undefined>>();
+	#ids = new Map<string, Promise<string | Compiled | undefined>>();
 	#count: number;
 	#limit: number;
 	#stats: WasiExecStats;
@@ -415,33 +594,34 @@ class ModuleCache {
 
 	/**
 	 * The module for identity `id`, or a claim: the caller gets the bytes
-	 * and calls claim() with compile()'s key once they compiled (undefined
-	 * when it failed or the file changed while kwwasi read it). A program
-	 * that starts while another with the same identity is being sent waits
-	 * for that one.
+	 * and calls claim() with compile()'s key or a prepared host module once
+	 * resolved (undefined when it failed or the file changed while kwwasi
+	 * read it). A program that starts while another with the same identity is
+	 * being sent waits for that one.
 	 */
-	async acquire(id: string): Promise<{ module: Compiled } | { claim: (key: string | undefined) => void }> {
+	async acquire(id: string): Promise<{ module: Compiled } | { claim: (entry: string | Compiled | undefined) => void }> {
 		for (;;) {
 			const p = this.#ids.get(id);
 			if (!p) {
-				let done!: (key: string | undefined) => void;
-				const mine = new Promise<string | undefined>((r) => (done = r));
+				let done!: (entry: string | Compiled | undefined) => void;
+				const mine = new Promise<string | Compiled | undefined>((r) => (done = r));
 				this.#ids.set(id, mine);
 				while (this.#ids.size > ModuleCache.ID_LIMIT) this.#ids.delete(this.#ids.keys().next().value!);
 				let claimed = false;
 				return {
-					claim: (key) => {
+					claim: (entry) => {
 						if (claimed) return;
 						claimed = true;
-						if (!key && this.#ids.get(id) === mine) this.#ids.delete(id);
-						done(key);
+						if (!entry && this.#ids.get(id) === mine) this.#ids.delete(id);
+						done(entry);
 					},
 				};
 			}
 			this.#ids.delete(id); // most recently used last
 			this.#ids.set(id, p);
-			const key = await p;
-			const e = key ? this.#touch(key) : undefined;
+			const entry = await p;
+			if (entry && typeof entry !== "string") return { module: entry };
+			const e = entry ? this.#touch(entry) : undefined;
 			const module = e && (await e.module.catch(() => undefined));
 			if (module) return { module };
 			if (this.#ids.get(id) === p) this.#ids.delete(id);
@@ -603,13 +783,13 @@ async function runProgram(conn: VsockConnection, reader: ByteReader, start: Uint
 	const token = new Uint8Array(WASI_TOKEN_BYTES);
 	crypto.getRandomValues(token);
 	// The module: compiled before for this identity, or sent now (always for a file changed just now, UNSETTLED).
-	let compiled: Compiled;
+	let compiled: Compiled | undefined;
 	const got = unsettled ? undefined : await ctx.cache.acquire(Array.from(identity).join(","));
 	if (got && "module" in got) {
 		link.send(new Enc().u32(0).bytes(token).frame(OP_MODULE));
 		compiled = got.module;
 	} else {
-		let key: string | undefined;
+		let claimed: string | Compiled | undefined;
 		try {
 			link.send(new Enc().u32(1).bytes(token).frame(OP_MODULE));
 			const bytes = await receiveModule(reader, size, identity);
@@ -618,15 +798,33 @@ async function runProgram(conn: VsockConnection, reader: ByteReader, start: Uint
 				return conn.reset();
 			}
 			ctx.stats.received++;
-			const c = await ctx.cache.compile(bytes.bytes);
+			ctx.stats.receivedBytes += bytes.bytes.byteLength;
 			try {
-				compiled = await c.module;
+				const id = hostReference(bytes.bytes);
+				if (id !== undefined) {
+					if (!bytes.same) throw new Error("host WASI reference changed while being read");
+					const handle = ctx.hostModules.get(id);
+					if (!handle) throw new Error(`host WASI module '${id}' is not registered`);
+					const prepared = preparedModules.get(await handle);
+					if (!prepared) throw new Error(`invalid prepared host WASI module '${id}'`);
+					if (prepared.bytes > ctx.maxModule) throw new Error(`host WASI module '${id}' exceeds ${ctx.maxModule} bytes`);
+					compiled = prepared;
+					claimed = prepared;
+				}
 			} catch (e) {
-				return link.exit(126, `kwwasi: ${name}: not a valid WebAssembly module: ${(e as Error).message}`);
+				return link.exit(126, `kwwasi: ${name}: ${errorText(e)}`);
 			}
-			if (bytes.same) key = c.key;
+			if (!compiled) {
+				const c = await ctx.cache.compile(bytes.bytes);
+				try {
+					compiled = await c.module;
+				} catch (e) {
+					return link.exit(126, `kwwasi: ${name}: not a valid WebAssembly module: ${errorText(e)}`);
+				}
+				if (bytes.same) claimed = c.key;
+			}
 		} finally {
-			got?.claim(key);
+			got?.claim(claimed);
 		}
 	}
 	const { module } = compiled;
