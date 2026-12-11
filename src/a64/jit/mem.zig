@@ -291,9 +291,15 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
                 else => vaReg(e, o.b, o.c, o.f, o.g, o.imm),
             }
             vCheck(e, at, o.e == 0 and o.b == ops.zr, o.imm, n);
-            e.mem(loadOp(n, false), 0, 0);
-            if (o.e == 1) writeback(e, o); // the base is an X register
-            cm.setScalar(e, o.a);
+            if (e.simd and (n == 4 or n == 8)) {
+                vmem(e, if (n == 8) cm.S.v128_load64_zero else cm.S.v128_load32_zero, 0);
+                if (o.e == 1) writeback(e, o);
+                cm.setV(e, vreg(o.a));
+            } else {
+                e.mem(loadOp(n, false), 0, 0);
+                if (o.e == 1) writeback(e, o);
+                cm.setScalar(e, o.a);
+            }
         },
         .ldr_q_i, .ldr_q_w, .ldr_q_r => {
             switch (o.h) {
