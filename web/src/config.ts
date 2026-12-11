@@ -623,6 +623,16 @@ export function swapCmdline(kind: SwapKind, memMiB: number, dataSizeGiB: number)
 	return kind === "zram" ? " kw.zram=50%" : ` zswap.enabled=1 kw.swapfile=${swapFileMiB(memMiB, dataSizeGiB)}`;
 }
 
+/**
+ * The command line's time zone argument, with a space before: `kw.tz=` and the
+ * page's IANA zone (`Intl`), which the kw layer links as the guest's
+ * /etc/localtime (/usr/lib/kw/rc); empty when the browser names no zone or
+ * one the command line cannot carry.
+ */
+export function tzCmdline(zone: string | undefined = Intl.DateTimeFormat().resolvedOptions().timeZone): string {
+	return zone && /^[A-Za-z0-9_+-]+(\/[A-Za-z0-9_+-]+)*$/.test(zone) ? ` kw.tz=${zone}` : "";
+}
+
 /** The kernel's limit (NR_CPUS in kw_smp.config). */
 export { MAX_CPUS };
 
