@@ -1078,7 +1078,8 @@ export class KernelInstance implements KernelHandle {
 	 * its next disk write ends that; `stop: true` stops the kernel right
 	 * after the copy (no clean shutdown), the usual way to suspend a machine
 	 * with disks. The devices' host state is saved (display, input, sound,
-	 * shm exports, the network's MAC); vsock sessions and TCP connections
+	 * shm exports, the network's MAC and its backend's names, such as Wisp's
+	 * fake addresses); vsock sessions and TCP connections
 	 * are not (a restored guest's ends are reset), but detachable terminal
 	 * sessions survive in the guest and are listed in `ttys` for attach(). Host file systems are:
 	 * each mount's 9p session and the guest's open files on it (not the

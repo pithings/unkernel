@@ -499,6 +499,84 @@ test("Wisp backend: the fake address table evicts the least recently used name; 
 	real.close();
 });
 
+test("Wisp backend: a machine snapshot keeps the fake addresses (saveState, restoreState); new names get new ones", async () => {
+	await withWisp(async (b, seen, url) => {
+		const [echo] = await b.lookup("echo.test");
+		const [other] = await b.lookup("other.test");
+		// as the snapshot's JSON header keeps it
+		const state = JSON.parse(JSON.stringify(b.saveState!()));
+		b.close();
+		const r = wispBackend(url);
+		r.restoreState!({ wisp: 2, names: [["echo.test", 1]], next: 9 });
+		assert.deepEqual(await r.lookup("other.test"), [echo], "another format is ignored: a new table, from the first address");
+		const s = wispBackend(url);
+		s.restoreState!(state);
+		// the guest's cached answer, with no lookup after the restore, reaches its name
+		const c = collect(s, echo!, 7);
+		c.h.write(new TextEncoder().encode("bye"));
+		assert.equal(await c.closed, null);
+		assert.equal(c.data, "bye");
+		assert.deepEqual(seen.hosts, ["echo.test:7"]);
+		assert.deepEqual(await s.lookup("other.test"), [other]);
+		assert.deepEqual(await s.lookup("echo.test"), [echo]);
+		const [fresh] = await s.lookup("new.test");
+		assert.ok(fresh !== echo && fresh !== other, `new.test got ${fresh}, a restored name's address`);
+		r.close();
+		s.close();
+	});
+});
+
+test("Wisp backend: a restored table is taken only as lookup() could have made it (the fake range, below next, each name and address once)", async () => {
+	await withWisp(async (b, seen, url) => {
+		b.close();
+		const fake = (i: number) => ((198 << 24 | 18 << 16) >>> 0) + i;
+		const r = wispBackend(url);
+		r.restoreState!({ wisp: 1, next: 2 ** 20, names: [["a.test", fake(5)]] });
+		assert.deepEqual(await r.lookup("a.test"), ["198.18.0.1"], "a next past the range: the state is ignored, a new table");
+		const s = wispBackend(url);
+		s.restoreState!({ wisp: 1, next: 4, names: [
+			["echo.test", 0x08080808], // 8.8.8.8: outside 198.18.0.0/15
+			["far.test", fake(200)], // not handed out yet (past next)
+			["zero.test", fake(0)], // never handed out
+			["a.test", fake(2)],
+			["dup.test", fake(2)], // an address already taken
+			["a.test", fake(3)], // a name already taken
+			["half.test", fake(1) + 0.5],
+			[7, fake(1)],
+		] });
+		assert.deepEqual(await s.lookup("a.test"), ["198.18.0.2"]);
+		assert.deepEqual(await s.lookup("echo.test"), ["198.18.0.4"], "a new name gets the next address");
+		assert.deepEqual(await s.lookup("dup.test"), ["198.18.0.5"]);
+		assert.deepEqual(await s.lookup("far.test"), ["198.18.0.6"]);
+		// an address outside the range is sent as it is, not as the name a crafted table gave it
+		const c = collect(s, "8.8.8.8", 7);
+		await c.closed;
+		assert.deepEqual(seen.hosts, ["8.8.8.8:7"]);
+		r.close();
+		s.close();
+	});
+});
+
+test("Wisp backend: a restored table at the end of the fake range is taken only whole", async () => {
+	await withWisp(async (b, _seen, url) => {
+		b.close();
+		const SIZE = 1 << 17, fake = (i: number) => ((198 << 24 | 18 << 16) >>> 0) + i;
+		const r = wispBackend(url);
+		r.restoreState!({ wisp: 1, next: SIZE, names: [["a.test", fake(3)]] });
+		assert.deepEqual(await r.lookup("b.test"), ["198.18.0.1"], "marked full with one name: the state is ignored, a new table");
+		const s = wispBackend(url);
+		s.restoreState!({ wisp: 1, next: SIZE, names: [] });
+		assert.deepEqual(await s.lookup("b.test"), ["198.18.0.1"], "marked full and empty: ignored");
+		const t = wispBackend(url);
+		t.restoreState!({ wisp: 1, next: SIZE, names: Array.from({ length: SIZE - 1 }, (_, i) => [`n${i + 1}.test`, fake(i + 1)]) });
+		assert.deepEqual(await t.lookup("n5.test"), ["198.18.0.5"]);
+		assert.deepEqual(await t.lookup("new.test"), ["198.18.0.1"], "a full table: a new name takes the least recently used one's address");
+		r.close();
+		s.close();
+		t.close();
+	});
+});
+
 test("no Wisp server: TCP is reset", async () => {
 	const b = wispBackend("ws://127.0.0.1:1/");
 	const { stack, out } = mkStack(b);

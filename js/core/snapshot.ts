@@ -12,7 +12,9 @@
 // once (an attachment, an open mask, a stream state), which a restored
 // kernel does not tell again. Connections do not survive: the kernel
 // resets its vsock connections after a restore (kwvsock), and the network
-// stack answers TCP segments of flows it does not know with RST. Detachable
+// stack answers TCP segments of flows it does not know with RST; the names
+// its backend handed out do (Wisp's fake addresses), so the guest's cached
+// DNS answers and its new connections reach the same hosts. Detachable
 // terminal sessions (tty.ts) do: the guest keeps them through that reset,
 // and the snapshot lists them (`ttys`) for attach().
 
@@ -47,8 +49,12 @@ export interface DeviceSnapshots {
 	camera?: CameraSnapshot | null;
 	vsock?: VsockSnapshot | null;
 	shm?: ShmSnapshot | null;
-	/** The MAC the guest's kwnet got. */
-	network?: { mac: number[] } | null;
+	/**
+	 * The MAC the guest's kwnet got, and its backend's state
+	 * (NetBackend.saveState(): Wisp's fake addresses, which the guest's DNS
+	 * caches still hold), absent when it keeps none.
+	 */
+	network?: { mac: number[]; backend?: Record<string, unknown> } | null;
 	/**
 	 * virtio-gpu (kwvirtio): the transport's state. A snapshot is refused
 	 * while the device holds resources or commands (virtio-gpu.ts), so the

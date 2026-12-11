@@ -15,7 +15,7 @@
 // at connect time, and a refusal is a refusal. UDP flows reach the policy
 // too, without a name.
 
-import { UDP_QUEUE, type NetBackend, type NetConnection, type NetConnectionEvents, type NetDatagramEvents, type NetDatagramSocket } from "./net.ts";
+import { UDP_QUEUE, type NetBackend, type NetBackendState, type NetConnection, type NetConnectionEvents, type NetDatagramEvents, type NetDatagramSocket } from "./net.ts";
 
 /** What the first bytes of a sniffed port are parsed as. */
 export type SniffProtocol = "tls" | "http";
@@ -435,6 +435,22 @@ export function policyBackend(inner: NetBackend, policy: NetPolicy, opts: Policy
 		close() {
 			for (const abort of [...waiting]) abort();
 			inner.close?.();
+		},
+		// A machine snapshot: the inner backend's state as it is (Wisp's fake addresses), so it restores
+		// with or without this wrapper, and the names looked up through it (`dnsName`) beside it.
+		saveState(): NetBackendState | undefined {
+			const s = inner.saveState?.();
+			return names.size ? { ...s, policyNames: [...names] } : s;
+		},
+		restoreState(s: NetBackendState) {
+			const { policyNames, ...rest } = s;
+			names.clear();
+			if (Array.isArray(policyNames))
+				for (const e of policyNames as unknown[]) {
+					if (names.size >= MAX_NAMES) break;
+					if (Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string") names.set(e[0], e[1]);
+				}
+			inner.restoreState?.(rest);
 		},
 	};
 }

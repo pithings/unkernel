@@ -18,7 +18,9 @@
 //     resolves it. Every name "resolves"; a bad one fails at connect time.
 //     The table keeps the most recently used names. The `lookup` option
 //     replaces all this with a real resolver (connect() sends an address
-//     it did not hand out as is).
+//     it did not hand out as is). A machine snapshot keeps the table
+//     (saveState()), so a restored guest's cached answers mean the same
+//     names, and new names get new addresses.
 //   * There is no connect acknowledgement, so the guest's connect succeeds
 //     at once and a refused or unreachable host shows up as a reset.
 //   * There is no half-close: the guest's FIN is not forwarded (the stream
@@ -307,6 +309,39 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 				ipToName.set(ip, name);
 			}
 			return Promise.resolve([`${ip >>> 24}.${(ip >>> 16) & 255}.${(ip >>> 8) & 255}.${ip & 255}`]);
+		},
+		/** The fake addresses handed out (name, address; in order of last use, oldest first) and the next one's index. */
+		saveState() {
+			return { wisp: 1, next: nextFake, names: [...nameToIp] };
+		},
+		/**
+		 * A snapshot's map (restore, before the guest runs): replaces this one's.
+		 * Only what lookup() could have handed out is taken: a next index within
+		 * the range (else the state is ignored), and entries whose address is
+		 * one of those before it, each name and each address once. A table at
+		 * the end of the range holds every address (lookup() then reuses the
+		 * least recently used one), so one with fewer is ignored too.
+		 */
+		restoreState(s) {
+			const next = s.next as number;
+			if (s.wisp !== 1 || !Array.isArray(s.names) || !Number.isInteger(next) || next < 1 || next > FAKE_SIZE) return;
+			const names = new Map<string, number>(), ips = new Map<number, string>();
+			for (const e of s.names as unknown[]) {
+				if (names.size >= next - 1) break;
+				if (!Array.isArray(e) || typeof e[0] !== "string" || !Number.isInteger(e[1])) continue;
+				const ip = e[1] as number;
+				if (ip <= FAKE_BASE || ip >= FAKE_BASE + next || names.has(e[0]) || ips.has(ip)) continue;
+				names.set(e[0], ip);
+				ips.set(ip, e[0]);
+			}
+			if (next === FAKE_SIZE && names.size < FAKE_SIZE - 1) return;
+			nameToIp.clear();
+			ipToName.clear();
+			for (const [name, ip] of names) {
+				nameToIp.set(name, ip);
+				ipToName.set(ip, name);
+			}
+			nextFake = next;
 		},
 		/** Drop the WebSocket (and with it every stream), or abandon a handshake in progress. */
 		close() {
