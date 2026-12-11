@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Tailscale · browser demo</title>
+	<link rel="stylesheet" href="./main.css">
+	<script type="module" src="./main.js"></script>
+	<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+	<style>
+		:root {
+			color-scheme: dark;
+			--bg: #080a0f;
+			--panel: #0e1119;
+			--panel-2: #121621;
+			--line: #242a38;
+			--line-2: #323a4c;
+			--fg: #e8ebf2;
+			--dim: #8e97ab;
+			--faint: #626b7e;
+			--ok: #3ddc84;
+			--bad: #ff6584;
+			--warn: #f3b95f;
+			--acc: #78a9ff;
+			--acc-soft: rgb(120 169 255 / 13%);
+			--shadow: 0 28px 90px rgb(0 0 0 / 60%);
+		}
+		* { box-sizing: border-box; }
+		[x-cloak] { display: none !important; }
+		html { min-height: 100%; background: var(--bg); }
+		body {
+			min-height: 100vh;
+			margin: 0;
+			background:
+				radial-gradient(circle at 15% -10%, rgb(120 169 255 / 12%), transparent 34rem),
+				radial-gradient(circle at 88% 4%, rgb(61 220 132 / 7%), transparent 28rem),
+				var(--bg);
+			color: var(--fg);
+			font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+		}
+		button, input, select, textarea { font: inherit; }
+		button, a { -webkit-tap-highlight-color: transparent; }
+		main { width: min(1120px, calc(100% - 32px)); margin: 0 auto; padding: 34px 0 56px; }
+		.hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
+		.hero h1 { margin: 0; font-size: clamp(20px, 3vw, 29px); font-weight: 650; letter-spacing: -.035em; }
+		.hero p { margin: 4px 0 0; color: var(--dim); max-width: 68ch; }
+		.eyebrow { margin-bottom: 8px; color: var(--acc); font-size: 11px; letter-spacing: .16em; text-transform: uppercase; }
+		.status-row, .toolbar, .actions, .dialog-actions, .field-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+		.card {
+			border: 1px solid var(--line);
+			border-radius: 16px;
+			background: linear-gradient(180deg, rgb(255 255 255 / 2.2%), transparent 38%), var(--panel);
+			box-shadow: 0 1px 0 rgb(255 255 255 / 3%) inset;
+		}
+		.connect-card { padding: 16px; margin-bottom: 18px; }
+		.connect-card .toolbar { align-items: stretch; }
+		.connect-card .grow { flex: 1 1 320px; }
+		.status-row { margin-bottom: 12px; }
+		.pill {
+			display: inline-flex;
+			align-items: center;
+			min-height: 25px;
+			padding: 2px 9px;
+			border: 1px solid var(--line-2);
+			border-radius: 999px;
+			color: var(--dim);
+			background: rgb(255 255 255 / 2%);
+			font-size: 12px;
+			white-space: nowrap;
+		}
+		.pill.ok { color: var(--ok); border-color: rgb(61 220 132 / 38%); background: rgb(61 220 132 / 7%); }
+		.pill.bad { color: var(--bad); border-color: rgb(255 101 132 / 38%); background: rgb(255 101 132 / 7%); }
+		.pill.warn { color: var(--warn); border-color: rgb(243 185 95 / 38%); background: rgb(243 185 95 / 7%); }
+		input, select, textarea {
+			min-width: 0;
+			border: 1px solid var(--line);
+			border-radius: 9px;
+			outline: none;
+			background: #0a0d14;
+			color: var(--fg);
+			padding: 9px 11px;
+			transition: border-color .15s, box-shadow .15s;
+		}
+		input:focus, select:focus, textarea:focus { border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
+		input::placeholder, textarea::placeholder { color: var(--faint); }
+		select { cursor: pointer; }
+		textarea { resize: vertical; }
+		button {
+			border: 1px solid var(--line-2);
+			border-radius: 9px;
+			background: #171c28;
+			color: var(--fg);
+			padding: 8px 13px;
+			cursor: pointer;
+			transition: border-color .15s, background .15s, transform .1s;
+		}
+		button:hover:not(:disabled) { border-color: var(--acc); background: #1b2231; }
+		button:active:not(:disabled) { transform: translateY(1px); }
+		button:disabled { opacity: .42; cursor: default; }
+		button.primary { border-color: rgb(120 169 255 / 46%); background: rgb(120 169 255 / 15%); color: #cfe0ff; }
+		button.danger:hover:not(:disabled) { border-color: rgb(255 101 132 / 60%); background: rgb(255 101 132 / 9%); }
+		button.small { padding: 4px 9px; border-radius: 7px; font-size: 12px; }
+		button.icon { width: 32px; height: 32px; padding: 0; border-color: transparent; background: transparent; color: var(--dim); font-size: 20px; }
+		button.icon:hover:not(:disabled) { color: var(--fg); border-color: var(--line); background: rgb(255 255 255 / 4%); }
+		a { color: var(--acc); }
+		.muted { color: var(--dim); }
+		.faint { color: var(--faint); }
+		.auth-url { margin-top: 11px; overflow-wrap: anywhere; font-size: 12px; }
+		.table-card { overflow: hidden; }
+		.table-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 15px 16px 11px; }
+		.table-head h2, .log-head h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: .01em; }
+		.table-wrap { overflow-x: auto; }
+		table { width: 100%; border-collapse: collapse; min-width: 760px; }
+		th, td { padding: 10px 12px; border-top: 1px solid var(--line); text-align: left; white-space: nowrap; }
+		th { color: var(--dim); font-size: 11px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; background: rgb(255 255 255 / 1.5%); }
+		td { font-size: 12.5px; }
+		tbody tr:hover { background: rgb(255 255 255 / 2%); }
+		td.peer-name { color: #dce5f8; }
+		.on { color: var(--ok); }
+		.off { color: var(--faint); }
+		.actions { flex-wrap: nowrap; justify-content: flex-end; }
+		.empty { padding: 24px 16px; color: var(--dim); text-align: center; }
+		.log-card { margin-top: 18px; padding: 0 16px 14px; }
+		.log-card details { border-top: 1px solid var(--line); }
+		.log-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 0 10px; }
+		.log-head label { color: var(--dim); font-size: 12px; }
+		#log {
+			height: 210px;
+			margin: 0;
+			padding: 12px;
+			overflow: auto;
+			border: 1px solid var(--line);
+			border-radius: 10px;
+			background: #07090e;
+			color: #aeb8cc;
+			font: 11.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+			white-space: pre-wrap;
+			overflow-wrap: anywhere;
+		}
+		summary { cursor: pointer; color: var(--dim); }
+		summary:hover { color: var(--fg); }
+		.ssh-dialog {
+			width: min(1000px, calc(100vw - 28px));
+			max-height: calc(100vh - 28px);
+			margin: auto;
+			padding: 0;
+			overflow: hidden;
+			border: 1px solid var(--line-2);
+			border-radius: 18px;
+			background: var(--panel);
+			color: var(--fg);
+			box-shadow: var(--shadow);
+		}
+		.ssh-dialog::backdrop { background: rgb(3 5 9 / 78%); backdrop-filter: blur(7px); }
+		.ssh-dialog[open] { animation: dialog-in .16s ease-out; }
+		@keyframes dialog-in { from { opacity: 0; transform: translateY(10px) scale(.99); } }
+		.ssh-form { display: flex; flex-direction: column; max-height: calc(100vh - 28px); }
+		.dialog-head { display: flex; align-items: center; gap: 10px; padding: 16px 18px; border-bottom: 1px solid var(--line); }
+		.dialog-head .title { min-width: 0; flex: 1; }
+		.dialog-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+		.dialog-head .peer { overflow: hidden; color: var(--dim); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+		.dialog-body { min-height: 0; padding: 16px 18px; overflow: auto; }
+		.credential-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+		.credential-row input { flex: 1 1 160px; }
+		#ssh-port { flex: 0 0 76px; }
+		#ssh-auth { flex: 0 0 154px; }
+		.ssh-summary {
+			display: flex;
+			align-items: center;
+			gap: 9px;
+			flex-wrap: wrap;
+			margin-bottom: 10px;
+			padding: 10px 11px;
+			border: 1px solid var(--line);
+			border-radius: 10px;
+			background: #0a0d14;
+		}
+		.ssh-target { flex: 1 1 260px; color: #dce5f8; overflow-wrap: anywhere; }
+		.key-fields { display: grid; gap: 8px; margin-bottom: 10px; }
+		.key-fields textarea { width: 100%; min-height: 116px; font-size: 12px; }
+		.hostkey {
+			display: flex;
+			align-items: center;
+			gap: 9px;
+			flex-wrap: wrap;
+			margin: 12px 0;
+			padding: 11px 12px;
+			border: 1px solid rgb(243 185 95 / 34%);
+			border-radius: 10px;
+			background: rgb(243 185 95 / 7%);
+			color: var(--warn);
+			font-size: 12px;
+		}
+		.hostkey code { color: var(--fg); overflow-wrap: anywhere; }
+		.ssh-error {
+			margin: 10px 0;
+			padding: 9px 11px;
+			border: 1px solid rgb(255 101 132 / 35%);
+			border-radius: 9px;
+			background: rgb(255 101 132 / 7%);
+			color: #ffb4c3;
+			font-size: 12px;
+		}
+		#term { height: clamp(280px, 54vh, 520px); margin-top: 10px; }
+		#term .wterm { height: 100%; border: 1px solid var(--line); box-shadow: none; }
+		.dialog-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-top: 1px solid var(--line); background: #0b0e15; }
+		.dialog-foot .hint { color: var(--faint); font-size: 11.5px; }
+		@media (max-width: 720px) {
+			main { width: min(100% - 20px, 1120px); padding-top: 22px; }
+			.hero { flex-direction: column; gap: 12px; }
+			.ssh-dialog { width: calc(100vw - 12px); max-height: calc(100vh - 12px); }
+			.ssh-form { max-height: calc(100vh - 12px); }
+			.dialog-body { padding: 13px; }
+			.dialog-head, .dialog-foot { padding-left: 13px; padding-right: 13px; }
+			.dialog-foot .hint { display: none; }
+			#term { height: 46vh; }
+		}
+	</style>
+</head>
+<body>
+	<main x-data="demoApp()" x-cloak>
+		<header class="hero">
+			<div>
+				<div class="eyebrow">@unkernel/tailscale</div>
+				<h1>Browser Tailscale node</h1>
+				<p>WireGuard and DERP over WebSockets, with a Rust SSH client running in WebAssembly.</p>
+			</div>
+			<div class="status-row" aria-label="Connection status">
+				<span class="pill" :class="{ ok: state === 'running', bad: state === 'needs-login' || state === 'error' }" x-text="state"></span>
+				<span class="pill" :class="{ ok: address !== 'no address' }" x-text="address"></span>
+				<span class="pill" x-text="derp"></span>
+			</div>
+		</header>
+
+		<section class="card connect-card" aria-label="Tailscale connection">
+			<div class="toolbar">
+				<input class="grow" type="password" autocomplete="off" x-model="authKey" @change="rememberAuthKey()" placeholder="auth key (tskey-…) — or leave empty to log in interactively">
+				<button class="primary" type="button" @click="connect()" :disabled="hasClient">Connect</button>
+				<button class="danger" type="button" @click="disconnect()" :disabled="!hasClient">Disconnect</button>
+			</div>
+			<div class="toolbar" style="margin-top:8px">
+				<input class="grow" type="url" autocomplete="off" x-model="controlURL" placeholder="control URL (optional, e.g. https://headscale.example.com)">
+			</div>
+			<div class="auth-url muted" x-show="authURL || authMessage">
+				<template x-if="authURL">
+					<span>open to log in: <a :href="authURL" target="_blank" rel="noreferrer" x-text="authURL"></a></span>
+				</template>
+				<span x-show="!authURL" x-text="authMessage"></span>
+			</div>
+		</section>
+
+		<section class="card table-card" aria-label="Tailnet peers">
+			<div class="table-head">
+				<h2>Peers</h2>
+				<span class="muted" x-text="peers.length + (peers.length === 1 ? ' device' : ' devices')"></span>
+			</div>
+			<div class="table-wrap">
+				<table>
+					<thead>
+						<tr>
+							<th>peer</th>
+							<th>addresses</th>
+							<th>online</th>
+							<th>last handshake</th>
+							<th>rx / tx</th>
+							<th aria-label="Actions"></th>
+						</tr>
+					</thead>
+					<tbody>
+						<template x-for="peer in peers" :key="peer.key">
+							<tr>
+								<td class="peer-name" x-text="peer.name"></td>
+								<td x-text="peer.addressText"></td>
+								<td :class="peer.onlineClass" x-text="peer.onlineText"></td>
+								<td class="muted" x-text="peer.handshakeText"></td>
+								<td x-text="peer.bytesText"></td>
+								<td>
+									<div class="actions">
+										<button class="small" type="button" @click="ping(peer)" :disabled="state !== 'running' || !peer.hasIpv4">ping</button>
+										<button class="small" type="button" @click="openSsh(peer)" :disabled="state !== 'running' || !peer.hasIpv4">ssh</button>
+									</div>
+								</td>
+							</tr>
+						</template>
+						<tr x-show="peers.length === 0">
+							<td class="empty" colspan="6" x-text="state === 'running' ? 'no peers' : 'not connected'"></td>
+						</tr>
+					</tbody>
+				</table>
+			</div>
+		</section>
+
+		<section class="card log-card" aria-label="Event log">
+			<div class="log-head">
+				<h2>Event log</h2>
+				<label class="muted">updates live</label>
+			</div>
+			<details open>
+				<summary>show console</summary>
+				<pre id="log" x-text="logText"></pre>
+			</details>
+		</section>
+
+	<dialog id="ssh-dialog" class="ssh-dialog" @cancel.prevent="closeDialog()">
+		<form class="ssh-form" @submit.prevent="connectSsh()">
+			<header class="dialog-head">
+				<div class="title">
+					<h2>SSH session</h2>
+					<div class="peer">
+						<span x-text="sshPeerName || 'no peer selected'"></span>
+						<span class="faint" x-show="sshPeerAddress" x-text="' · ' + sshPeerAddress"></span>
+					</div>
+				</div>
+				<span class="pill" :class="{ ok: sshState === 'shell', bad: sshState === 'error', warn: sshState === 'host-key' }" x-text="sshState"></span>
+				<button class="icon" type="button" @click="closeDialog()" aria-label="Close SSH dialog">×</button>
+			</header>
+
+			<div class="dialog-body">
+				<div class="ssh-fields" x-show="sshFieldsOpen">
+					<div class="credential-row">
+						<input x-model="sshUser" autocomplete="username" placeholder="user" aria-label="SSH user">
+						<input x-model="sshPort" type="number" min="1" max="65535" inputmode="numeric" aria-label="SSH port" title="port">
+						<select x-model="sshAuth" aria-label="SSH authentication method">
+							<option value="password">password</option>
+							<option value="key">private key</option>
+						</select>
+						<input x-show="sshAuth === 'password'" x-model="sshPass" type="password" autocomplete="current-password" placeholder="password" aria-label="SSH password">
+					</div>
+
+					<div class="key-fields" x-show="sshAuth === 'key'">
+						<textarea x-model="sshKey" spellcheck="false" autocomplete="off" placeholder="paste private key (OpenSSH/PEM)" aria-label="SSH private key"></textarea>
+						<input x-model="sshPassphrase" type="password" autocomplete="off" placeholder="key passphrase (optional)" aria-label="Private key passphrase">
+					</div>
+				</div>
+
+				<div class="ssh-summary" x-show="!sshFieldsOpen" x-cloak>
+					<span class="ssh-target" x-text="sshUser + '@' + (sshPeerName || 'peer') + ':' + sshPort"></span>
+					<span class="pill" x-text="sshAuth === 'key' ? 'private key' : 'password'"></span>
+					<button class="small" type="button" @click="sshFieldsOpen = true" :disabled="sshState === 'connecting'">Edit</button>
+				</div>
+
+				<div class="hostkey" x-show="hostKeyFingerprint" x-cloak>
+					<strong>Unknown host key</strong>
+					<code x-text="hostKeyFingerprint"></code>
+					<span class="muted">Trust this fingerprint?</span>
+					<button class="small primary" type="button" @click="trustHostKey()">Trust</button>
+					<button class="small danger" type="button" @click="rejectHostKey()">Reject</button>
+				</div>
+
+				<div class="ssh-error" x-show="sshError" x-text="sshError"></div>
+				<div id="term"></div>
+			</div>
+
+			<footer class="dialog-foot">
+				<span class="hint">Host keys are pinned in this browser. Press Esc to disconnect and close.</span>
+				<div class="dialog-actions">
+					<button class="primary" type="submit" :disabled="!sshPeerAddress || sshState === 'connecting' || sshState === 'host-key' || sshState === 'shell'">Connect</button>
+					<button class="danger" type="button" @click="disconnectSsh()" :disabled="sshState === 'idle' || sshState === 'error'">Disconnect</button>
+					<button type="button" @click="closeDialog()">Close</button>
+				</div>
+			</footer>
+		</form>
+	</dialog>
+	</main>
+</body>
+</html>
