@@ -166,10 +166,9 @@ Open:
    instructions without adding code pay (register traffic by path,
    hashed indirect jumps, regions formed once, bigger regions,
    registers as parameters, per-target links and module format v2 are
-   all measured and rejected): structured forward branches for hops
-   inside a region and a shorter path through the chained exit (in
-   progress, unmeasured), then the two causes of run-to-run variance
-   (kwemu.md, Next steps). Apk
+   all measured and rejected): a shorter path through the chained exit
+   (in progress, unmeasured), then the two causes of run-to-run
+   variance (kwemu.md, Next steps). Apk
    and shell: `run`'s entry path and region prologues, NZCV
    materialisation. Not worth revisiting: the compile threshold and heat
    policy, the block-table size, the interpreter's dispatch.

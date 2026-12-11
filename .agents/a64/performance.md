@@ -491,9 +491,8 @@ instructions), a hashed dispatch for indirect jumps inside a region,
 regions formed once, bigger regions, registers as wasm parameters,
 per-target links and module format v2 are all measured and rejected
 (kwemu.md, Rejected designs): each cut transfers or instructions and
-lost in cycles to the code it added. Open there: structured forward
-branches for hops inside a region and a shorter path through the
-chained exit (both in progress, unmeasured), the two variance
+lost in cycles to the code it added. Open there: a shorter path through the
+chained exit (in progress, unmeasured), the two variance
 mechanisms.
 
 In this front end, `scvtf` and `fcvtzs` with the integer in a V

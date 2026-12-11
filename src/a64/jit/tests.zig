@@ -469,6 +469,123 @@ test "a64 jit: two blocks on two pages that branch to each other form a region" 
     };
 }
 
+test "a64 jit: multi-member region handles forward and backward static hops" {
+    const sub_x5_x5_1: u32 = 0xd100_04a5;
+    const add_x0_x0_1: u32 = 0x9100_0400;
+    const and_x3_x0_1: u32 = 0x9240_0003;
+    const movz_x6_1: u32 = 0xd280_0026;
+    const br_x4: u32 = 0xd61f_0080;
+    const enc = struct {
+        fn cbz(from: u64, to: u64, rt: u5) u32 {
+            return 0xb400_0000 | ((@as(u32, @truncate((to -% from) >> 2)) & 0x7_ffff) << 5) | rt;
+        }
+        fn cbnz(from: u64, to: u64, rt: u5) u32 {
+            return 0xb500_0000 | ((@as(u32, @truncate((to -% from) >> 2)) & 0x7_ffff) << 5) | rt;
+        }
+        fn beq(from: u64, to: u64) u32 {
+            return 0x5400_0000 | ((@as(u32, @truncate((to -% from) >> 2)) & 0x7_ffff) << 5);
+        }
+    };
+
+    var p0: [18]u32 = @splat(svc);
+    p0[0] = sub_x5_x5_1;
+    p0[1] = enc.cbz(0x10004, 0x10040, 5);
+    p0[2] = add_x0_x0_1;
+    p0[3] = and_x3_x0_1;
+    p0[4] = enc.cbnz(0x10010, 0x30000, 3);
+    p0[5] = b(0x10014, 0x20000);
+    p0[16] = movz_x6_1;
+    p0[17] = svc;
+
+    var budgets: [42]u64 = undefined;
+    for (0..40) |i| budgets[i] = i + 1;
+    budgets[40..].* = .{ 1000, 10000 };
+    for ([_]bool{ false, true }) |chain| for (budgets) |budget| {
+        var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms, 0..) |*m, mi| {
+            m.code(0x30000, &.{
+                movz_x2_3,
+                b(0x30004, 0x10000),
+            });
+            m.code(0x20000, &.{
+                0xd341_fc03, // lsr x3, x0, #1
+                0x9240_0063, // and x3, x3, #1
+                0xf100_047f, // cmp x3, #1
+                enc.beq(0x2000c, 0x30000),
+                movz_x1_5,
+                b(0x20014, 0x30000),
+            });
+            m.code(0x10000, &p0);
+            if (jc.enabled) {
+                m.cpu.priv.jit.threshold = 8;
+                m.cpu.priv.jit.grow_threshold = 1;
+                m.cpu.priv.jit.chain = chain and m.cpu.priv.jit.chain;
+            }
+            m.regs.pc = 0x10040;
+            if (mi == 0) _ = m.run(4) else _ = m.runRef(4);
+            m.regs = .{ .pc = 0x10000 };
+            m.regs.x[5] = 60;
+            m.regs.x[1] = 0x1111;
+            m.regs.x[2] = 0x2222;
+            m.cpu.icount = 0;
+        }
+        try t.expectEqual(ms[1].runRef(budget), ms[0].run(budget));
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+        if (jc.enabled and budget >= 1000) {
+            const st = jitStats(&ms[0]);
+            try t.expect(st.compiles >= 1);
+            try t.expect(st.entries < 100);
+            var max_n: usize = 0;
+            for (st.members) |row| {
+                var n: usize = 0;
+                for (row) |v| {
+                    if (v != 0) n += 1;
+                }
+                max_n = @max(max_n, n);
+            }
+            try t.expect(max_n >= 4);
+            if (kwemu.stats_on) try t.expect(ms[0].cpu.priv.stats.jit.jx[jc.Jx.region_hops] > 0);
+        }
+    };
+
+    var ims: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ims) |*m| m.deinit();
+    for (&ims) |*m| {
+        m.code(0x20000, &.{
+            movz_x1_5,
+            br_x4,
+            movz_x2_3,
+            b(0x2000c, 0x10000),
+        });
+        m.code(0x10000, &.{ add_x0_x0_1, b(0x10004, 0x20000) });
+        m.regs.x[4] = 0x20008;
+        if (jc.enabled) {
+            m.cpu.priv.jit.threshold = 8;
+            m.cpu.priv.jit.grow_threshold = 1;
+        }
+    }
+    try t.expectEqual(ims[1].runRef(1000), ims[0].run(1000));
+    try t.expectEqual(ims[1].cpu.icount, ims[0].cpu.icount);
+    try t.expect(std.mem.eql(u8, std.mem.asBytes(&ims[0].regs), std.mem.asBytes(&ims[1].regs)));
+    if (jc.enabled) {
+        const st = jitStats(&ims[0]);
+        try t.expect(st.compiles >= 1);
+        try t.expect(st.exit_grows >= 1);
+        var max_n: usize = 0;
+        for (st.members) |row| {
+            var n: usize = 0;
+            for (row) |v| {
+                if (v != 0) n += 1;
+            }
+            max_n = @max(max_n, n);
+        }
+        try t.expect(max_n >= 3);
+        if (kwemu.stats_on) try t.expect(ims[0].cpu.priv.stats.jit.jx[jc.Jx.region_hops] > 0);
+    }
+}
+
 test "a64 jit: a flush asked for during a compile looks the block up again" {
     if (!jc.enabled) return error.SkipZigTest;
     var m = try Machine.init(t.allocator);

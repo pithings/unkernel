@@ -220,7 +220,8 @@ is a `loop` over a `br_table` with two entries per member: its checked
 entry, which falls through into the member, and the member itself (only
 for the member `run` entered). A member that leaves towards a member
 (terminator, side exit, or an indirect branch whose target matches a
-member's pc) sets the index and branches to the loop; other exits return
+member's pc) branches directly to a later member's checked entry, or
+sets the index and branches to the loop for an earlier one; other exits return
 to `run`, or enter the next module themselves (Chaining). `cpu.jit.cur`
 names the member a region left from.
 
@@ -279,9 +280,10 @@ names the member a region left from.
   Then it charges m. An
   indirect branch to the start of the running member tests only `jl` and
   `*irqp`. A failed check returns "done" with pc = m's start, and `run`
-  looks m up. The checks exist once per member, and a branch site is 6
-  bytes (an indirect target 18); inline checks per site would be 40% of
-  module bytes in apk (riscv64 guest).
+  looks m up. The checks exist once per member, and a branch site is 2
+  bytes forward or 6 bytes backward (an indirect target 14 forward, 18
+  backward); inline checks per site would be 40% of module bytes in apk
+  (riscv64 guest).
 - **Register file.** The prologue loads the union of the registers any
   member uses (the ISA's `blockUse`), the single epilogue writes back the
   union of those written. ISA state kept as emit-time knowledge (A64:
@@ -1008,11 +1010,6 @@ The evidence is in Numbers (2026-12-02 to 12-04, one x64 host, V8).
    code, a transfer is about 190 host instructions, and nothing that
    bought fewer transfers with more code has paid. In progress,
    unmeasured:
-   - forward member-to-member edges as structured `br` instead of the
-     `loop` + `br_table` hop (54-79 hops per 1000 guest instructions on
-     Perl; 0.4 against 0.8 ns in the synthetic model on an M4). First a
-     census of the hops that are static, single-target and forward in
-     member order: not worth building if under a third are;
    - a shorter path through the one shared chained exit when the target
      is compiled and unchanged since the last transfer from that exit:
      an estimated 130 of the 190 instructions are protocol (validation,

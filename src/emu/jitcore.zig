@@ -881,12 +881,11 @@ const xtlb_sets = @typeInfo(@FieldType(@FieldType(Cpu, "priv"), "tlb_x")).array.
 pub const jit_off = priv_off + @offsetOf(@FieldType(Cpu, "priv"), "jit");
 const jst_off = @offsetOf(Block, "jx") + @offsetOf(BlockState, "st");
 
-/// Region locals (`I.l_region` ..+3): `br_table` index of the code to run
-/// next (2 m = member m's checked entry, 2 m + 1 = member m itself; see
-/// `emitMembers`), the address of the member being run (stored to
-/// cpu.jit.cur on exit), the tgen of a member while its checked entry tests
-/// it, and the members checked in this run of the function (a bit per
-/// position, `checkedEntry`).
+/// Region locals (`I.l_region` ..+3): `l_next` (`br_table` index read at the
+/// dispatch loop head; static forward hops branch directly without setting it),
+/// `l_cur` (address of the running member, stored to cpu.jit.cur on exit),
+/// `l_tg` (tgen of a member while checkedEntry tests it), and `l_g` (bitmask
+/// of members checked in this run of the function).
 pub const n_region_locals = 4;
 
 pub const Error = error{ Unsupported, Overflow };
@@ -902,10 +901,10 @@ pub const Error = error{ Unsupported, Overflow };
 // two entries per member: its checked entry (the checks below, then the
 // member) and the member itself (only for the member `run` entered; an
 // indirect jump to the start of the member being run continues in the
-// member's own loop). A branch site only sets the index and branches to the
-// loop, so a module carries the checks once per member, not once per branch
-// site and target. Only exits to other pcs, hand-backs and stops return to
-// `run`.
+// member's own loop). A branch site branches directly to a later member's
+// checked entry, or sets the index and branches to the loop for an earlier one,
+// so a module carries the checks once per member, not once per branch site and
+// target. Only exits to other pcs, hand-backs and stops return to `run`.
 //
 // Home and guest members: a block's `st` names one region, its home, and
 // `run` enters the block only through that module. A region may also hold
@@ -973,6 +972,8 @@ pub const Region = struct {
     /// Nesting levels of the dispatch loop and of the current member's loop.
     top: u32 = 0,
     self: u32 = 0,
+    /// Number of members in the active `emitMembersOf` cluster.
+    cluster_len: u32 = 0,
     /// v2 (`emitRegionV2` sets them): per member, its cluster (function 1 +
     /// cluster holds it) and its position in that function's `br_table`.
     cl: [max_members]u8 = undefined,
@@ -1461,7 +1462,16 @@ pub fn Jit(comptime I: type) type {
                 }
                 if ((rg.block(t).pc ^ rg.block(rg.cur).pc) >> 12 != 0) e.statInc(Jx.region_cross);
                 if (e.v2 and rg.cl[t] != rg.cl[rg.cur]) return e.transferV2(rg, t);
-                e.k64(2 * @as(u64, if (e.v2) rg.pos[t] else t));
+                const cur_pos: u32 = if (e.v2) rg.pos[rg.cur] else @intCast(rg.cur);
+                const tgt_pos: u32 = if (e.v2) rg.pos[t] else @intCast(t);
+                if (tgt_pos > cur_pos) {
+                    e.site = 2;
+                    I.sync(e);
+                    e.op(W.br);
+                    e.uleb(e.nest - (rg.top + 2 * (rg.cluster_len - tgt_pos)));
+                    return;
+                }
+                e.k64(2 * @as(u64, tgt_pos));
                 e.set(l_next);
                 e.site = 2;
                 I.sync(e);
@@ -2574,18 +2584,14 @@ pub fn Jit(comptime I: type) type {
             e.op(W.i64_shr_u);
             e.k64(0xff);
             e.op(W.i64_and);
-            e.set(l_g);
+            e.set(l_next);
             e.k64(1);
-            e.get(l_g);
+            e.get(l_next);
             e.op(W.i64_shl);
             e.set(l_g); // the entered member is checked (run looked it up)
-            e.get(l_cur);
-            e.addr();
-            e.mem(W.i64_load32_u, 2, jst_off);
-            e.k64(member_shift - 1);
-            e.op(W.i64_shr_u);
-            e.k64(0x1fe);
-            e.op(W.i64_and);
+            e.get(l_next);
+            e.k64(1);
+            e.op(W.i64_shl);
             e.k64(1);
             e.op(W.i64_or);
             e.set(l_next);
@@ -2598,6 +2604,7 @@ pub fn Jit(comptime I: type) type {
         /// one v2 cluster, where member list[i] has position i), from l_next.
         fn emitMembersOf(e: *Emit, cpu: *Cpu, rg: *Region, list: []const u8) void {
             const k = list.len;
+            rg.cluster_len = @intCast(k);
             e.open(W.loop, W.void_t);
             rg.top = e.nest;
             for (0..2 * k) |_| e.open(W.block, W.void_t);
