@@ -93,3 +93,9 @@ SPIR-V headers) into `vendor/toolchain/glslc` for
 `test/vk/guest/build-llama.sh` (`GLSLC=` names another). wterm (`@wterm/dom`
 0.5.10, Apache-2.0) is an npm dependency of `web/`, pinned exactly and
 locked in `pnpm-lock.yaml` (see web.md).
+`kernel/tools/check-pins.sh` downloads every file a `pins.sh` pins (each
+`NAME_URL` and each apk in `ALPINE_APKS`) and checks its SHA-256 with
+`fetch_verified`, as a fresh build does. It exits 1 if one fails. A build
+with the file in `vendor/downloads` would not notice, for example, that
+Alpine's main repository dropped the pinned revision. It does not check
+git trees (the kernel, LLVM, virglrenderer) or Binaryen.
