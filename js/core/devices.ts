@@ -34,7 +34,7 @@
 import { BaseDisk, CowDisk, F_RO, HttpBase, type BlockDevice, type CowDiskStats } from "./block.ts";
 import { OpfsDisk, type OpfsDiskStats } from "./opfs-disk.ts";
 import { BootError } from "./load.ts";
-import { NetStack, type NetBackend, type NetTunnel } from "./net.ts";
+import { NetStack, offlineBackend, type NetBackend, type NetTunnel } from "./net.ts";
 import type { ControlState } from "./tailscale/control.ts";
 import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
 import { fetchRoutes } from "./net-fetch.ts";
@@ -107,6 +107,8 @@ export interface NetSpec extends SpecCommon {
 	kind: "net";
 	backend:
 		| { kind: "direct" }
+		/** No way out: the device is there, every connection and lookup is refused (net.ts offlineBackend()). */
+		| { kind: "offline" }
 		| {
 			kind: "wisp"; servers: string | string[]; headers?: Record<string, string>;
 			/** Plain HTTP to these host names is answered with fetch() from these base URLs (net-fetch.ts fetchRoutes()). */
@@ -182,7 +184,7 @@ export interface DeviceRegistry {
 	backends: Record<string, (spec: never, ctx: DeviceContext) => NetBackend>;
 }
 
-/** The universal kinds: "http" disks with the overlay in memory, and Wisp. */
+/** The universal kinds: "http" disks with the overlay in memory, Wisp, and offline. */
 export const coreDevices: DeviceRegistry = {
 	disks: {
 		async http(spec: HttpDiskSpec, ctx: DeviceContext) {
@@ -192,6 +194,7 @@ export const coreDevices: DeviceRegistry = {
 		},
 	},
 	backends: {
+		offline: () => offlineBackend(),
 		wisp: (spec: Extract<NetBackendSpec, { kind: "wisp" }>, ctx: DeviceContext) =>
 			wispBackend(spec.servers, { headers: spec.headers, log: ctx.log }),
 	},
