@@ -218,9 +218,9 @@ pub fn decode(raw: u32) ?Fast {
             else => {},
         }
     }
-    // FCMP, FCMPE (single, double; register or #0.0)
+    // FCMP, FCMPE (single, double; register or #0.0; bit 4 = E/signal)
     if (raw & 0xffa0_fc07 == 0x1e20_2000) {
-        return .{ .kind = .fcmp, .n = n, .m = m, .h = @intCast(bits(raw, 22, 22)), .zero = raw & 8 != 0 };
+        return .{ .kind = .fcmp, .n = n, .m = m, .h = @intCast(bits(raw, 22, 22)), .zero = raw & 8 != 0, .op = @intCast(bits(raw, 4, 4)) };
     }
     return decodeFp(raw, d, n, m);
 }
@@ -271,7 +271,7 @@ fn decodeFp(raw: u32, d: u8, n: u8, m: u8) ?Fast {
         };
     }
     if (sf) return null; // M
-    if (bits(raw, 11, 10) == 0b01) return .{ .kind = .fccmp, .n = n, .m = m, .h = h, .d = d & 15, .k = ops.condMask(@intCast(bits(raw, 15, 12))) };
+    if (bits(raw, 11, 10) == 0b01) return .{ .kind = .fccmp, .n = n, .m = m, .h = h, .d = d & 15, .op = @intCast(bits(raw, 4, 4)), .k = ops.condMask(@intCast(bits(raw, 15, 12))) };
     // 1 source: opcode 10000 Rn Rd
     if (bits(raw, 14, 10) == 0b10000) {
         return switch (bits(raw, 20, 15)) {
@@ -361,6 +361,35 @@ fn isNan(e: *Emit, r: u8, double: bool) void {
     fp(e, r, double);
     fp(e, r, double);
     e.op(if (double) W.f64_ne else 0x5c); // f32.ne
+}
+/// Push the i32 "operand is a signalling NaN" (NaN with quiet bit clear).
+fn isSnan(e: *Emit, r: u8, double: bool) void {
+    cm.get(e, vlo(r));
+    if (double) {
+        e.k64(0x7fff_ffff_ffff_ffff);
+        e.op(W.i64_and);
+        e.tee(cm.l_t);
+        e.k64(0x7ff0_0000_0000_0000);
+        e.op(W.i64_gt_u);
+        e.get(cm.l_t);
+        e.k64(0x0008_0000_0000_0000);
+        e.op(W.i64_and);
+        e.op(W.i64_eqz);
+        e.op(W.i32_and);
+    } else {
+        e.op(W.i32_wrap);
+        e.k32(0x7fff_ffff);
+        e.op(W.i32_and);
+        e.op(W.i64_ext_u);
+        e.tee(cm.l_t);
+        e.k64(0x7f80_0000);
+        e.op(W.i64_gt_u);
+        e.get(cm.l_t);
+        e.k64(0x0040_0000);
+        e.op(W.i64_and);
+        e.op(W.i64_eqz);
+        e.op(W.i32_and);
+    }
 }
 
 const fpcr_off = cm.off(ops.nzcv_slot) + 4;
@@ -482,19 +511,39 @@ pub fn emit(e: *Emit, f: Fast, at: At) void {
                 e.open(W.@"if", W.void_t);
             }
             const dbl = f.h == 1;
-            // NaNs and denormals flushed by FZ need the interpreter
-            // to produce the comparison flags and FPSR.IOC/IDC.
+            // Denormals flushed by FZ need the interpreter for IDC before NaN
+            // handling (FPCompare flushes inputs first). NaN operands are
+            // handled inline (unordered = C|V, IOC on FCMPE/FCCMPE or sNaN).
+            fzOk(e, if (f.zero) &.{f.n} else &.{ f.n, f.m }, dbl, null, .registers);
+            e.op(W.i32_eqz);
+            e.open(W.@"if", W.void_t);
+            e.handBack(at.k, at.pc);
+            e.close();
             isNan(e, f.n, dbl);
             if (!f.zero) {
                 isNan(e, f.m, dbl);
                 e.op(W.i32_or);
             }
-            fzOk(e, if (f.zero) &.{f.n} else &.{ f.n, f.m }, dbl, null, .registers);
-            e.op(W.i32_eqz);
-            e.op(W.i32_or);
             e.open(W.@"if", W.void_t);
-            e.handBack(at.k, at.pc);
-            e.close();
+            if (f.op == 1) {
+                e.k64(c.FPSR_IOC);
+                e.set(cm.l_t);
+                orFpsr(e, cm.l_t);
+            } else {
+                isSnan(e, f.n, dbl);
+                if (!f.zero) {
+                    isSnan(e, f.m, dbl);
+                    e.op(W.i32_or);
+                }
+                e.open(W.@"if", W.void_t);
+                e.k64(c.FPSR_IOC);
+                e.set(cm.l_t);
+                orFpsr(e, cm.l_t);
+                e.close();
+            }
+            e.k64(c.C | c.V);
+            e.set(cm.l_nzcv);
+            e.op(W.@"else");
             // less: N; equal: Z C; greater: C
             e.k64(c.N);
             e.k64(c.Z | c.C);
@@ -508,6 +557,7 @@ pub fn emit(e: *Emit, f: Fast, at: At) void {
             e.op(if (dbl) W.f64_lt else W.f32_lt);
             e.op(W.select);
             e.set(cm.l_nzcv);
+            e.close();
             if (f.kind == .fccmp) {
                 e.op(W.@"else");
                 e.k64(@as(u64, f.d) << 28);
@@ -705,6 +755,28 @@ fn isZero(e: *Emit, l: u32, dbl: bool) void {
         e.op(W.i32_shl);
         e.op(W.i32_eqz);
     }
+}
+
+/// Push the i32 "the raw bits in local l are finite (biased exponent < max)".
+fn isFinite(e: *Emit, l: u32, dbl: bool) void {
+    const top: u6 = if (dbl) 53 else 56;
+    e.get(l);
+    e.k64(if (dbl) 1 else 33);
+    e.op(W.i64_shl);
+    e.k64(@as(u64, if (dbl) 0x7ff else 0xff) << top);
+    e.op(W.i64_lt_u);
+}
+
+/// Push the i32 "FPCR selects RNE with FZ clear and both FPSR.IXC and
+/// FPSR.UFC are set" from FPCR and FPSR as `fastIxc` saved them in local l.
+fn fastIxcUfcFrom(e: *Emit, l: u32) void {
+    const fpcr_mask: u64 = @as(u32, @bitCast(fpcr_fast_mask)) | c.FPCR_FZ;
+    const flags: u64 = @as(u64, c.FPSR_IXC | c.FPSR_UFC) << 32;
+    e.get(l);
+    e.k64(fpcr_mask | flags);
+    e.op(W.i64_and);
+    e.k64(flags);
+    e.op(W.i64_eq);
 }
 
 /// Push the i32 "inRange(l) or +-0.0".
@@ -1343,48 +1415,59 @@ fn fpFast(e: *Emit, f: Fast, at: At) void {
     // and lm are the registers' own locals, and Vd may be one of them).
     // Then the exact zeros.
     switch (f.kind) {
-        .farith => if (f.op >= 2) { // FADD, FSUB
-            // TwoSum (exact without overflow, and with denormals): bb = r - a,
-            // err = (a - (r - bb)) + (b' - bb); a zero sum has err = 0.
-            pushF(e, t0, dbl);
-            pushF(e, ln, dbl);
-            fop(e, dbl, Fo.f64_sub, Fo.f32_sub);
-            popF(e, t2, dbl);
-            pushF(e, ln, dbl);
-            pushF(e, t0, dbl);
-            pushF(e, t2, dbl);
-            fop(e, dbl, Fo.f64_sub, Fo.f32_sub);
-            fop(e, dbl, Fo.f64_sub, Fo.f32_sub);
-            pushF(e, lm, dbl);
-            if (f.op == 3) fop(e, dbl, Fo.f64_neg, Fo.f32_neg);
-            pushF(e, t2, dbl);
-            fop(e, dbl, Fo.f64_sub, Fo.f32_sub);
-            fop(e, dbl, Fo.f64_add, Fo.f32_add);
-            popF(e, t3, dbl);
-            // fast: in range or zero, err finite (err - err == 0)
-            inRangeOrZero(e, t0, dbl);
-            pushF(e, t3, dbl);
-            pushF(e, t3, dbl);
-            fop(e, dbl, Fo.f64_sub, Fo.f32_sub);
-            if (dbl) e.kf(0.0) else f32zero(e);
-            e.op(if (dbl) W.f64_eq else W.f32_eq);
+        .farith, .fsqrt => {
+            // With RNE, FZ = 0, and both IXC and UFC already set, any finite
+            // result (including subnormals and underflow to +-0.0) cannot raise
+            // any new flag and wasm's IEEE-754 RNE result is bit-exact.
+            fastIxcUfcFrom(e, t7);
+            isFinite(e, t0, dbl);
             e.op(W.i32_and);
-            fastFrom(e, t7);
-            e.op(W.i32_and);
-            guardFz(e, f, dbl, ln, lm);
             e.open(W.@"if", W.void_t);
-            // inexact = err != 0
-            pushF(e, t3, dbl);
-            if (dbl) e.kf(0.0) else f32zero(e);
-            fop(e, dbl, Fo.f64_ne, Fo.f32_ne);
-            orIxcIf(e);
-            e.get(t0);
-            cm.setScalar(e, vlo(f.d));
+            putRes(e, f, t0);
             e.op(W.@"else");
-            fpSlow(e, f, at);
+            if (f.kind == .farith and f.op >= 2) { // FADD, FSUB
+                // TwoSum (exact without overflow, and with denormals): bb = r - a,
+                // err = (a - (r - bb)) + (b' - bb); a zero sum has err = 0.
+                pushF(e, t0, dbl);
+                pushF(e, ln, dbl);
+                fop(e, dbl, Fo.f64_sub, Fo.f32_sub);
+                popF(e, t2, dbl);
+                pushF(e, ln, dbl);
+                pushF(e, t0, dbl);
+                pushF(e, t2, dbl);
+                fop(e, dbl, Fo.f64_sub, Fo.f32_sub);
+                fop(e, dbl, Fo.f64_sub, Fo.f32_sub);
+                pushF(e, lm, dbl);
+                if (f.op == 3) fop(e, dbl, Fo.f64_neg, Fo.f32_neg);
+                pushF(e, t2, dbl);
+                fop(e, dbl, Fo.f64_sub, Fo.f32_sub);
+                fop(e, dbl, Fo.f64_add, Fo.f32_add);
+                popF(e, t3, dbl);
+                // fast: in range or zero, err finite (err - err == 0)
+                inRangeOrZero(e, t0, dbl);
+                pushF(e, t3, dbl);
+                pushF(e, t3, dbl);
+                fop(e, dbl, Fo.f64_sub, Fo.f32_sub);
+                if (dbl) e.kf(0.0) else f32zero(e);
+                e.op(if (dbl) W.f64_eq else W.f32_eq);
+                e.op(W.i32_and);
+                fastFrom(e, t7);
+                e.op(W.i32_and);
+                guardFz(e, f, dbl, ln, lm);
+                e.open(W.@"if", W.void_t);
+                // inexact = err != 0
+                pushF(e, t3, dbl);
+                if (dbl) e.kf(0.0) else f32zero(e);
+                fop(e, dbl, Fo.f64_ne, Fo.f32_ne);
+                orIxcIf(e);
+                e.get(t0);
+                cm.setScalar(e, vlo(f.d));
+                e.op(W.@"else");
+                fpSlow(e, f, at);
+                e.close();
+            } else coldExactOrZero(e, f, at, dbl, ln, lm);
             e.close();
-        } else coldExactOrZero(e, f, at, dbl, ln, lm),
-        .fsqrt => coldExactOrZero(e, f, at, dbl, ln, lm),
+        },
         .cvtf => {
             fastFrom(e, t7);
             e.open(W.@"if", W.void_t);
@@ -1492,6 +1575,15 @@ fn fmaFused(e: *Emit, f: Fast, at: At) void {
     e.get(t0);
     cm.setScalar(e, vlo(f.d));
     e.op(W.@"else");
+    // With RNE, FZ = 0, and both IXC and UFC already set, any finite fused
+    // result (including subnormals and underflow to +-0.0) is bit-exact.
+    fastIxcUfcFrom(e, t7);
+    isFinite(e, t0, dbl);
+    e.op(W.i32_and);
+    e.open(W.@"if", W.void_t);
+    e.get(t0);
+    cm.setScalar(e, vlo(f.d));
+    e.op(W.@"else");
     // t1 = "an exact zero", the operands looked at only for a zero result
     e.k64(0);
     e.set(t1);
@@ -1526,6 +1618,7 @@ fn fmaFused(e: *Emit, f: Fast, at: At) void {
     cm.setScalar(e, vlo(f.d));
     e.op(W.@"else");
     fpSlow(e, f, at);
+    e.close();
     e.close();
     e.close();
 }
