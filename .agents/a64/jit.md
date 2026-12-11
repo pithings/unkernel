@@ -42,8 +42,8 @@ but SVC, UDF and unallocated space) are handed back without a call.
 
 ## How compiled code runs (`tier.run`)
 
-- `jit.C.ready` counts each pass of a block towards the threshold (2^17
-  retired instructions, 2^18 while the host reports slow compiles; 1 with
+- `jit.C.ready` counts each pass of a block towards the threshold (2^18
+  retired instructions, 2^19 while the host reports slow compiles; 1 with
   an eager host) and compiles the block, with
   the region gathered around it, once hot. A block counting down runs at
   most its countdown's worth of self-loop passes inside `runOps` (`cap`),

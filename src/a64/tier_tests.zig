@@ -884,11 +884,11 @@ test "a64 tier: an interrupt stop inside a compiled region names the member that
 }
 
 test "a64 tier: arena resets keep running the right code" {
-    var m = try Machine.initSize(t.allocator, 64 << 20);
+    var m = try Machine.initSize(t.allocator, 160 << 20);
     defer m.deinit();
-    // 12000 pages, each a block of 40 adds and a branch to the next page:
+    // 36000 pages, each a block of 40 adds and a branch to the next page:
     // more ops than the arena holds.
-    const n = 12000;
+    const n = 36000;
     var words: [41]u32 = undefined;
     for (0..40) |i| words[i] = A.addi(0, 0, 1);
     words[40] = A.b(@intCast((4096 - 160) / 4));

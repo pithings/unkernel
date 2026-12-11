@@ -42,7 +42,7 @@ static void *thread_fn(void *arg)
 
 /*
  * Hot loops for kwemu's JIT tier, which compiles a block once it has
- * retired 2^17 instructions: 64-bit and W integer ops, mul/div/rem, and
+ * retired 2^18 instructions: 64-bit and W integer ops, mul/div/rem, and
  * byte/half/word loads and stores over fresh anonymous pages, so the first
  * touch of each page faults from inside compiled code. HOT_EXPECT is what a
  * native build computes: `cc -O2 -o /tmp/kwtest guest/src/test/kwtest.c
@@ -2351,7 +2351,7 @@ __attribute__((noinline, aligned(64))) static long pt_fn(long x)
 }
 static long (*volatile pt_fnp)(long) = pt_fn;
 
-/* Enough calls for pt_fn and the loop to be compiled (2^17 instructions a block). */
+/* Enough calls for pt_fn and the loop to be compiled (2^18 instructions a block). */
 static long pt_warm(void)
 {
 	long s = 0;
