@@ -1727,6 +1727,59 @@ export class HttpBase implements DiskBase {
 // ---------------------------------------------------------------------------
 // A read-only disk straight from a base (no overlay): a distro image.
 
+/** A read-only HTTP image split into fixed-size files, with a possibly shorter last file. */
+export class HttpPartsBase implements DiskBase {
+	readonly size: number;
+	readonly identity: string;
+	readonly parts: readonly HttpBase[];
+	readonly partSize: number;
+
+	private constructor(parts: HttpBase[], partSize: number) {
+		this.parts = parts;
+		this.partSize = partSize;
+		this.size = (parts.length - 1) * partSize + parts.at(-1)!.size;
+		this.identity = JSON.stringify(["http-parts", partSize, parts.map((p) => p.identity)]);
+	}
+
+	/** Probe each part once, retaining its first chunk and checking its own validator on later reads. */
+	static async open(urls: readonly string[], partSize: number, opts: HttpBaseOptions = {}): Promise<HttpPartsBase> {
+		if (!urls.length || urls.some((u) => typeof u !== "string" || !u.length))
+			throw new Error("HTTP disk parts must be a non-empty list of URLs");
+		if (!Number.isSafeInteger(partSize) || partSize <= 0 || !Number.isSafeInteger(urls.length * partSize))
+			throw new Error("HTTP disk partSize must be a positive safe integer, with a safe total size");
+		// A distro header describes the whole image, not any one part. Do not
+		// interpret its prefetch/background hints against a part's local size.
+		const opened = await Promise.allSettled(urls.map((url) => HttpBase.open(url, { ...opts, strict: true, prefetch: false, background: false })));
+		const parts = opened.map((r) => { if (r.status === "rejected") throw r.reason; return r.value; });
+		for (let i = 0; i < parts.length; i++) {
+			const size = parts[i]!.size;
+			if (size <= 0 || size > partSize || (i < parts.length - 1 && size !== partSize))
+				throw new Error(`HTTP disk part ${i} has ${size} bytes; expected ${i === parts.length - 1 ? `1..${partSize}` : partSize}`);
+		}
+		return new HttpPartsBase(parts, partSize);
+	}
+
+	get stats(): HttpBaseStats {
+		const sum = (key: "requests" | "bytes" | "lazyRequests" | "aheadRequests" | "aheadBytes") => this.parts.reduce((n, p) => n + p.stats[key], 0);
+		return { requests: sum("requests"), bytes: sum("bytes"), lazyRequests: sum("lazyRequests"),
+			prefetch: 0, prefetchBytes: 0, prefetchState: "none", background: 0, backgroundBytes: 0, backgroundState: "none",
+			aheadRequests: sum("aheadRequests"), aheadBytes: sum("aheadBytes") };
+	}
+
+	async read(off: number, len: number): Promise<Uint8Array> {
+		if (!Number.isSafeInteger(off) || !Number.isSafeInteger(len) || off < 0 || len < 0 || off > this.size - len)
+			throw new Error("HTTP disk parts: read outside the image");
+		const out = new Uint8Array(len);
+		for (let done = 0; done < len;) {
+			const at = off + done, index = Math.floor(at / this.partSize), local = at % this.partSize;
+			const n = Math.min(len - done, this.parts[index]!.size - local);
+			out.set(await this.parts[index]!.read(local, n), done);
+			done += n;
+		}
+		return out;
+	}
+}
+
 /**
  * A read-only BlockDevice that reads a DiskBase (e.g. an HttpBase) with no
  * overlay: the guest's writes fail with EROFS. In a snapshot it is the

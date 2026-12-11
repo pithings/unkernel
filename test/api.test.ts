@@ -170,6 +170,51 @@ const ownerThreadTests: Array<() => void> = [];
 const ownerThread = (onThread: boolean, register: () => void) => (onThread ? void ownerThreadTests.push(register) : register());
 
 describe("api", { concurrency: CONCURRENCY }, () => {
+	for (const { worker, shared, name } of TRANSPORTS) test(`multipart HTTP disk specs reach the guest read-only (${name})`, async (t) => {
+		const partSize = 32768;
+		const image = Uint8Array.from({ length: 81920 }, (_, i) => (i * 7 + (i >> 9)) & 255);
+		const server = createServer((req, res) => {
+			const index = Number(req.url?.slice(1));
+			const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "");
+			if (!Number.isInteger(index) || index < 0 || index > 2 || !m) { res.writeHead(404); res.end(); return; }
+			const part = image.subarray(index * partSize, (index + 1) * partSize);
+			const start = Number(m[1]), end = Math.min(Number(m[2]), part.length - 1);
+			res.writeHead(206, { "content-range": `bytes ${start}-${end}/${part.length}`, "content-length": end - start + 1, etag: `"part-${index}"` });
+			res.end(part.subarray(start, end + 1));
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		t.after(() => { server.closeAllConnections(); server.close(); });
+		const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+		const vm = await boot(t, { worker, shared, memoryMiB: 512, log: () => {}, disks: [{ kind: "http", parts: [0, 1, 2].map((i) => `${base}/${i}`), partSize, chunkSize: 1024 }] });
+		const result = await vm.exec("sh", ["-c", "sha256sum /dev/wda; cat /sys/block/wda/ro"]);
+		assert.equal(result.exitCode, 0, result.stderr);
+		assert.deepEqual(result.stdout.trim().split(/\s+/), [createHash("sha256").update(image).digest("hex"), "/dev/wda", "1"]);
+	});
+
+	test("multipart HTTP disk specs resolve each relative URL before crossing to a worker", { skip: !!process.env.UNKERNEL_DIST && "a platform from the sources" }, async (t) => {
+		const image = new Uint8Array(4096).fill(0x5a);
+		const server = createServer((req, res) => {
+			const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "")!;
+			const start = Number(m[1]), end = Math.min(Number(m[2]), image.length - 1);
+			res.writeHead(206, { "content-range": `bytes ${start}-${end}/${image.length}`, etag: '"part"' });
+			res.end(image.subarray(start, end + 1));
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		t.after(() => { server.closeAllConnections(); server.close(); });
+		const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+		const [{ nodePlatform }, { createKernelOn }] = await Promise.all([import("../js/node/platform.ts"), import("../js/core/create-kernel.ts")]);
+		const resolved: string[] = [], parts = ["image.0", "image.1"];
+		const vm = await createKernelOn({ ...nodePlatform(pathToFileURL(kernelFile)), absoluteUrl: (src) => { resolved.push(src); return new URL(src, base).href; } }, {
+			worker: true, kernel: kernelModule, memoryMiB: 512, log: () => {}, disks: [{ kind: "http", parts, partSize: image.length }],
+		});
+		t.after(() => vm.stop({ reason: "test cleanup" }));
+		const result = await vm.exec("sh", ["-c", "sha256sum /dev/wda"]);
+		assert.equal(result.exitCode, 0, result.stderr);
+		assert.equal(result.stdout.trim().split(/\s+/)[0], createHash("sha256").update(image).update(image).digest("hex"));
+		assert.deepEqual(resolved, parts);
+		assert.deepEqual(parts, ["image.0", "image.1"], "the caller's spec is not changed");
+	});
+
 	// Powering off with exit code 0 is checked by the display, data disk, jit and device tests.
 	for (const { worker, shared, name, transport } of TRANSPORTS) describe(`createKernel() with no devices, one kernel (${spec}, ${name})`, { concurrency: 1 }, () => {
 		const stages: string[] = [], kernelLines: string[] = [];

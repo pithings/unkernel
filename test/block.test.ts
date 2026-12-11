@@ -14,7 +14,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { CowDisk, DirectBlocks, HttpBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
+import { CowDisk, DirectBlocks, HttpBase, HttpPartsBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
+import { webDevices } from "../js/web/devices.ts";
 import { restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
 import { decodeKwsparse, encodeKwsparse, isZeroBlock, readKwsparse } from "../js/core/kwsparse.ts";
 import { IRQ_SYNC, Kernel } from "../js/core/kernel.ts";
@@ -24,6 +25,29 @@ import { buildDisks, coreDevices, type DeviceRegistry, type DiskSpec } from "../
 import { openDisks } from "../js/core/distro.ts";
 
 const B = 4096;
+
+test("http disk parts: a spec reads across part boundaries and stays read-only", async (t) => {
+	const partSize = 2048;
+	const img = Uint8Array.from({ length: 5120 }, (_, i) => (i * 7 + (i >> 8)) & 255);
+	const urls = ["https://example.invalid/disk.0", "https://example.invalid/disk.1", "https://example.invalid/disk.2"];
+	t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+		const i = urls.indexOf(url);
+		assert.ok(i >= 0, `unexpected part ${url}`);
+		const part = img.subarray(i * partSize, (i + 1) * partSize);
+		const m = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init?.headers).get("range") ?? "")!;
+		const start = Number(m[1]), end = Math.min(Number(m[2]), part.length - 1);
+		return new Response(part.slice(start, end + 1), { status: 206, headers: { "content-range": `bytes ${start}-${end}/${part.length}`, etag: `"part-${i}"` } });
+	});
+	const spec: DiskSpec = { kind: "http", parts: urls, partSize, chunkSize: 512 };
+	const { disks } = await buildDisks([structuredClone(spec)], coreDevices, diskCtx());
+	const disk = disks[0]!;
+	assert.equal(disk.size, img.length);
+	assert.equal(disk.readOnly, true);
+	const views = [new Uint8Array(64), new Uint8Array(3000)];
+	await disk.read(2000, views);
+	assert.deepEqual(Buffer.concat(views), Buffer.from(img.subarray(2000, 5064)));
+	assert.throws(() => disk.write(0, [new Uint8Array(512)]), /read-only/);
+});
 
 function deferred<T = void>() {
 	let resolve!: (v: T) => void, reject!: (e: unknown) => void;
@@ -1306,6 +1330,71 @@ function diskImage(size: number, fill: number, distro = false) {
 	}
 	return img;
 }
+
+test("HttpPartsBase: local ranges, strict validators, stable identities and part sizes", async (t) => {
+	const urls = ["https://example.invalid/0", "https://example.invalid/1", "https://example.invalid/2"];
+	const images = [Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8), Uint8Array.of(9, 10, 11, 12, 13, 14, 15, 16), Uint8Array.of(17, 18, 19)];
+	const etags = ['"a"', '"b"', '"c"'];
+	const asked: Array<[number, string]> = [];
+	t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+		const i = urls.indexOf(url), image = images[i]!;
+		assert.ok(image);
+		const range = new Headers(init?.headers).get("range")!;
+		asked.push([i, range]);
+		const m = /bytes=(\d+)-(\d+)/.exec(range)!;
+		const start = Number(m[1]), end = Math.min(Number(m[2]), image.length - 1);
+		return new Response(image.slice(start, end + 1), { status: 206, headers: { "content-range": `bytes ${start}-${end}/${image.length}`, etag: etags[i]! } });
+	});
+	const open = (extra = {}) => HttpPartsBase.open(urls, 8, { chunkSize: 4, readAhead: false, ...extra });
+	const base = await open();
+	assert.equal(base.size, 19);
+	assert.equal(asked.length, urls.length, "opening probes one chunk per part");
+	assert.equal(base.identity, (await open()).identity);
+	assert.notEqual(base.identity, (await HttpPartsBase.open([urls[1]!, urls[0]!, urls[2]!], 8, { chunkSize: 4 })).identity);
+	assert.deepEqual(await base.read(6, 12), Uint8Array.from({ length: 12 }, (_, i) => i + 7));
+	assert.ok(asked.some(([i, range]) => i === 0 && range === "bytes=4-7"));
+	assert.deepEqual(await base.read(19, 0), new Uint8Array());
+	for (const [off, len] of [[-1, 1], [18, 2], [0, -1], [0.5, 1]])
+		await assert.rejects(() => base.read(off!, len!), /outside the image/);
+	const fresh = await open();
+	etags[1] = '"changed"';
+	await assert.rejects(() => fresh.read(12, 4));
+	assert.notEqual(base.identity, (await open()).identity);
+	const ignoring = await open({ ignoreValidator: true });
+	etags[1] = '"changed-again"';
+	assert.deepEqual(await ignoring.read(12, 4), images[1]!.subarray(4));
+	const resized = await open({ ignoreValidator: true });
+	for (const partSize of [0, -1, 0.5, Number.MAX_SAFE_INTEGER])
+		await assert.rejects(() => HttpPartsBase.open(urls, partSize), /partSize/);
+	await assert.rejects(() => HttpPartsBase.open([], 8), /non-empty/);
+	images[1] = images[1]!.subarray(0, 7);
+	await assert.rejects(() => resized.read(12, 3), /size|range/i, "size checks still apply with ignoreValidator");
+	await assert.rejects(open, /part 1 has 7 bytes/);
+});
+
+test("http disk parts: core and web registries open a multipart distro image", async (t) => {
+	const partSize = 32 * KiB, img = diskImage(80 * KiB, 0x5a, true);
+	const parts = ["https://example.invalid/distro.0", "https://example.invalid/distro.1", "https://example.invalid/distro.2"];
+	t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+		const i = parts.indexOf(url);
+		assert.ok(i >= 0);
+		const image = img.subarray(i * partSize, (i + 1) * partSize);
+		const m = /bytes=(\d+)-(\d+)/.exec(new Headers(init?.headers).get("range")!)!;
+		const start = Number(m[1]), end = Math.min(Number(m[2]), image.length - 1);
+		return new Response(image.slice(start, end + 1), { status: 206, headers: { "content-range": `bytes ${start}-${end}/${image.length}`, etag: `"${i}"` } });
+	});
+	for (const registry of [coreDevices, webDevices]) {
+		const spec: DiskSpec = { kind: "http", parts, partSize, chunkSize: partSize, prefetch: false };
+		const { distro } = await openDisks(structuredClone(spec), [], registry, diskCtx());
+		assert.equal(distro!.disk.info.fs, "ext4");
+		assert.equal(distro!.disk.info.label, "kwroot");
+		assert.equal(distro!.disk.size, img.length);
+		const tail = new Uint8Array(1024);
+		await distro!.disk.read(img.length - tail.length, [tail]);
+		assert.deepEqual(tail, img.subarray(img.length - tail.length));
+		distro!.disk.close();
+	}
+});
 
 test("openDisks: a distro and two http disks behind a slow server open in about one round trip, in their given order", async () => {
 	const DELAY = 400, size = 1024 * KiB;
