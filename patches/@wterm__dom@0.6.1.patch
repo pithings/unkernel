@@ -1,0 +1,464 @@
+diff --git a/dist/gpu-renderer.d.ts b/dist/gpu-renderer.d.ts
+index 67c54bff1d5dac142e242fe8b673f20f24fe0042..9211c84a9074c4dd07cbcb9a696a6dff0e4833d6 100644
+--- a/dist/gpu-renderer.d.ts
++++ b/dist/gpu-renderer.d.ts
+@@ -19,12 +19,11 @@ export type GpuCursor = {
+     focused: boolean;
+ };
+ /**
+- * One terminal's cells on the shared context. Each frame is one instanced
+- * draw, handed to this terminal's canvas as an ImageBitmap without a copy.
++ * One terminal's cells drawn directly into its displayed WebGL canvas.
+  */
+ export declare class GpuGrid {
+     readonly canvas: HTMLCanvasElement;
+-    private output;
++    private onContextLost;
+     private ctx;
+     private vao;
+     private instances;
+@@ -37,7 +36,7 @@ export declare class GpuGrid {
+     private metrics;
+     private palette;
+     private cursor;
+-    static create(): GpuGrid | null;
++    static create(onContextLost: () => void): GpuGrid | null;
+     private constructor();
+     get contextLost(): boolean;
+     /** Sizes the canvas and picks the atlas; true when every row must be rebuilt. */
+@@ -49,7 +48,7 @@ export declare class GpuGrid {
+     get atlasStale(): boolean;
+     /** Accepts the current atlas after rebuilding every row against it. */
+     acknowledgeAtlas(): void;
+-    /** Whether a grid of this size fits the shared render target. */
++    /** Whether a grid of this size fits the backing-buffer budget. */
+     static fits(cols: number, rows: number, charWidth: number, rowHeight: number): boolean;
+     setCursor(cursor: GpuCursor | null): void;
+     draw(): void;
+diff --git a/dist/gpu-renderer.js b/dist/gpu-renderer.js
+index b754b373bfbe44d76ab13c4e9a7e53000e9537da..68b7aac53cb98a6f4e91cbb738865466cad0359f 100644
+--- a/dist/gpu-renderer.js
++++ b/dist/gpu-renderer.js
+@@ -17,8 +17,8 @@ const DECO_CURSOR_HOLLOW = 32;
+ // block element mask and decorations (mask | deco << 16), span in cells.
+ const STRIDE = 6;
+ const ATLAS_SIZE = 2048;
+-// Shared render target; one browser frame of terminals packs into it.
+-const TILE_SIZE = 4096;
++// Bound the backing buffer at high DPR or extreme terminal sizes.
++const MAX_GRID_SIZE = 4096;
+ const VERTEX = `#version 300 es
+ layout(location = 0) in vec2 corner;
+ layout(location = 1) in uint cell;
+@@ -149,7 +149,7 @@ function cubeColor(index) {
+     const level = (index - 232) * 10 + 8;
+     return (level << 16) | (level << 8) | level;
+ }
+-/** Glyph atlas for one font at one device pixel ratio, shared by terminals. */
++/** Glyph atlas for one terminal font at one device pixel ratio. */
+ class GlyphAtlas {
+     constructor(gl, font, dpr, charWidth, rowHeight) {
+         this.gl = gl;
+@@ -230,56 +230,10 @@ class GlyphAtlas {
+         }
+     }
+ }
+-/**
+- * One WebGL2 context for every terminal on the page. Browsers keep only about
+- * sixteen live contexts, so per-terminal contexts fail on large pane grids.
+- */
+ class GpuContext {
+-    static get() {
+-        if (GpuContext.shared === undefined) {
+-            try {
+-                GpuContext.shared = GpuContext.create();
+-            }
+-            catch {
+-                GpuContext.shared = null;
+-            }
+-        }
+-        if (GpuContext.shared?.lost)
+-            GpuContext.shared = null;
+-        return GpuContext.shared;
+-    }
+-    static create() {
+-        if (typeof OffscreenCanvas === "undefined")
+-            return null;
+-        const canvas = new OffscreenCanvas(TILE_SIZE, TILE_SIZE);
+-        if (typeof canvas.transferToImageBitmap !== "function")
+-            return null;
+-        const gl = canvas.getContext("webgl2", {
+-            alpha: false,
+-            antialias: false,
+-            depth: false,
+-            premultipliedAlpha: false,
+-            preserveDrawingBuffer: false,
+-        });
+-        return gl ? new GpuContext(canvas, gl) : null;
+-    }
+-    constructor(canvas, gl) {
++    constructor(gl) {
+         this.uniforms = {};
+-        this.atlases = new Map();
+-        this.batch = [];
+-        this.shelfX = 0;
+-        this.shelfY = 0;
+-        this.shelfH = 0;
+-        this.probe = null;
+-        this.probeObserver = null;
+-        this.flushScheduled = false;
+-        this.lost = false;
+-        this.canvas = canvas;
+         this.gl = gl;
+-        canvas.addEventListener("webglcontextlost", (e) => {
+-            e.preventDefault();
+-            this.lost = true;
+-        });
+         this.program = link(gl, VERTEX, FRAGMENT);
+         for (const name of [
+             "cellSize",
+@@ -294,74 +248,21 @@ class GpuContext {
+         gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
+         gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+     }
+-    get contextLost() {
+-        return this.lost || this.gl.isContextLost();
+-    }
+-    /**
+-     * Reserves a tile for one terminal's frame. Frames drawn in the same browser
+-     * frame share one snapshot of the tile canvas, copied out in `flush`.
+-     */
+-    tile(w, h) {
+-        if (w > TILE_SIZE || h > TILE_SIZE)
+-            return null;
+-        if (this.shelfX + w > TILE_SIZE) {
+-            this.shelfX = 0;
+-            this.shelfY += this.shelfH;
+-            this.shelfH = 0;
+-        }
+-        if (this.shelfY + h > TILE_SIZE) {
+-            this.flush();
+-            return this.tile(w, h);
+-        }
+-        const at = { x: this.shelfX, y: this.shelfY };
+-        this.shelfX += w;
+-        this.shelfH = Math.max(this.shelfH, h);
+-        return at;
+-    }
+-    present(target, x, y, w, h) {
+-        this.batch.push({ target, x, y, w, h });
+-        this.scheduleFlush();
+-    }
+-    /** Copies every queued tile to its terminal canvas. */
+-    flush() {
+-        this.flushScheduled = false;
+-        for (const t of this.batch)
+-            t.target.drawImage(this.canvas, t.x, t.y, t.w, t.h, 0, 0, t.w, t.h);
+-        this.batch.length = 0;
+-        this.shelfX = 0;
+-        this.shelfY = 0;
+-        this.shelfH = 0;
+-    }
+-    // Resize observers run after this frame's animation callbacks and before
+-    // paint, so every terminal that rendered this frame lands in one flush.
+-    scheduleFlush() {
+-        if (this.flushScheduled)
+-            return;
+-        this.flushScheduled = true;
+-        if (!this.probe) {
+-            this.probe = document.createElement("div");
+-            this.probe.style.cssText =
+-                "position:fixed;left:0;top:0;height:0;width:0;visibility:hidden;pointer-events:none";
+-            this.probe.setAttribute("aria-hidden", "true");
+-            this.probeObserver = new ResizeObserver(() => {
+-                if (this.flushScheduled)
+-                    this.flush();
+-            });
+-        }
+-        if (!this.probe.isConnected) {
+-            document.body.appendChild(this.probe);
+-            this.probeObserver.observe(this.probe);
+-        }
+-        this.probe.style.width = this.probe.style.width === "1px" ? "2px" : "1px";
+-    }
+     atlas(metrics, dpr) {
+         const key = `${metrics.fontFamily}|${metrics.fontSize}|${metrics.charWidth}|${metrics.rowHeight}|${dpr}`;
+-        let atlas = this.atlases.get(key);
+-        if (!atlas) {
+-            atlas = new GlyphAtlas(this.gl, { family: metrics.fontFamily, size: metrics.fontSize }, dpr, metrics.charWidth, metrics.rowHeight);
+-            this.atlases.set(key, atlas);
++        if (key !== this.atlasKey) {
++            if (this.glyphs)
++                this.gl.deleteTexture(this.glyphs.texture);
++            this.glyphs = new GlyphAtlas(this.gl, { family: metrics.fontFamily, size: metrics.fontSize }, dpr, metrics.charWidth, metrics.rowHeight);
++            this.atlasKey = key;
+         }
+-        return atlas;
++        return this.glyphs;
++    }
++    destroy() {
++        if (this.glyphs)
++            this.gl.deleteTexture(this.glyphs.texture);
++        this.gl.deleteBuffer(this.quad);
++        this.gl.deleteProgram(this.program);
+     }
+ }
+ function link(gl, vs, fs) {
+@@ -374,34 +275,47 @@ function link(gl, vs, fs) {
+         return s;
+     };
+     const p = gl.createProgram();
+-    gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+-    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
++    for (const [type, source] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
++        const shader = compile(type, source);
++        gl.attachShader(p, shader);
++        gl.deleteShader(shader);
++    }
+     gl.linkProgram(p);
+     if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+         throw new Error(gl.getProgramInfoLog(p) ?? "link");
+     return p;
+ }
+ /**
+- * One terminal's cells on the shared context. Each frame is one instanced
+- * draw, handed to this terminal's canvas as an ImageBitmap without a copy.
++ * Draw directly into the terminal's displayed WebGL canvas. Copying a tile
++ * from a shared OffscreenCanvas to a 2D context can synchronously read back
++ * the entire framebuffer, even when both WebGL and the compositor use a GPU.
+  */
+ export class GpuGrid {
+-    static create() {
+-        const ctx = GpuContext.get();
+-        if (!ctx)
++    static create(onContextLost) {
++        // Glyphs are still rasterized into a small offscreen 2D atlas.
++        if (typeof OffscreenCanvas === "undefined")
+             return null;
+         const canvas = document.createElement("canvas");
+-        const output = canvas.getContext("2d", { alpha: false });
+-        if (!output)
+-            return null;
++        canvas.width = canvas.height = 1;
++        let gl;
+         try {
+-            return new GpuGrid(ctx, canvas, output);
++            gl = canvas.getContext("webgl2", {
++                alpha: false,
++                antialias: false,
++                depth: false,
++                premultipliedAlpha: false,
++                preserveDrawingBuffer: false,
++            });
++            if (!gl)
++                return null;
++            return new GpuGrid(new GpuContext(gl), canvas, onContextLost);
+         }
+         catch {
++            gl?.getExtension("WEBGL_lose_context")?.loseContext();
+             return null;
+         }
+     }
+-    constructor(ctx, canvas, output) {
++    constructor(ctx, canvas, onContextLost) {
+         this.atlas = null;
+         this.atlasGeneration = -1;
+         this.data = new Uint32Array(0);
+@@ -413,7 +327,7 @@ export class GpuGrid {
+         this.cursor = null;
+         this.ctx = ctx;
+         this.canvas = canvas;
+-        this.output = output;
++        this.onContextLost = onContextLost;
+         canvas.className = "term-gpu-canvas";
+         canvas.setAttribute("aria-hidden", "true");
+         const gl = ctx.gl;
+@@ -430,9 +344,10 @@ export class GpuGrid {
+             gl.vertexAttribDivisor(1 + i, 1);
+         }
+         gl.bindVertexArray(null);
++        canvas.addEventListener("webglcontextlost", onContextLost);
+     }
+     get contextLost() {
+-        return this.ctx.contextLost;
++        return this.ctx.gl.isContextLost();
+     }
+     /** Sizes the canvas and picks the atlas; true when every row must be rebuilt. */
+     configure(cols, rows, metrics, palette) {
+@@ -463,6 +378,11 @@ export class GpuGrid {
+             const h = rows * metrics.rowHeight;
+             this.canvas.style.width = `${w}px`;
+             this.canvas.style.height = `${h}px`;
++            const width = Math.round(w * dpr), height = Math.round(h * dpr);
++            if (this.canvas.width !== width)
++                this.canvas.width = width;
++            if (this.canvas.height !== height)
++                this.canvas.height = height;
+             const gl = this.ctx.gl;
+             gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
+             gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.DYNAMIC_DRAW);
+@@ -536,28 +456,24 @@ export class GpuGrid {
+         if (this.atlas)
+             this.atlasGeneration = this.atlas.generation;
+     }
+-    /** Whether a grid of this size fits the shared render target. */
++    /** Whether a grid of this size fits the backing-buffer budget. */
+     static fits(cols, rows, charWidth, rowHeight) {
+         const dpr = window.devicePixelRatio || 1;
+-        return (Math.round(cols * charWidth * dpr) <= TILE_SIZE &&
+-            Math.round(rows * rowHeight * dpr) <= TILE_SIZE);
++        return (Math.round(cols * charWidth * dpr) <= MAX_GRID_SIZE &&
++            Math.round(rows * rowHeight * dpr) <= MAX_GRID_SIZE);
+     }
+     setCursor(cursor) {
+         this.cursor = cursor;
+     }
+     draw() {
+         const ctx = this.ctx;
+-        if (ctx.contextLost || !this.metrics || !this.atlas)
++        if (this.contextLost || !this.metrics || !this.atlas)
+             return;
+         const gl = ctx.gl;
+         const m = this.metrics;
+-        const width = Math.round(this.cols * m.charWidth * this.dpr);
+-        const height = Math.round(this.rows * m.rowHeight * this.dpr);
+-        const tile = ctx.tile(width, height);
+-        if (!tile)
+-            return;
+-        // GL's origin is bottom-left; tiles are addressed from the top for drawImage.
+-        gl.viewport(tile.x, TILE_SIZE - tile.y - height, width, height);
++        const width = this.canvas.width;
++        const height = this.canvas.height;
++        gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+         gl.useProgram(ctx.program);
+         this.atlas.bind(0);
+         gl.uniform1i(ctx.uniforms.atlas, 0);
+@@ -596,17 +512,17 @@ export class GpuGrid {
+         }
+         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.cols * this.rows);
+         gl.bindVertexArray(null);
+-        if (this.canvas.width !== width || this.canvas.height !== height) {
+-            this.canvas.width = width;
+-            this.canvas.height = height;
+-        }
+-        ctx.present(this.output, tile.x, tile.y, width, height);
+     }
+     destroy() {
+         const gl = this.ctx.gl;
+         gl.deleteBuffer(this.instances);
+         gl.deleteVertexArray(this.vao);
++        this.ctx.destroy();
++        this.canvas.removeEventListener("webglcontextlost", this.onContextLost);
+         this.canvas.remove();
++        // Release the browser's live context slot as soon as the terminal is hidden or closed.
++        if (!gl.isContextLost())
++            gl.getExtension("WEBGL_lose_context")?.loseContext();
+     }
+ }
+ function blend(a, b, t) {
+diff --git a/dist/renderer.d.ts b/dist/renderer.d.ts
+index dbff0264a6d9d0fe4feea8d7de0ef8c617216b8b..0e11049ba9fddd1a7b9ff28f7405cbda143e34f6 100644
+--- a/dist/renderer.d.ts
++++ b/dist/renderer.d.ts
+@@ -45,6 +45,7 @@ export declare class Renderer {
+     private viewport;
+     private gpu;
+     private gpuWanted;
++    private requestRender;
+     private gpuShown;
+     /** Every GPU row must be rebuilt: the DOM path painted frames the GPU missed. */
+     private gpuAllDirty;
+@@ -74,6 +75,7 @@ export declare class Renderer {
+     constructor(container: HTMLElement, options?: GraphicsLayerOptions & {
+         colorHost?: HTMLElement;
+         renderer?: "dom" | "webgl";
++        requestRender?: () => void;
+     });
+     setup(cols: number, rows: number): void;
+     /**
+@@ -138,6 +140,8 @@ export declare class Renderer {
+     private _hideGpu;
+     /** Resolves the theme's CSS colors to RGB for the GPU path. */
+     private _readPalette;
++    /** Free a hidden terminal's context without giving up WebGL when shown again. */
++    releaseGpu(): void;
+     destroy(): void;
+ }
+ //# sourceMappingURL=renderer.d.ts.map
+\ No newline at end of file
+diff --git a/dist/renderer.js b/dist/renderer.js
+index 05c93534c9ae3c6cde164329cd3ee0082c778f36..fb27ceda398f0fae2291a2014a2ab7c7f8986cc1 100644
+--- a/dist/renderer.js
++++ b/dist/renderer.js
+@@ -411,6 +411,7 @@ export class Renderer {
+         this.cellCharWidth = 0;
+         this.container = container;
+         this.gpuWanted = options.renderer === "webgl";
++        this.requestRender = options.requestRender;
+         this.colorHost = options.colorHost ?? container;
+         this.graphics = new GraphicsLayer(container, options);
+         this.searchLayer = document.createElement("div");
+@@ -1370,7 +1371,11 @@ export class Renderer {
+     }
+     _gpuFrame(core, viewport, resized) {
+         if (!this.gpu) {
+-            this.gpu = GpuGrid.create();
++            this.gpu = GpuGrid.create(() => {
++                this.gpuWanted = false;
++                this.releaseGpu();
++                this.requestRender?.();
++            });
+             if (!this.gpu) {
+                 this.gpuWanted = false;
+                 return false;
+@@ -1381,9 +1386,8 @@ export class Renderer {
+             this._observeHost();
+         }
+         if (this.gpu.contextLost) {
+-            this.gpu.destroy();
+-            this.gpu = null;
+             this.gpuWanted = false;
++            this.releaseGpu();
+             return false;
+         }
+         if (this.colorsChanged || !this.gpuPalette)
+@@ -1539,12 +1543,16 @@ export class Renderer {
+         probe.remove();
+         return palette;
+     }
+-    destroy() {
++    /** Free a hidden terminal's context without giving up WebGL when shown again. */
++    releaseGpu() {
++        this._hideGpu();
+         this.hostObserver?.disconnect();
+         this.hostObserver = null;
+-        this._syncBlink(false);
+         this.gpu?.destroy();
+         this.gpu = null;
++    }
++    destroy() {
++        this.releaseGpu();
+         this.syncColorOverrides();
+         this.painted = false;
+         this.selection?.dispose();
+diff --git a/dist/wterm.js b/dist/wterm.js
+index 581372e9dc3fe2213fac13e8de8d4dd975fad059..9bc0b9b4da4f8044312fe97839e226b1de9c7a8b 100644
+--- a/dist/wterm.js
++++ b/dist/wterm.js
+@@ -407,6 +407,7 @@ export class WTerm {
+                 maxImageWidth: this.maxImageWidth,
+                 maxImageHeight: this.maxImageHeight,
+                 renderer: this._rendererOption,
++                requestRender: () => this._scheduleRender(),
+             });
+             this.renderer.setup(this.cols, this.rows);
+             this.input = new InputHandler(this.element, (data, preserveScroll = false) => this._deliverInput(data, preserveScroll), () => this.bridge, () => this._charWidth > 0 && this._rowHeight > 0
+@@ -907,6 +908,8 @@ export class WTerm {
+         if (this._destroyed || paused === this._renderingPaused)
+             return;
+         this._renderingPaused = paused;
++        if (paused)
++            this.renderer?.releaseGpu();
+         this._onVisibilityChange();
+     }
+     _canRender() {
