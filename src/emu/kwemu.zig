@@ -128,10 +128,11 @@ const ppn_mask: u64 = (1 << 44) - 1;
 // replacement keeps the way with more countdown progress (jitcore.zig,
 // `victim`).
 
-/// Block table: 2-way set associative (a pair of hot blocks whose pcs
-/// collide must not evict each other forever).
-const nsets = 16384;
-const nblocks = 2 * nsets;
+/// Block table: 4-way set associative (same 32768-block budget as 16384 x 2,
+/// cutting 3-way conflict thrashing that drops region members).
+pub const block_ways = 4;
+const nsets = 8192;
+const nblocks = block_ways * nsets;
 /// Op arena (16 bytes per op, 6.45 MiB). With 128K ops, node's startup
 /// filled it every ~2M instructions (about 270 resets per `npx --version`,
 /// each freeing every compiled block); 384K ops cut npx by ~7%.
@@ -140,7 +141,10 @@ const nblocks = 2 * nsets;
 /// compiled (`tenure`). A full nursery is reset without touching compiled
 /// code (`resetNursery`); the tenured part is a ring whose oldest blocks
 /// make room (their code is dropped).
-const nops = 448 * 1024 - dtlb_extra_ops;
+const nops = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops;
+/// Ops given up for the JIT transfer cache (`jc.xfer_n` 16-byte entries + log + page filter)
+/// so `KW_CPU_SIZE` stays unchanged.
+const xfer_extra_ops = if (jc.enabled) jc.xfer_n + 64 else 0;
 /// Ops given up for the data TLBs beyond 1024 entries each, the fill log and
 /// the write-TLB reverse map (544.5 KiB), in steps of 1024 ops: 35K, so that
 /// KW_CPU_SIZE stays. The nursery shrinks by as much.
@@ -380,12 +384,15 @@ inline fn chunkMask(off: u64, len: u64) u64 {
     const top: u64 = if (hi == 63) std.math.maxInt(u64) else (@as(u64, 2) << hi) - 1;
     return top & ~((@as(u64, 1) << lo) - 1);
 }
-/// Index of way 0 of pc's set (way 1 follows it). Uses pc bits 1..28
-/// (pc >> 16 instead of pc >> 15 left bit 15 out, so in every 64 KiB of
-/// code each pc shared its set with pc ^ 0x8000, and a third hot block in
-/// such a set made the three evict each other until the op arena reset).
+/// Low bits of pc discarded by `blockSet` (2: AArch64 instructions are 4-byte
+/// aligned, so shifting by 1 left set bit 0 zero inside every 32 KiB window).
+pub const block_pc_shift: u6 = 2;
+pub const block_pc_hi_shift: u6 = block_pc_shift + @ctz(@as(u64, nsets));
+
+/// Index of way 0 of pc's set (`block_ways` consecutive ways). Uses pc bits
+/// 2..27 cleanly across all `nsets` sets.
 pub inline fn blockSet(pc: u64) usize {
-    return @intCast((((pc >> 1) ^ (pc >> 15)) & (nsets - 1)) * 2);
+    return @intCast((((pc >> block_pc_shift) ^ (pc >> block_pc_hi_shift)) & (nsets - 1)) * block_ways);
 }
 
 pub const Cpu = extern struct {
@@ -432,6 +439,7 @@ pub const Cpu = extern struct {
             x[i].tag = invalid_tag;
             x[i].gen = 0;
         }
+        if (jc.enabled) jc.clearXfer(self);
         if (rmap_check) self.rmapCheck();
     }
 
@@ -441,6 +449,7 @@ pub const Cpu = extern struct {
         const last = (end - 1) >> page_shift;
         if (last - first >= tlb_n) return self.flushAll();
         var vpn = first;
+        var xhit = false;
         while (true) : (vpn += 1) {
             const i: usize = @intCast(vpn & (tlb_n - 1));
             const d: usize = @intCast(vpn & (dtlb_n - 1));
@@ -453,10 +462,13 @@ pub const Cpu = extern struct {
                 if (x.tag == vpn) {
                     x.tag = invalid_tag;
                     x.gen = 0;
+                    xhit = true;
                 }
             }
+            if (jc.enabled and !xhit and jc.xferHasPage(self, vpn)) xhit = true;
             if (vpn == last) break;
         }
+        if (xhit and jc.enabled) jc.clearXfer(self);
         if (rmap_check) self.rmapCheck();
     }
 
@@ -469,6 +481,7 @@ pub const Cpu = extern struct {
         for (&self.priv.tlb_x) |*e| {
             if (e.gen != 0) e.gen = self.newGen();
         }
+        if (jc.enabled) jc.clearXfer(self);
     }
 
     /// A64 IC IVAU (by VA, to the point of unification; the I-cache is PIPT
@@ -482,16 +495,22 @@ pub const Cpu = extern struct {
     pub fn icInvalidate(self: *Cpu, va: u64) void {
         gx(self, Gx.ic_inval, 1);
         const vpn = va >> page_shift;
+        var xhit = false;
         for (self.priv.tlb_x[2 * @as(usize, @intCast(vpn & (tlb_n - 1))) ..][0..2]) |*e| {
-            if (e.tag == vpn and e.gen != 0) e.gen = self.newGen();
+            if (e.tag == vpn and e.gen != 0) {
+                e.gen = self.newGen();
+                xhit = true;
+            }
         }
         if (self.hostPageOf(va)) |page| {
             if (self.isMarked(page)) {
+                xhit = true;
                 for (&self.priv.tlb_x) |*e| {
                     if (e.gen != 0 and e.tag != invalid_tag and (e.tag << page_shift) +% e.add == page) e.gen = self.newGen();
                 }
             }
         }
+        if (xhit and jc.enabled) jc.clearXfer(self);
         self.priv.smc = 1;
     }
 
@@ -801,12 +820,15 @@ pub const Cpu = extern struct {
     /// Retire the exec-TLB generations of every mapping of host `page`: its
     /// blocks are revalidated (same raw words) before they run again.
     fn unmarkPage(self: *Cpu, page: u64) void {
+        var any = false;
         for (&self.priv.tlb_x) |*e| {
             if (e.gen != 0 and e.tag != invalid_tag and (e.tag << page_shift) +% e.add == page) {
                 gx(self, Gx.cs_retired, 1);
                 e.gen = self.newGen();
+                any = true;
             }
         }
+        if (jc.enabled) jc.clearXfer(self);
     }
 
     /// A store of `len` bytes at host address `host` (in a code-flagged
@@ -858,6 +880,7 @@ pub const Cpu = extern struct {
         }
         gx(self, Gx.mark_drops, 1);
         m.* = .{ .key = 0, .mask = 0 };
+        if (jc.enabled) jc.clearXfer(self);
     }
 
     /// Drop every decoded block and all compiled code (kw_cpu_init,
@@ -865,7 +888,10 @@ pub const Cpu = extern struct {
     pub fn resetCache(self: *Cpu) void {
         count(self, "resets", 1);
         if (stats_on) for (&self.priv.blocks) |*b| a64_tier.axLost(self, b, true);
-        if (jc.enabled) jc.releaseAll(self);
+        if (jc.enabled) {
+            jc.releaseAll(self);
+            jc.clearXfer(self);
+        }
         // Volatile stores: no memset import in the wasm object.
         const bs: [*]volatile Block = &self.priv.blocks;
         for (0..nblocks) |i| {
@@ -924,6 +950,7 @@ pub const Cpu = extern struct {
             if (m.mask != 0) self.rmapFlag(m.key & ~page_mask);
         }
         if (rmap_check) self.rmapCheck();
+        if (jc.enabled) jc.clearXfer(self);
         self.priv.ops_used = 0;
     }
 
@@ -933,7 +960,10 @@ pub const Cpu = extern struct {
     /// until the next nursery reset (marks may cover more than decoded code).
     pub fn resetTenured(self: *Cpu) void {
         if (stats_on) a64_tier.axTenReset(self);
-        if (jc.enabled) jc.releaseAll(self);
+        if (jc.enabled) {
+            jc.releaseAll(self);
+            jc.clearXfer(self);
+        }
         const bs: [*]volatile Block = &self.priv.blocks;
         for (0..nblocks) |i| {
             if (bs[i].pc == std.math.maxInt(u64) or bs[i].op == op_gone) continue;
@@ -1141,14 +1171,16 @@ pub const Cpu = extern struct {
         const set = blockSet(pc);
         // A generation is unique to one fill, so a block whose tgen equals
         // either entry of pc's exec-TLB set was validated under that live
-        // fill of its own page.
-        const x = self.priv.tlb_x[2 * @as(usize, @intCast((pc >> page_shift) & (tlb_n - 1))) ..][0..2];
-        const g0 = x[0].gen;
-        const g1 = x[1].gen;
-        const b0 = &self.priv.blocks[set];
-        if (b0.pc == pc and (b0.tgen == g0 or b0.tgen == g1)) return b0;
-        const b1 = &self.priv.blocks[set + 1];
-        if (b1.pc == pc and (b1.tgen == g0 or b1.tgen == g1)) return b1;
+        // fill of its own page. `lookupSlow` reuses an existing pc way, so pc
+        // appears at most once in a set.
+        inline for (0..block_ways) |way| {
+            const b = &self.priv.blocks[set + way];
+            if (b.pc == pc) {
+                const x = self.priv.tlb_x[2 * @as(usize, @intCast((pc >> page_shift) & (tlb_n - 1))) ..][0..2];
+                if (b.tgen == x[0].gen or b.tgen == x[1].gen) return b;
+                return self.lookupSlow(D, set, pc);
+            }
+        }
         return self.lookupSlow(D, set, pc);
     }
 
@@ -1157,7 +1189,8 @@ pub const Cpu = extern struct {
         try D.check(pc);
         const host = try self.execHost(pc);
         const gen = self.execGen(pc);
-        for (self.priv.blocks[set..][0..2]) |*b| {
+        const ways = self.priv.blocks[set..][0..block_ways];
+        for (ways) |*b| {
             if (b.pc == pc and b.host == host and b.op != op_gone and D.validate(self, b)) {
                 b.tgen = gen;
                 self.markCode(host & ~page_mask, b.mask);
@@ -1166,11 +1199,13 @@ pub const Cpu = extern struct {
             }
         }
         count(self, "decoded", 1);
-        const v = &self.priv.victim[set / 2];
+        const v = &self.priv.victim[set / block_ways];
         // Reuse a way that already holds this pc (stale copy), else the victim.
-        const way: usize = if (self.priv.blocks[set].pc == pc) 0 else if (self.priv.blocks[set + 1].pc == pc) 1 else blk: {
-            const w = if (jc.enabled) jc.victim(self, self.priv.blocks[set..][0..2], v.*) else v.*;
-            v.* ^= 1;
+        const way: usize = for (ways, 0..) |*b, i| {
+            if (b.pc == pc) break i;
+        } else blk: {
+            const w = if (jc.enabled) jc.victim(self, ways, v.*) else v.*;
+            v.* = (v.* + 1) & (block_ways - 1);
             break :blk w;
         };
         const b = &self.priv.blocks[set + way];
@@ -1195,7 +1230,6 @@ pub const Cpu = extern struct {
         comptime std.debug.assert(@sizeOf(T) == @sizeOf(Slot) and @alignOf(T) <= @alignOf(Slot));
         return @ptrCast(&self.priv.ops);
     }
-
 };
 
 comptime {
