@@ -86,8 +86,12 @@ pub const Kind = enum(u8) {
     /// Wd/Xd = Sn/Dn rounded to nearest with ties away (FCVTAS, FCVTAU:
     /// op 1 unsigned; q: Xd)
     cvta,
+    /// Wd = Dn truncated modulo 2^32, NZCV = 0Z00 (FJCVTZS; JSCVT only)
+    fjcvtzs,
     /// Dd = Sn (h 0) or Sd = Dn (h 1) (FCVT)
     fcvt,
+    /// Sd = Hn (h 0) or Dd = Hn (h 1) (FCVT from half)
+    fcvth,
     /// Sd/Dd = Sn/Dn rounded to an integral value (FRINTN, FRINTP, FRINTM,
     /// FRINTZ, FRINTA, FRINTX, FRINTI: `rnd` = opcode<2:0>, 0 N, 1 P, 2 M,
     /// 3 Z, 4 A, 6 X, 7 I; X and I round as FPCR.RMode says, X raises IXC)
@@ -143,6 +147,7 @@ pub fn decode(raw: u32) ?Fast {
     if (raw & 0xffe0_001f == 0xd400_0001) return .{ .kind = .svc };
     // FMOV (general): sf 0 0 11110 ftype 1 rmode opcode 000000 Rn Rd
     switch (raw & 0xffff_fc00) {
+        0x1e7e_0000 => return .{ .kind = .fjcvtzs, .d = d, .n = n, .raw = raw },
         0x1e26_0000 => return .{ .kind = .to_x, .d = d, .n = n, .mask = 0xffff_ffff }, // fmov wd, sn
         0x9e66_0000 => return .{ .kind = .to_x, .d = d, .n = n, .mask = ~@as(u64, 0) }, // fmov xd, dn
         0x9eae_0000 => return .{ .kind = .to_x, .d = d, .n = n, .h = 1, .mask = ~@as(u64, 0) }, // fmov xd, vn.d[1]
@@ -250,6 +255,8 @@ fn decodeFp(raw: u32, d: u8, n: u8, m: u8) ?Fast {
             else => null,
         };
     }
+    // FCVT Sd, Hn / Dd, Hn: ftype 11, opcode 00010 opc<0>
+    if (raw & 0xffff_7c00 == 0x1ee2_4000) return .{ .kind = .fcvth, .d = d, .n = n, .h = @intCast(bits(raw, 15, 15)), .raw = raw };
     // ftype 00 or 01 (bit 23 clear), M = S = 0, bit 21 set
     if (raw & 0x7fa0_0000 != 0x1e20_0000) return null;
     const sf = raw >> 31 != 0;
@@ -319,10 +326,11 @@ pub fn usage(f: Fast) Use {
         .fcmp => cm.rd(vlo(f.n)).with(if (f.zero) .{} else cm.rd(vlo(f.m))).with(.{ .flags_write = true }),
         .farith, .fminmax => cm.rd(vlo(f.n)).with(cm.rd(vlo(f.m))).with(cm.wr(vlo(f.d))),
         .fmadd => cm.rd(vlo(f.n)).with(cm.rd(vlo(f.m))).with(cm.rd(vlo(f.a))).with(cm.wr(vlo(f.d))),
-        .fsqrt, .fmov1, .fcvt, .frint => cm.rd(vlo(f.n)).with(cm.wr(vlo(f.d))),
+        .fsqrt, .fmov1, .fcvt, .fcvth, .frint => cm.rd(vlo(f.n)).with(cm.wr(vlo(f.d))),
         .fimm => cm.wr(vlo(f.d)),
         .fcsel => cm.rd(vlo(f.n)).with(cm.rd(vlo(f.m))).with(cm.wr(vlo(f.d))).with(.{ .flags_read = true }),
         .cvtf => cm.rd(if (f.vr) vlo(f.n) else xs(f.n)).with(cm.wr(vlo(f.d))),
+        .fjcvtzs => cm.rd(vlo(f.n)).with(cm.wr(xs(f.d))).with(.{ .flags_write = true }),
         .cvtz, .cvta, .cvtr => cm.rd(vlo(f.n)).with(cm.wr(if (f.vr) vlo(f.d) else xs(f.d))),
         .svc => .{},
     };
@@ -508,10 +516,12 @@ pub fn emit(e: *Emit, f: Fast, at: At) void {
             }
             alu.exactNow(e);
         },
+        .fjcvtzs => fjcvtzs(e, f, at),
         .fcvt, .fminmax => {
             if (at.k >= e.x.scalar_end and !emitRangeRun(e, f, at)) fpFast(e, f, at);
         },
         .farith, .fsqrt, .cvtf, .cvtz, .cvta, .fmadd, .cvtr => fpFast(e, f, at),
+        .fcvth => fcvtFromHalf(e, f, at),
         .frint => frint(e, f, at),
         .fmov1 => {
             const sign: u64 = if (f.h == 1) 1 << 63 else 1 << 31;
@@ -858,6 +868,49 @@ fn wide(e: *Emit, l: u32, p: u64) void {
     e.op(W.i64_sub);
     e.k64(p);
     e.op(W.i64_gt_s);
+}
+
+/// FCVT Sd, Hn and Dd, Hn: a zero or normal half (m = h & 0x7fff, m = 0
+/// or m - 0x400 <u 0x7800) converts exactly under any FPCR (AHP changes
+/// only exponent 31, halves are never flushed) and raises nothing: the
+/// sign (h ^ m) moved up, m rebiased and shifted into place, 0 for a zero.
+/// Subnormals and exponent 31 (Inf, NaN, AHP) take fpSlow.
+fn fcvtFromHalf(e: *Emit, f: Fast, at: At) void {
+    const dbl = f.h == 1;
+    const t0 = cm.l_t;
+    const t1 = cm.l_t + 1;
+    cm.get(e, vlo(f.n));
+    andMask(e, 0xffff);
+    e.tee(t0);
+    andMask(e, 0x7fff);
+    e.tee(t1);
+    e.k64(0x400);
+    e.op(W.i64_sub);
+    e.k64(0x7800);
+    e.op(W.i64_lt_u);
+    e.get(t1);
+    e.op(W.i64_eqz);
+    e.op(W.i32_or);
+    e.open(W.@"if", W.void_t);
+    e.get(t0);
+    e.get(t1);
+    e.op(W.i64_xor);
+    e.k64(if (dbl) 48 else 16);
+    e.op(W.i64_shl);
+    e.get(t1);
+    e.k64(if (dbl) (1023 - 15) << 10 else (127 - 15) << 10);
+    e.op(W.i64_add);
+    e.k64(if (dbl) 42 else 13);
+    e.op(W.i64_shl);
+    e.k64(0);
+    e.get(t1);
+    e.op(W.i32_wrap);
+    e.op(W.select);
+    e.op(W.i64_or);
+    cm.setScalar(e, vlo(f.d));
+    e.op(W.@"else");
+    fpSlow(e, f, at);
+    e.close();
 }
 
 /// The slow path: the interpreter runs the word (it cannot fault or trap,
@@ -1559,6 +1612,74 @@ fn orFpsr(e: *Emit, l: u32) void {
     e.op(W.i32_wrap);
     e.op(W.i32_or);
     e.mem(W.i32_store, 2, fpsr_off);
+}
+
+/// Push the i32 "FPCR.FZ is clear".
+fn fzClear(e: *Emit) void {
+    e.get(jc.l_x);
+    e.addr();
+    e.mem(W.i32_load, 2, fpcr_off);
+    e.k32(@bitCast(c.FPCR_FZ));
+    e.op(W.i32_and);
+    e.op(W.i32_eqz);
+}
+
+/// Use wasm truncation for finite magnitudes below 2^63. Outside this
+/// interval high significand bits may still contribute to the low word.
+fn fjcvtzs(e: *Emit, f: Fast, at: At) void {
+    if (e.cpu().priv.a64.isa & c.featureBit(.jscvt) == 0) return e.handBack(at.k, at.pc);
+    const input = srcLocal(e, vlo(f.n), cm.l_t + 4);
+    const integer = cm.l_t;
+    const flags = cm.l_t + 1;
+    e.get(input);
+    e.k64(0x7fff_ffff_ffff_ffff);
+    e.op(W.i64_and);
+    e.k64(@bitCast(@as(f64, 0x1p63)));
+    e.op(W.i64_lt_u);
+    fzClear(e);
+    e.op(W.i32_and);
+    e.op(W.i32_eqz);
+    e.open(W.@"if", W.void_t);
+    e.handBack(at.k, at.pc);
+    e.close();
+
+    pushF(e, input, true);
+    e.op(Fo.i64_trunc_f64_s);
+    e.tee(integer);
+    e.op(W.i32_wrap);
+    e.op(W.i64_ext_u);
+    cm.set(e, xs(f.d));
+
+    // Overflow takes priority over inexact. Rounding back to double is
+    // exact here: any magnitude above 2^53 was integral to begin with.
+    e.k64(c.FPSR_IOC);
+    e.k64(c.FPSR_IXC);
+    e.k64(0);
+    e.get(integer);
+    e.op(Fo.f64_convert_i64_s);
+    pushF(e, input, true);
+    e.op(Fo.f64_ne);
+    e.op(W.select);
+    e.get(integer);
+    e.op(W.i32_wrap);
+    e.op(W.i64_ext_s);
+    e.get(integer);
+    e.op(W.i64_ne);
+    e.op(W.select);
+    e.set(flags);
+    orFpsr(e, flags);
+
+    e.k64(c.Z);
+    e.k64(0);
+    e.get(flags);
+    e.op(W.i64_eqz);
+    e.get(input);
+    e.k64(1 << 63); // -0 sets neither Z nor IXC
+    e.op(W.i64_ne);
+    e.op(W.i32_and);
+    e.op(W.select);
+    e.set(cm.l_nzcv);
+    alu.exactNow(e);
 }
 
 /// Float to integer, rounded toward zero (Z), nearest with ties away (A)
