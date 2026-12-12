@@ -5,7 +5,7 @@
 // Usage below (`unkernel --help`); exit codes: 0 power off, 1 halt (or boot
 // failure), 2 restart, 124 --timeout, 253 panic, 254 wasm trap, 255 fatal.
 
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import * as nodeModule from "node:module";
 import { createServer, type Server, type Socket } from "node:net";
@@ -49,7 +49,7 @@ const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro al
        [--mem MiB] [--zram[=MiB] | --zswap[=MiB]] [--timeout seconds] [--input "text"] [--input-delay seconds]
        [--size COLSxROWS] [--stats] [--profile FILE [--profile-hz N] [--profile-insns N] [--profile-root DIR]]
        [--disk image.ext4[:ro]|URL[:ro]]... [--snapshot]
-       [--data FILE [--data-template FILE.kwsparse.gz]]
+       [--data FILE [--data-template FILE.kwsparse.gz] [--data-size GiB]]
        [--no-net | --net-wisp URL] [--net-mtu N] [--no-jit] [--display[=WxH[@DPI]]] [--gpu]
        [--tailscale] [--tailscale-authkey KEY] [--tailscale-state FILE] [--tailscale-login-server URL]
        [--tailscale-hostname NAME] [--tailscale-accept-routes] [--tailscale-rewrite]
@@ -123,8 +123,10 @@ kwdata that the page keeps in IndexedDB; the base mounts it at /data) after the
 --distro and --disk disks: wda without them. If FILE does not exist it is
 created (sparse, 4 GiB) from the data disk template: --data-template, else the kernel's bundled
 one (custom section unkernel.datadisk), else vendor/build/disk/kwdata.kwsparse.gz
-(kernel/build.sh datadisk). An existing FILE is used in place, like --disk
-(--snapshot applies too).
+(kernel/build.sh datadisk). --data-size GiB (a whole number from 4 to 1024, with
+or without a G suffix) makes a new FILE that large instead; the guest grows /data
+to fill it at boot. An existing FILE is used in place, like --disk (--snapshot
+applies too), and keeps its size: grow it with truncate -s.
 
 Networking (a user-mode NAT of TCP and UDP over host sockets) is on by
 default: --no-net disables it, --net-mtu N sets the MTU handed out by DHCP.
@@ -520,6 +522,16 @@ const addDisk = async (arg: string) => {
 const diskCount = () => (distro ? 1 : 0) + disks.length + diskSpecsOut.length;
 for (const spec of diskSpecs) await addDisk(spec);
 const dataPath = opt("data");
+const dataSizeArg = flag("data-size") ? opt("data-size") ?? "" : undefined;
+const dataGiB = dataSizeArg === undefined ? undefined : Number(/^(\d+)(?:G|GiB)?$/i.exec(dataSizeArg)?.[1] ?? NaN);
+if (dataGiB !== undefined && !(dataGiB >= 4 && dataGiB <= 1024)) {
+	process.stderr.write(`[host] --data-size: ${dataSizeArg || "(none)"} is not a whole number of GiB from 4 to 1024\n`);
+	process.exit(1);
+}
+if (dataGiB !== undefined && !dataPath) {
+	process.stderr.write("[host] --data-size needs --data FILE\n");
+	process.exit(1);
+}
 if (dataPath) {
 	if (!existsSync(dataPath)) {
 		const tplPath = opt("data-template") ?? (bundled.datadisk ? undefined : path.join(root, "vendor/build/disk/kwdata.kwsparse.gz"));
@@ -528,7 +540,11 @@ if (dataPath) {
 			process.exit(1);
 		}
 		const r = await createImageFromKwsparse(dataPath, tplPath ? readFileSync(tplPath) : bundled.datadisk!);
-		process.stderr.write(`[host] data disk: created ${dataPath} (${r.size / 1048576} MiB) from ${tplPath ? rel(tplPath) : "the bundled template"}\n`);
+		const size = dataGiB !== undefined ? Math.max(r.size, dataGiB * 2 ** 30) : r.size;
+		if (size > r.size) truncateSync(dataPath, size);
+		process.stderr.write(`[host] data disk: created ${dataPath} (${size / 1048576} MiB) from ${tplPath ? rel(tplPath) : "the bundled template"}\n`);
+	} else if (dataGiB !== undefined) {
+		process.stderr.write(`[host] --data-size: ${dataPath} exists and keeps its size (${statSync(dataPath).size / 1048576} MiB); grow it with truncate -s\n`);
 	}
 	await addDisk(dataPath);
 	process.stderr.write(`[host] data disk: ${dataPath} is /dev/wd${String.fromCharCode(96 + diskCount())}\n`);
