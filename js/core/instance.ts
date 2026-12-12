@@ -1062,10 +1062,11 @@ export class KernelInstance implements KernelHandle {
 
 	/**
 	 * Ask the guest to write back all file systems and flush its disks (the
-	 * sync IRQ), e.g. before a page goes away. Resolves true once every
-	 * persistent disk (FileDisk, a CowDisk saved in IndexedDB) has completed
-	 * a flush issued after the call, false after `timeout` ms (default 3000).
-	 * True at once without persistent disks.
+	 * sync IRQ), e.g. before a page goes away. Resolves true once the guest
+	 * has ended a sync that began after the call and the newest flush of
+	 * every persistent disk (FileDisk, a CowDisk saved in IndexedDB) has
+	 * succeeded (Kernel.requestSync()), false after `timeout` ms (default
+	 * 3000). True at once without persistent disks.
 	 */
 	sync(opts: { timeout?: number } = {}): Promise<boolean> {
 		return this.kernel.requestSync(opts);

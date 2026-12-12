@@ -1142,7 +1142,8 @@ console.log(stdout.trim());
 			vm.write("echo 360000 > /proc/sys/vm/dirty_expire_centisecs; echo 360000 > /proc/sys/vm/dirty_writeback_centisecs; " +
 				"mount -o remount,commit=600 /data && echo kept-$((6*7)) > /data/kept.txt && echo written\n");
 			await waitFor(/^written/m, at);
-			assert.equal(await vm.sync({ timeout: 10000 }), true, "the kernel confirms the sync with a flush");
+			assert.equal(await vm.sync({ timeout: 10000 }), true, "the kernel confirms the sync");
+			if (vm instanceof sdk.KernelInstance) assert.ok(vm.kernel.syncs.flushedSeq > 0, "the kernel reported the end of its sync (wasm_sync_end)");
 			if (vm instanceof sdk.WorkerKernel) {
 				const d = vm.disks[0]!;
 				assert.deepEqual({ index: d.index, kind: d.kind, persistent: d.persistent, readOnly: d.readOnly, size: d.size }, { index: 0, kind: "file", persistent: true, readOnly: false, size: 4 * 2 ** 30 });

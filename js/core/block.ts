@@ -40,8 +40,8 @@
 // across the asynchronous part of a request.
 //
 // Persistent disks (CowDisk with a store, FileDisk) count their flushes, so
-// Kernel.requestSync() can wait for a flush issued after its request
-// (flushSeq, whenFlushed).
+// Kernel.requestSync() can wait for their newest flush, or for one issued
+// after its request (flushSeq, whenFlushed).
 //
 // Machine snapshots (Kernel.snapshot()) do not copy disks. A disk that can
 // be part of one says which disk it is and keeps a write generation
@@ -396,7 +396,8 @@ export class BlockHost {
 /**
  * Counts flushes: flushSeq is the number of flushes issued, and
  * whenFlushed(n) resolves once a flush issued after the n-th one has
- * completed successfully. Flushes of one disk complete in order.
+ * completed successfully. Flushes of one disk complete in order. The
+ * kernel's syncs are counted the same way (Kernel.syncs).
  */
 export class FlushTracker {
 	flushSeq = 0;
