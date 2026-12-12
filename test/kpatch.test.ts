@@ -46,6 +46,30 @@ test("walking immediates: data bounds are half-open and leave index reporting in
 	assert.deepEqual(collect([10, 20]), [["const64", 10], ["offset", 19], ["func", 3]]);
 });
 
+test("walking immediates: SIMD (0xfd) instructions decode memargs, lanes and 16-byte payloads", () => {
+	const z16 = new Array(16).fill(0);
+	const body = Uint8Array.of(
+		0,                                     // No locals.
+		0x41, 0, 0xfd, 0, 4, 32,              // v128.load align=4 offset=32.
+		0xfd, 12, ...z16,                     // v128.const 0.
+		0xfd, 13, ...z16,                     // i8x16.shuffle 0..0.
+		0xfd, 27, 2, 0x1a,                    // i32x4.extract_lane 2; drop.
+		0x41, 0, 0xfd, 92, 2, 48,             // v128.load32_zero align=2 offset=48.
+		0x41, 0, 0xfd, 86, 2, 64, 1,          // v128.load32_lane align=2 offset=64 lane=1.
+		0xfd, 0xae, 1, 0x1a,                  // i32x4.add (sub=174); drop.
+		0x12, 7,                              // return_call 7.
+		0x0b,
+	);
+	const out: [string, number | bigint][] = [];
+	walkBody(body, 0, body.length, (kind, value) => out.push([kind, value]));
+	assert.deepEqual(out, [
+		["const32", 0], ["offset", 32],
+		["const32", 0], ["offset", 48],
+		["const32", 0], ["offset", 64],
+		["func", 7],
+	]);
+});
+
 test("byte patch: edits, inserts, deletes and moved blocks round-trip", async () => {
 	const base = rand(200_000, 7);
 	const parts = [base.subarray(50_000, 90_000), rand(3000, 9), base.subarray(0, 50_000), base.subarray(120_000)];
