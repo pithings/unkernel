@@ -1313,11 +1313,11 @@ pub fn Jit(comptime I: type) type {
             }
 
             /// Inline data-TLB lookup for an access of `size` bytes at the
-            /// address in local `I.l_va`: leaves the host address on the stack
-            /// (as a memory operand), or hands op k (at pc) back on a miss
-            /// (same test as Cpu.load/storeChk: tag == vpn of the last byte).
-            /// `tlb_off`: tlb_r_off or tlb_w_off.
-            pub fn tlbCheck(e: *Emit, k: usize, pc: u64, tlb_off: u64, size: u64) void {
+            /// address in local `I.l_va`: leaves the 64-bit host address on
+            /// the stack (before `e.addr()`), or hands op k (at pc) back on a
+            /// miss (same test as Cpu.load/storeChk: tag == vpn of the last
+            /// byte). `tlb_off`: tlb_r_off or tlb_w_off.
+            pub fn tlbCheck64(e: *Emit, k: usize, pc: u64, tlb_off: u64, size: u64) void {
                 e.get(l_cpu);
                 e.get(I.l_va);
                 e.k64(8);
@@ -1344,17 +1344,24 @@ pub fn Jit(comptime I: type) type {
                 e.mem(W.i64_load, 3, tlb_off + 8); // add
                 e.get(I.l_va);
                 e.op(W.i64_add);
+            }
+
+            /// Inline data-TLB lookup leaving the host address as a memory
+            /// operand on the stack.
+            pub fn tlbCheck(e: *Emit, k: usize, pc: u64, tlb_off: u64, size: u64) void {
+                e.tlbCheck64(k, pc, tlb_off, size);
                 e.addr();
             }
 
-            /// `tlbCheck` for a load of `size` bytes (at most `split_max`)
+            /// `tlbCheck64` for a load of `size` bytes (at most `split_max`)
             /// that may cross a page end: on a miss, Cpu.jitLoadSplit copies
-            /// a straddling access's bytes from both pages and the code loads
-            /// them from its buffer and runs on; an in-page miss or a fault
-            /// still hands op k back. Without env.table, plain `tlbCheck`.
-            pub fn tlbCheckSplit(e: *Emit, k: usize, pc: u64, size: u64) void {
+            /// a straddling access's bytes from both pages and leaves its
+            /// buffer's 64-bit host address on the stack; an in-page miss or a
+            /// fault still hands op k back. Without env.table or for 1-byte
+            /// loads, plain `tlbCheck64`.
+            pub fn tlbCheckSplit64(e: *Emit, k: usize, pc: u64, size: u64) void {
                 std.debug.assert(size <= split_max);
-                if (!e.table or size < 2) return e.tlbCheck(k, pc, tlb_r_off, size);
+                if (!e.table or size < 2) return e.tlbCheck64(k, pc, tlb_r_off, size);
                 e.get(l_cpu);
                 e.get(I.l_va);
                 e.k64(8);
@@ -1390,6 +1397,12 @@ pub fn Jit(comptime I: type) type {
                 e.get(I.l_va);
                 e.op(W.i64_add);
                 e.close();
+            }
+
+            /// `tlbCheckSplit64` leaving the host address as a memory operand
+            /// on the stack.
+            pub fn tlbCheckSplit(e: *Emit, k: usize, pc: u64, size: u64) void {
+                e.tlbCheckSplit64(k, pc, size);
                 e.addr();
             }
 

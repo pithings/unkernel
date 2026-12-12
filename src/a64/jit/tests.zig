@@ -952,3 +952,154 @@ test "a64 jit: vector loads across a page end run on in compiled code, a fault s
         }
     }
 }
+
+test "a64 jit: TLB coalescing preserves split V-loads and invalidates split groups on stores or other split loads" {
+    // 1. Coalesced 34-byte V-load group (ldr h + two ldur q off x5) straddling a page end: 0 hand-backs.
+    const coalesced = [_]u32{
+        0x7d40_00a0, // ldr h0, [x5]
+        0x3cc0_20a1, // ldur q1, [x5, #2]
+        0x3cc1_20a2, // ldur q2, [x5, #18]
+        svc,
+    };
+    for ([_]usize{ 2, 1 }) |pages| {
+        var ms = [2]Machine{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.mapData(0x40000, pages);
+            for (0..pages * 4096) |i| m.at(0x40000 + i)[0] = @truncate(i *% 11 +% 5);
+            m.regs.x[5] = 0x40ff0; // 34 bytes cross 0x41000
+            m.code(0x10000, &coalesced);
+        }
+        for (0..3) |_| {
+            for (&ms) |*m| m.regs.pc = 0x10000;
+            const et = ms[0].run(100);
+            const er = ms[1].runRef(100);
+            try t.expectEqual(er, et);
+            try t.expectEqual(if (pages == 2) @as(u32, mach.EV_SYSCALL) else et, et);
+            try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+            try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        }
+        if (jc.enabled) {
+            const st = jitStats(&ms[0]);
+            try t.expect(st.entries >= 1);
+            if (pages == 2) try t.expectEqual(@as(u64, 0), st.handbacks) else try t.expect(st.handbacks >= 1);
+        }
+    }
+
+    // 2. Intervening aliasing store must not leave a follower reading stale bytes from priv.split.
+    const with_store = [_]u32{
+        0x3dc0_00a0, // ldr q0, [x5]
+        0xf900_00c1, // str x1, [x6]   (x6 == x5 + 16)
+        0x3dc0_04a1, // ldr q1, [x5, #16]
+        svc,
+    };
+    {
+        var ms = [2]Machine{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.mapData(0x40000, 2);
+            for (0..2 * 4096) |i| m.at(0x40000 + i)[0] = @truncate(i *% 13 +% 1);
+            m.regs.x[5] = 0x40ff8; // straddles 0x41000
+            m.regs.x[6] = 0x41008; // x5 + 16
+            m.code(0x10000, &with_store);
+        }
+        for (0..4) |i| {
+            for (&ms) |*m| {
+                m.regs.x[1] = 0xdead_beef_cafe_0000 +% i;
+                m.regs.pc = 0x10000;
+            }
+            const et = ms[0].run(100);
+            const er = ms[1].runRef(100);
+            try t.expectEqual(er, et);
+            try t.expectEqual(@as(u32, mach.EV_SYSCALL), et);
+            try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+            try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        }
+    }
+
+    // 3. Intervening straddling V-load must not overwrite priv.split under another open group.
+    const with_other_split = [_]u32{
+        0x3dc0_00a0, // ldr q0, [x5]
+        0xad40_08c1, // ldp q1, q2, [x6]
+        0x3dc0_04a3, // ldr q3, [x5, #16]
+        svc,
+    };
+    {
+        var ms = [2]Machine{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.mapData(0x40000, 2);
+            for (0..2 * 4096) |i| m.at(0x40000 + i)[0] = @truncate(i *% 17 +% 9);
+            m.regs.x[5] = 0x40ff8;
+            m.regs.x[6] = 0x40ff0;
+            m.code(0x10000, &with_other_split);
+        }
+        for (0..3) |_| {
+            for (&ms) |*m| m.regs.pc = 0x10000;
+            const et = ms[0].run(100);
+            const er = ms[1].runRef(100);
+            try t.expectEqual(er, et);
+            try t.expectEqual(@as(u32, mach.EV_SYSCALL), et);
+            try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+            try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        }
+        if (jc.enabled) {
+            const st = jitStats(&ms[0]);
+            try t.expect(st.entries >= 1);
+            try t.expectEqual(@as(u64, 0), st.handbacks);
+        }
+    }
+}
+
+test "a64 jit: TLB coalescing preserves code-page invalidation on mixed RWX accesses" {
+    // A0 (0x10000): read-then-write off [x6] targeting RWX page B (0x20000):
+    //   ldr w1, [x6]; ldr w2, [x6, #4]; str w5, [x6]; ldr w3, [x6]; b B
+    // A1 (0x11000): write-then-read off [x6] targeting RWX page B (0x20000):
+    //   str w5, [x6]; ldr w1, [x6]; ldr w2, [x6, #4]; b B
+    // Both must keep exact state and retire B's generation when B is rewritten.
+    const movz_x0_2: u32 = 0xd280_0040;
+    const ldr_w1_x6: u32 = 0xb940_00c1; // ldr w1, [x6]
+    const ldr_w2_x6_4: u32 = 0xb940_04c2; // ldr w2, [x6, #4]
+    const ldr_w3_x6: u32 = 0xb940_00c3; // ldr w3, [x6]
+    const str_w5_x6: u32 = 0xb900_00c5; // str w5, [x6]
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| {
+        const pb = m.frame();
+        @memcpy(m.bytes(pb)[0..8], std.mem.sliceAsBytes(&[_]u32{ movz_x0_1, svc }));
+        m.map(0x20000, pb, 2 | 4 | 8); // R W X
+        m.code(0x10000, &.{ ldr_w1_x6, ldr_w2_x6_4, str_w5_x6, ldr_w3_x6, b(0x10010, 0x20000) });
+        m.code(0x11000, &.{ str_w5_x6, ldr_w1_x6, ldr_w2_x6_4, b(0x1100c, 0x20000) });
+        m.regs.x[6] = 0x20000;
+        if (jc.enabled) {
+            m.cpu.priv.jit.region_max = 1;
+            m.cpu.priv.jit.grow_threshold = std.math.maxInt(u32);
+        }
+    }
+    for ([_]u64{ 0x10000, 0x11000 }) |entry| {
+        for (0..40) |i| {
+            const want_word: u32 = if (i < 25) movz_x0_1 else if (i % 2 == 0) movz_x0_2 else movz_x0_7;
+            for (&ms) |*m| {
+                m.regs.x[5] = want_word;
+                m.regs.x[0] = 0;
+                m.regs.x[1] = 0;
+                m.regs.x[2] = 0;
+                m.regs.x[3] = 0;
+                m.regs.pc = entry;
+                m.cpu.icount = 0;
+            }
+            const et = ms[0].run(1000);
+            const er = ms[1].runRef(1000);
+            try t.expectEqual(er, et);
+            try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+            try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+            try t.expectEqual(@as(u64, if (i < 25) 1 else if (i % 2 == 0) 2 else 7), ms[0].regs.x[0]);
+            if (entry == 0x10000) {
+                try t.expectEqual(@as(u64, want_word), ms[0].regs.x[3]);
+            } else {
+                try t.expectEqual(@as(u64, want_word), ms[0].regs.x[1]);
+            }
+            try t.expectEqual(@as(u64, svc), ms[0].regs.x[2]);
+        }
+    }
+}
