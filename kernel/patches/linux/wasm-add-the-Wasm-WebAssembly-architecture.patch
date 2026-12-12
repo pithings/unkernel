@@ -172,7 +172,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/Kbuild                         |    1 +
  arch/wasm/Kconfig                        |  119 ++
  arch/wasm/Kconfig.debug                  |    1 +
- arch/wasm/Makefile                       |   64 ++
+ arch/wasm/Makefile                       |   65 ++
  arch/wasm/include/asm/Kbuild             |   11 +
  arch/wasm/include/asm/asm.h              |   44 +
  arch/wasm/include/asm/atomic.h           |   77 ++
@@ -275,7 +275,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  183 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10836 insertions(+)
+ 106 files changed, 10837 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -520,7 +520,7 @@ diff --git a/arch/wasm/Makefile b/arch/wasm/Makefile
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/Makefile
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,65 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +
 +KBUILD_DEFCONFIG := kw_defconfig
@@ -530,6 +530,7 @@ new file mode 100644
 +
 +KCFLAGS += -nostdlib -fno-builtin
 +KCFLAGS += -march=wasm64
++KCFLAGS += -msimd128 -mtail-call -mextended-const
 +KAFLAGS += -march=wasm64
 +KBUILD_LDFLAGS += -mwasm64
 +

@@ -215,6 +215,15 @@ export function walkBody(w: Uint8Array, p: number, end: number, imm: (kind: ImmK
 			else throw new Error(`kremap: unknown opcode 0xfc ${sub}`);
 			break;
 		}
+		case 0xfd: {
+			const sub = uleb();
+			if (sub <= 11 || sub === 92 || sub === 93) memarg();
+			else if (sub === 12 || sub === 13) p += 16;
+			else if (sub >= 21 && sub <= 34) p++;
+			else if (sub >= 84 && sub <= 91) { memarg(); p++; }
+			else if (sub > 255) throw new Error(`kremap: unknown opcode 0xfd ${sub}`);
+			break;
+		}
 		case 0xfe: {
 			const sub = uleb();
 			if (sub === 3) p++;
