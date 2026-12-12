@@ -408,9 +408,19 @@ test("kwsparse round trip (zero blocks dropped, gzip, validation)", async () => 
 	assert.deepEqual(base.read(6 * B, B), new Uint8Array(B));
 });
 
-function fakeKernel(disks: ConstructorParameters<typeof Kernel>[0]["disks"]) {
-	// An empty module: the constructor reads its imports (which drivers the kernel has).
-	const module = new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+/** A module that only imports `unkernel` functions of type () -> (): the constructor reads its imports (which drivers the kernel has). */
+function kernelModule(...names: string[]): WebAssembly.Module {
+	const str = (s: string) => [s.length, ...new TextEncoder().encode(s)];
+	const section = (id: number, body: number[]) => [id, body.length, ...body];
+	const imports = names.flatMap((n) => [...str("unkernel"), ...str(n), 0, 0]);
+	return new WebAssembly.Module(new Uint8Array([
+		0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+		...section(1, [1, 0x60, 0, 0]),
+		...section(2, [names.length, ...imports]),
+	]));
+}
+
+function fakeKernel(disks: ConstructorParameters<typeof Kernel>[0]["disks"], module = kernelModule()) {
 	const k = new Kernel({ module, disks, write: () => {}, log: () => {} });
 	k.memory = new WebAssembly.Memory({ initial: 1 });
 	k.irqAddr = 64;
@@ -418,7 +428,67 @@ function fakeKernel(disks: ConstructorParameters<typeof Kernel>[0]["disks"]) {
 }
 const irqBits = (k: Kernel) => k.dv().getUint32(k.irqAddr!, true);
 
-test("requestSync: true after a later flush of every persistent disk", async () => {
+const syncKernel = (disks: ConstructorParameters<typeof Kernel>[0]["disks"]) => fakeKernel(disks, kernelModule("wasm_sync_begin", "wasm_sync_end"));
+
+test("requestSync: a flush before the kernel's sync ends does not count", async () => {
+	const { d } = await openDisk();
+	const k = syncKernel([d]);
+	await wr(d, 0, fill(1));
+	let result: boolean | undefined;
+	const p = k.requestSync({ timeout: 2000 }).then((r) => (result = r));
+	assert.equal(irqBits(k) & (1 << IRQ_SYNC), 1 << IRQ_SYNC);
+	k.dv().setUint32(k.irqAddr!, irqBits(k) & ~(1 << IRQ_SYNC), true);
+	await d.flush(); // the guest flushes for something else before its sync writes back
+	await tick();
+	assert.equal(result, undefined, "a flush is not the end of the sync");
+	k.syncBegan();
+	await wr(d, B, fill(2));
+	await d.flush(); // the sync's writeback and flush
+	k.syncEnded();
+	assert.equal(await p, true);
+});
+
+test("requestSync: a sync that began before the request does not count", async () => {
+	const { d } = await openDisk();
+	const k = syncKernel([d]);
+	k.syncBegan();
+	let result: boolean | undefined;
+	const p = k.requestSync({ timeout: 2000 }).then((r) => (result = r));
+	k.syncEnded();
+	await tick();
+	assert.equal(result, undefined, "that sync may have passed the data before the request");
+	k.syncBegan();
+	k.syncEnded();
+	assert.equal(await p, true);
+});
+
+test("requestSync starts no save of its own: a snapshot may seal the disks at any time", async () => {
+	const { d, store } = await openDisk();
+	const k = syncKernel([d]);
+	const p = k.requestSync({ timeout: 2000 });
+	k.syncBegan();
+	await d.flush(); // the sync's flush
+	await wr(d, B, fill(2)); // written after it, for the guest's next flush
+	const saves = store.log.filter(([op]) => op === "save").length;
+	k.syncEnded();
+	assert.equal(await p, true);
+	assert.equal(store.log.filter(([op]) => op === "save").length, saves);
+	assert.equal(d.saving, null);
+});
+
+test("requestSync: false when the last flush before the sync ended failed", async () => {
+	const { d, store } = await openDisk();
+	const k = syncKernel([d]);
+	await wr(d, 0, fill(1));
+	store.failNext = 1;
+	const p = k.requestSync({ timeout: 100 });
+	k.syncBegan();
+	await assert.rejects(d.flush() as Promise<unknown>, /simulated/); // the sync's flush
+	k.syncEnded();
+	assert.equal(await p, false);
+});
+
+test("requestSync with a kernel that does not report its sync: true after a later flush of every persistent disk", async () => {
 	const { d } = await openDisk();
 	const mem = new CowDisk(new ZeroBase(8 * B)); // not persistent: ignored
 	const k = fakeKernel([d, mem]);

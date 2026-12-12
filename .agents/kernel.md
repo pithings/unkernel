@@ -284,6 +284,7 @@ kernel registers nothing for it; any other throws when called (a trap).
   the kernel image or the bounce buffer.
 
 **`unkernel`**: `wasm_switch_to`, `wasm_snapshot_point` (parking.md),
+`wasm_sync_begin` and `wasm_sync_end` (the sync IRQ's work item; devices.md),
 `wasm_init_flag`, `wasm_cpu_count`, `wasm_cpu_start` (also from a
 restored snapshot's `__kw_resume()`, which the host answers with
 `kw_secondary_resume`) and `wasm_stack_drop` (SMP kernels only),

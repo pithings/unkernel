@@ -1046,8 +1046,8 @@ export class WorkerKernel implements KernelHandle {
 
 	/**
 	 * See KernelInstance.sync(): a round trip to the worker, which raises
-	 * the sync IRQ and waits for every persistent disk to complete a flush
-	 * issued after it (true), or `timeout` ms (false). A request still
+	 * the sync IRQ and waits for the guest's sync and its disk flushes
+	 * (true), or `timeout` ms (false). A request still
 	 * open when the kernel exits or the worker dies resolves false if a
 	 * persistent disk was attached (nothing confirmed it), else true. After
 	 * the exit it resolves true at once: the worker reported the exit only

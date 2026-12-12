@@ -32,7 +32,7 @@
 // (console-ring.ts), read by the owner in worker mode with the shared
 // transport (KernelConfig.consoleRing) and by this host otherwise.
 
-import { BlockHost, DIRECT_COUNTER_WORDS, type BlockDevice, type DiskSnapshotState } from "./block.ts";
+import { BlockHost, DIRECT_COUNTER_WORDS, FlushTracker, type BlockDevice, type DiskSnapshotState } from "./block.ts";
 import { ConsoleRing, ConsoleRingReader, newConsoleRing, type ConsoleFull } from "./console-ring.ts";
 import { ConsoleOrder, MAX_CPUS, type CpuBlocker, type CpuEndpoint, type CpuInit, type CpuLimit, type CpuLimitReason, type CpuMessage } from "./cpu.ts";
 import { DisplayHost, type DisplayMode, type DisplayOption } from "./display.ts";
@@ -438,6 +438,11 @@ export class Kernel {
 	snapshotHeld = false;
 	/** While snapshotHeld: settles once the sealed disks are durable (true) or failed (false); sync() answers with it. */
 	heldDurable: Promise<boolean> | null = null;
+	/** The kernel reports the syncs IRQ_SYNC runs (wasm_sync_begin, wasm_sync_end); an older one does not. */
+	syncReports: boolean;
+	/** Those syncs, counted as they begin and end (requestSync()). */
+	syncs = new FlushTracker();
+	syncRunning = 0;
 	/**
 	 * The guest's monotonic clock for the other CPUs' threads: [0] is
 	 * CpuInit.epochMs (performance.timeOrigin - WasiHost.monoOffset), on a
@@ -553,6 +558,7 @@ export class Kernel {
 		this.sound = new SoundHost({ enabled: opts.sound, capture: opts.soundIn, memory: () => this.memory, log: this.log });
 		this.camera = new CameraHost({ enabled: opts.camera, store: opts.cameraStore, memory: () => this.memory, log: this.log });
 		this.vsock = new VsockDevice({ enabled: opts.vsock, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_VSOCK), onPacket: opts.onVsockPacket, onInit: opts.onVsockInit });
+		this.syncReports = WebAssembly.Module.imports(opts.module).some((i) => i.module === "unkernel" && i.name === "wasm_sync_end");
 		this.shm = new ShmDevice({
 			enabled: opts.shm, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_SHM),
 			driver: WebAssembly.Module.imports(opts.module).some((i) => i.module === "unkernel" && i.name === "wasm_driver_shm_init"),
@@ -931,12 +937,16 @@ export class Kernel {
 	}
 
 	/**
-	 * Ask the kernel to sync (IRQ_SYNC) and wait until every persistent disk
-	 * (BlockDevice.persistent, with flushSeq and whenFlushed) has completed a
-	 * flush issued after this call, i.e. one whose save started after it.
-	 * Resolves true then, or false after `timeout` ms; on a timeout the bit
-	 * is cleared here, since a kernel without IRQ_SYNC support never clears
-	 * it. Resolves true at once when no disk is persistent.
+	 * Ask the kernel to sync (IRQ_SYNC) and wait until it has ended a sync that
+	 * began after this call, which writes back every file system and flushes
+	 * the disk of each writable one, and the newest flush of every persistent
+	 * disk (BlockDevice.persistent, with flushSeq and whenFlushed) has
+	 * succeeded. A kernel that does not report its syncs (syncReports) gets a
+	 * flush of every persistent disk issued after this call instead, which an
+	 * unrelated flush of the guest can answer before the sync has written
+	 * back. Resolves true then, or false after `timeout` ms; on a timeout the
+	 * bit is cleared here, since a kernel without IRQ_SYNC support never
+	 * clears it. Resolves true at once when no disk is persistent.
 	 */
 	requestSync({ timeout = 3000 }: { timeout?: number } = {}): Promise<boolean> {
 		const disks = this.block.disks.filter((d) => d.persistent && typeof d.whenFlushed === "function");
@@ -947,19 +957,33 @@ export class Kernel {
 		}
 		// Held at a snapshot point: the disks were sealed there and nothing has run since.
 		if (this.snapshotHeld && this.heldDurable) return this.heldDurable;
+		const after = this.syncs.flushSeq;
 		const marks = disks.map((d) => d.flushSeq ?? 0);
 		this.setIrqBits(1 << IRQ_SYNC);
 		this.wake();
+		const written = this.syncReports
+			? this.syncs.whenFlushed(after).then(() => Promise.all(disks.map((d) => d.whenFlushed!((d.flushSeq ?? 0) - 1))))
+			: Promise.all(disks.map((d, i) => d.whenFlushed!(marks[i]!)));
 		return new Promise((resolve) => {
 			const timer = setTimeout(() => {
 				if (!this.result) this.clearIrqBits(1 << IRQ_SYNC);
 				resolve(false);
 			}, timeout);
-			void Promise.all(disks.map((d, i) => d.whenFlushed!(marks[i]!))).then(() => {
+			void written.then(() => {
 				clearTimeout(timer);
 				resolve(true);
 			});
 		});
+	}
+
+	/** wasm_sync_begin: IRQ_SYNC's work item starts a sync. */
+	syncBegan(): void {
+		this.syncRunning = this.syncs.begin();
+	}
+
+	/** wasm_sync_end: that sync has written back every file system and flushed their disks. */
+	syncEnded(): void {
+		this.syncs.done(this.syncRunning);
 	}
 
 	/**
@@ -1259,6 +1283,9 @@ export class Kernel {
 			wasm_stack_drop(task: bigint): void {
 				dropStack(k.resumers, task);
 			},
+			// IRQ_SYNC's work item, on CPU 0, around its ksys_sync() (kernel sync.c).
+			wasm_sync_begin: (): void => k.syncBegan(),
+			wasm_sync_end: (): void => k.syncEnded(),
 			// (JSPI) Suspends only for snapshot({ commit }), which holds the kernel at its consistent point.
 			wasm_snapshot_point: new WebAssembly.Suspending((result: number, blocker: bigint, freeMap: bigint, freeBits: bigint) => k.snapshotPoint(result, blocker, freeMap, freeBits)),
 

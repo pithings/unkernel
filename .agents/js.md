@@ -102,10 +102,17 @@ parts that are easy to get wrong.
 - `stop()` parks the kernel at its next suspension point (kernel.md,
   Tasks). The guest gets no shutdown, so prefer typing `poweroff`.
 - `sync()` (`Kernel.requestSync()`) raises IRQ 4 and resolves true once
-  every persistent disk has completed a flush issued after the call, or
-  false after the timeout (3 s by default). It then clears the bit itself,
-  because a kernel without IRQ 4 never does. Host file systems need no
-  sync: each guest write(2) reaches the handler before it returns.
+  the kernel has ended a sync that began after the call (it reports each
+  sync's start and end: `wasm_sync_begin`, `wasm_sync_end`) and the newest
+  flush of every persistent disk has succeeded. The sync flushes the disk
+  of every writable file system itself; the host starts no I/O. A device
+  flush alone does not say the sync has written back: the guest also
+  flushes for other reasons, before the sync's writeback. A kernel without
+  those imports gets the older wait, for a flush of every persistent disk
+  issued after the call. False after the timeout (3 s by default); it then
+  clears the bit itself, because a kernel without IRQ 4 never does. Host
+  file systems need no sync: each guest write(2) reaches the handler
+  before it returns.
 - Snapshots (`js/core/snapshot.ts`; kernel/parking.md), inline and in
   worker mode (Worker mode below). `KernelInstance.snapshot({ stop })`
   (`Kernel.snapshot()`) raises IRQ 8 and, when the kernel calls `wasm_snapshot_point` at its consistent
@@ -348,7 +355,8 @@ parts that are easy to get wrong.
   given fails the restore, naming the path; there is no empty read-only
   stand-in.
 - Any host that instantiates the kernel itself must provide the three
-  `unkernel.kw_host_jit_*` imports (caps returning 0 is enough), and the
+  `unkernel.kw_host_jit_*` imports (caps returning 0 is enough),
+  `wasm_sync_begin` and `wasm_sync_end` (called only after IRQ 4), and the
   display, input, sound, camera, vsock, shm, virtio and serial imports (kernel/devices.md;
   `_init` returning -1 is enough, `wasm_driver_virtio_init` 0, as `test/wasi-node.ts` does, which also answers
   `wasm_driver_vsock_keep` with 0). `Kernel.imports()`
