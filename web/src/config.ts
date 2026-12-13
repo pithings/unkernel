@@ -646,7 +646,7 @@ export function smpBlocker(): string | null {
  * this. Profiled with /profile.html (2026-11-19, a 14-thread desktop,
  * Chrome): 4 CPUs ran 4-wide work 2.5x and 8-wide 3.5x as fast as one; 8
  * CPUs only gained on 8-wide work (4-5x), 14 no more, for 3-7% on
- * single-threaded work, 40 ms more boot per CPU past 4 and 9 MiB each.
+ * single-threaded work, 40 ms more boot per CPU past 4 and 32 MiB each.
  * Firefox is not measured yet: two. Desktop Safari 27.2 (same machine,
  * 2026-11-23, /smp-probe.html): 3.3-3.5x on 4 CPUs and 5.2-5.8x on 8,
  * against Chrome's 3.4-3.6x and 5.4-6.9x. Phones: two (an iPhone 15 Pro,

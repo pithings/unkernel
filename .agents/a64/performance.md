@@ -231,7 +231,7 @@ A host without wasm SIMD is 2-13x slower than the integer paths would be;
 it could boot with `kw.isa=-sha512` or set `OPENSSL_armcap=0` (status.md).
 
 **Tenured ring** (`ten_default` 128K ops, measured beside a 320K-op
-nursery, which is 285K now; `KW_CPU_SIZE` 9 MiB). The 64K ring, which is FIFO, could not hold one
+nursery with `KW_CPU_SIZE` at 9 MiB). The 64K ring, which is FIFO, could not hold one
 run's compiled set of a Bun-based program, so every run compiled again;
 non-PIE binaries reuse what the ring keeps (Where the time goes, Compiled
 code across processes). Taking the 128K ring out of a 384K-op arena (a
@@ -243,7 +243,7 @@ first / later runs against a 64K ring and a 320K nursery (8 MiB):
 | Nursery (`KW_CPU_SIZE`) | `claude --help` | `npm --version` | `bun cpu.js 150` | mixed sequence | compiles per later claude run |
 | --- | --- | --- | --- | --- | --- |
 | 256K (8 MiB) | -1.8% / -14.9% | +2.1% / +3.3% | -1.4% / -4.7% | -2.2% | 448 to 97 |
-| 320K (9 MiB, the default) | -1.2% / -14.6% | +1.6% / -0.6% | -2.4% / -3.5% | -3.6% | 448 to 98 |
+| 320K (9 MiB, then the default) | -1.2% / -14.6% | +1.6% / -0.6% | -2.4% / -3.5% | -3.6% | 448 to 98 |
 | 384K (10 MiB) | -2.4% / -15.4% | -1.5% / -2.0% | -2.8% / -2.3% | -3.7% | 448 to 101 |
 | 512K (12 MiB) | -4.2% / -15.9% | -2.6% / -2.0% | -2.0% / -0.3% | -4.8% | 448 to 96 |
 
@@ -265,6 +265,32 @@ MiB; twice that loss on 2 CPUs). Stats bundle, later npm runs: 41 nursery
 resets with the 320K nursery, 39-42 with the 64K ring, 57-59 with 256K (decodes
 670K, 651-679K, 752-762K; re-decodes 51%, 51%, 57%); the mixed sequence
 evicts 78-706 compiled blocks per step after the first.
+
+**Cache size and threshold** (`KW_CPU_SIZE` 32 MiB: a 128K-block table
+and a 1245K-op nursery beside the 128K ring, threshold 2^18). Steps of the
+nursery alone (384K and 512K ops, the 32K-block table kept) were within
+noise on 2026-11-21 (`claude --help` and npm later runs -1.0 to -1.5%,
+bun cpu.js +1.2 to +3.3%, the Alpine sum +1.5 to +2.0%); the larger
+table and nursery together pay. Measured 2026-12-11 on an i7-10700K in
+Node 24.22.1, 1 CPU, `KW_JIT_COST=1`, rounds interleaved, against the
+9 MiB arena at 2^17 (main-thread cycles, paired by round): the 21
+`test/work-bench.mjs` rows and the Firefox page (4 rounds x 3 runs)
+-3.9% geomean, every round lower (bun cpu.js later runs -15.5%, node
+cpu.js -13%, `claude --version` -12%, py-start, sh-procs and py-compile
+-10 to -11%, the Firefox page -7 to -8%; the Perl kernels' and py-cpu's
+first runs +1 to +4%, bun build first +4.8%, each lower in one round of
+four); Speedometer (20 suites, one iteration, served on guest loopback to
+headless Chromium; 3 boots x 2 runs) 0.1437 to 0.1627, +13.2%, every run
+higher; headless Chromium `--dump-dom` of a scripted page -21% first and
+-24% later runs, the page with phase logging -20% / -30% (5 runs x 3
+boots). The two parts alone: 2^18 with the 9 MiB arena +0.7% on the
+work-bench rows (claude and npm later runs +6%, bun build later +13%)
+and Speedometer +0.9%; the 32 MiB arena at 2^17 -4.4% and +10.3%, with
+twice the compiles of 2^18 (10,917 against 5,666 per work-bench round
+set; the 9 MiB arena at 2^17 8,725). Costs: 23 MiB less guest RAM per CPU
+(MemTotal at `--mem 1024`: 1021500 KiB against 997948 on 1 CPU, 991000
+against 896792 on 4) and a larger snapshot (after node, npm, python,
+perl and claude on 1 CPU: 193 to 213 MiB, 77 to 81 MiB with gzip -1).
 
 **Sizes**: `kwemu.o` (wasm64, ReleaseFast) 234 KB, 199.6 KB with
 `-Dkwemu-a64-ref`; `kwemu-jit.o` about 600 KB.
@@ -468,8 +494,8 @@ Node, Bun and Claude Code (Where the time goes), in this order:
 Smaller: tier op kinds for LDAR/STLR and LSE (generic ops are 0.1-1.6% of
 these programs' instructions). Not worth revisiting: the compile
 threshold on a fast-compiling host (it follows the host's compile cost:
-kwemu.md, When) and the heat policy, the block-table size, the
-interpreter's dispatch and op density (Rejected designs).
+kwemu.md, When) and the heat policy, the interpreter's dispatch and op
+density (Rejected designs).
 
 Apk and shell rows:
 
@@ -526,7 +552,6 @@ bundle, boots interleaved.
 | A tenured part that frees every module when full | short apk commands 10-15% slower (~450 modules freed per command) |
 | `jc.enter` inlined into `run` | within noise |
 | Exec TLB of 1024 sets instead of 256 | npm exec-TLB walks 160K to 30K and revalidations 1.3M to 0.5M per command, time within noise: a revalidation is cheap |
-| A nursery beyond 320K with the 128K ring: 384K (`KW_CPU_SIZE` 10 MiB) or 512K (12 MiB); earlier 16 MiB (64K blocks, a 704K nursery) | 2026-11-21, against the 320K nursery (Tenured ring; UP 8 boots, 2 CPUs 5): `claude --help` later runs -1.0% and -1.5%, npm later runs -1.4% and -1.4%, the mixed sequence -0.1% and -1.2% (on 2 CPUs 512K -4.3%), bun cpu.js later runs +1.2% and +3.3%, the Alpine sum +1.5% and +2.0%: within noise or mixed, for 1 and 3 MiB more guest RAM per CPU. 16 MiB (2026-11-18/19, Alpine's node, single runs, before the ring change): npm decodes 880K to 565K, time within noise, `node -e 0` slower |
 | A 512K-op tenured ring with 4096 JIT slots (`KW_CPU_SIZE` 16 MiB), so that compiled code is almost never evicted (2026-11-21, `test/app-bench.mjs`, quiet host) | no faster, partly slower. One CPU, 5 boots: later runs of `claude --help` +3.0%, npm +4.5%, `bun cpu.js` -2.2%, `bun build` +24.5% (753 to 937 ms, ranges apart), the mixed pass +8.8%. Two CPUs, 4 boots: claude +9.8%, npm +2.1%, the mixed pass -0.1% (ranges overlapping). Compiles 6531 to 5504 per boot, compiled share 63.4% to 65.1%; the 512K ring alone only moves the evictions to the slot pool (Where the time goes, Why compiled modules are freed). Why it is slower is not traced |
 | A store of decoded ops keyed by physical page and shared by processes and CPUs, with position-independent ops, in memory from the kernel (no nursery, no ring; "as Rosetta keeps translations per binary"), not built (2026-11-21) | bounded first. Guest ASLR off (`randomize_va_space` 0: libraries and PIE programs at the same addresses in every process, which is what such a store would give) changed nothing on one CPU: 8.916M against 8.909M decodes and 6291 against 6522 compiles per `test/app-bench.mjs` boot, because node, bun and claude are non-PIE and already revalidate. Not evicting compiled code gains no time (the row above), not evicting decoded ops neither (the nursery row above). Persisted translations do not carry over: a wasm module cannot be mapped from a file, and V8 (Node 24.22.1) compiles the same 1.3 KiB module in a second thread as slowly as a new one (62-73 against 70-81 µs, `new WebAssembly.Module`, instantiate and first call). Sharing would also need a replacement for the per-CPU exec-TLB generations and code-page write marks, a compile window that no longer reads only its own `kw_cpu`, and a rule for ops freed while another CPU runs them |
 | Chaining interpreted blocks inside `runOps` | the `run` loop is 12% of npm's host time, but every node row got 2-4% slower: the chain code in each branch kind costs more than the returns it saves |

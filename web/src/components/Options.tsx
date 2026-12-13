@@ -226,7 +226,7 @@ export function MachineOptions() {
 			const sug = n === cfg.cpuSuggested && n > 1;
 			return { value: String(n), tick: String(n), label: `${n} CPU${n > 1 ? "s" : ""}${sug ? " (suggested)" : ""}`, note: sug ? "suggested" : undefined, warn: n > cpuOk };
 		});
-	const cpuWarn = `To try: more than ${cpuOk} CPU${cpuOk > 1 ? "s" : ""} leaves this device's threads busy (a busy host stalls the guest) and gains little; boot is slower and each CPU takes 9 MiB of guest memory, and as much in a suspended session.`;
+	const cpuWarn = `To try: more than ${cpuOk} CPU${cpuOk > 1 ? "s" : ""} leaves this device's threads busy (a busy host stalls the guest) and gains little; boot is slower and each CPU takes 32 MiB of guest memory, and as much in a suspended session.`;
 	// More than one CPU runs each in a Web Worker (config.ts: worker), so Worker thread is ticked and locked.
 	const smp = o.cpus !== "1" && !cfg.smpBlocked;
 	const cpuNote = cfg.smpBlocked ? `One CPU on this page: ${cfg.smpBlocked}.`

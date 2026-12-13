@@ -1196,7 +1196,7 @@ console.log(stdout.trim());
 	});
 
 	test("jit option: kwemu's JIT tier compiles hot guest code when on (the default) and nothing when off", async (t) => {
-		// sha256 over busybox (~1 MiB) runs well past the 2^17-instruction threshold.
+		// sha256 over busybox (~1 MiB) runs well past the 2^18-instruction threshold.
 		const run = async (jit: boolean | undefined) => {
 			const logs: string[] = [];
 			const vm = await boot(t, { log: (m) => logs.push(m), ...(jit === undefined ? {} : { jit }) });

@@ -32,7 +32,7 @@ memory64, bulk memory, sign-ext and nontrapping-fptoint, undefined
 `kwemu-harness-jit.wasm`, and the A64 tools and guests.
 
 Build options: `-Dkwemu-jit` (off for plain `zig build`; kernel/build.sh
-turns it on), `-Dkwemu-jit-threshold` (2^17), `-Dkwemu-jit-grow` (32768
+turns it on), `-Dkwemu-jit-threshold` (2^18), `-Dkwemu-jit-grow` (32768
 exits per KiB of module, 0 = never), `-Dkwemu-stats` (counters, the
 `kw_debug_stats` export, CLI `--stats`; `kernel/build.sh stats`),
 `-Dkwemu-atomics` (a shared-memory kernel), `-Dlib-optimize`
@@ -72,8 +72,8 @@ block is shaped is the ISA's (a64/tier.md).
   page are followed. A branch back to the block's start ends it, and such
   a self-loop re-enters without a lookup. A block never depends on a
   second page.
-- **Lookup.** A 2-way table of 32K blocks keyed by virtual pc, set
-  `((pc >> 1) ^ (pc >> 15)) & 16383`. The fast path is two compares: pc,
+- **Lookup.** A 2-way table of 128K blocks keyed by virtual pc, set
+  `((pc >> 1) ^ (pc >> 15)) & 65535`. The fast path is two compares: pc,
   and `tgen` against the generation of either entry of pc's exec-TLB set.
   The exec TLB is 2-way (256 sets), and every fill gets a fresh 64-bit
   generation. Both the 2-way exec TLB and that hash are needed: a 1-way
@@ -119,9 +119,9 @@ block is shaped is the ISA's (a64/tier.md).
   An interpreted self-loop that an interrupt ends still counts its passes
   towards the compile threshold (`loopDone`): under a stream of IPIs a hot
   loop otherwise never got compiled.
-- **Cache.** 32K block slots, 413K op slots (6.45 MiB of the 9 MiB
+- **Cache.** 128K block slots, 1373K op slots (21.45 MiB of the 32 MiB
   `KW_CPU_SIZE`; the data TLBs past 1024 entries each, their fill log
-  and the reverse map take 35K). The op arena has a nursery (285K slots)
+  and the reverse map take 35K). The op arena has a nursery (1245K slots)
   where blocks are decoded and a tenured ring (128K, `ten_default`) where a block's ops
   are copied when it is compiled. When the nursery fills, only its ops
   are discarded: blocks keep their table entry with pc, host and compile
@@ -134,10 +134,8 @@ block is shaped is the ISA's (a64/tier.md).
   mistakes a later copy for the one it was emitted from. The table
   replaces the way with less countdown progress (compiled counts as most);
   the survivor loses half its progress. Only kw_cpu_init, kw_set_isa and
-  kw_host_reset drop everything. Why so: a64/tier.md, The op arena. The
-  block table cannot grow past 64K entries (region members are u16 block
-  indexes); a larger nursery was no faster (measured beyond 320K ops;
-  a64/performance.md, Tenured ring).
+  kw_host_reset drop everything. Why so: a64/tier.md, The op arena. Region member indexes are u32 to
+  address the full block table.
 - **FP** (`fpu.zig`). All five rounding modes and flags exact. RNE uses
   host-float fast paths with exact inexact detection. f64 FMA uses Boldo
   & Melquiond's emulated FMA (Dekker product, TwoSum, round to odd),
@@ -178,7 +176,7 @@ relaxed SIMD's fused multiply-adds only where the host found them fused),
 and wide arithmetic's `i64.mul_wide_s`/`i64.mul_wide_u` only where the
 host compiles both.
 
-**When.** After a block has retired 2^17 interpreted instructions,
+**When.** After a block has retired 2^18 interpreted instructions,
 counted per entry and per self-loop pass. The countdown lives in the
 block's state word, so a block never compiled costs one load per entry.
 Eager mode (caps bit 2) compiles on first entry, for tests. Compiling
@@ -187,7 +185,7 @@ vs 110 MIPS); a64/performance.md has the thresholds tried. The threshold
 follows the host's compile cost: `jit.ts` tells kwemu in each compile's
 result whether its compiles are slow (over 68 µs per KiB of module for
 compile, instantiation and first call, judged after 64 compiles; back
-below 54), and blocks decoded from then on count 2^18 (`costShift`, at
+below 54), and blocks decoded from then on count 2^19 (`costShift`, at
 most `max_cost_shift` = one step). An i7-10700K in Node 24 compiles at
 40-50 µs/KiB (a Galaxy S21's Liftoff alone about 53). There, in the sum of
 `test/app-bench.mjs`'s commands (two sessions, 3 boots each, 2026-12-01),
@@ -196,7 +194,10 @@ made 2x as slow (a spin after it) 2^18 was 4.8% and the adaptive
 threshold 2.1% faster than 2^17, at 4x 6.8% and 7.7% (adaptive 7.0%),
 while 2^16 was 12% slower and 2^19 (one boot) no better than 2^17. The
 Perl kernels (`work.pl 1`) compile about 1% of their time and moved only
-within their noise (about ±8%).
+within their noise (about ±8%). With the 32 MiB `KW_CPU_SIZE` (2026-12-11,
+a64/performance.md, Cache size and threshold) 2^18 beat 2^17 by 2.6% on
+Speedometer and tied on the work-bench rows (+0.5%); the slow host's 2^19
+is not measured with it.
 
 **Slots.** kwemu owns 1024 stub functions in the function table: no
 table growth and no allocator. A stub returns "handed back at op 0", so

@@ -113,7 +113,7 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
 warns if they differed, so a header change also needs a kernel commit and
 a patch re-export.
 
-- `KW_ABI_VERSION` is 7. `tlb.c` compares it with `kw_abi_version()` at
+- `KW_ABI_VERSION` is 8. `tlb.c` compares it with `kw_abi_version()` at
   boot and panics on a mismatch. Bump it in both copies on any change to
   the layout or the semantics; the header describes the current contract
   only. A new `KW_ISA_*` bit is an ABI change; implementing an extension
@@ -131,10 +131,10 @@ a patch re-export.
   belongs to a new module instance, so kwemu forgets its JIT slots without
   `kw_host_jit_free`, asks `kw_host_jit_caps` again and drops all decoded
   code.
-- `KW_CPU_SIZE` is 9 MiB, reserved statically (`kw_cpu_storage`), so it
-  comes out of guest RAM; about 28 KiB of it is spare with the JIT
-  (kwemu.md, Numbers, Sizes). Zig checks its layouts against the header at compile
-  time through translate-c.
+- `KW_CPU_SIZE` is 32 MiB per guest CPU. CPU 0's `kw_cpu_storage` is
+  reserved statically, and secondary CPUs allocate theirs from memblock.
+  Zig checks its layouts against the header at compile time through
+  translate-c.
 - kwemu has no allocator and no globals: all state is in `struct kw_cpu`
   and `struct kw_regs`, which the kernel owns. The atomics build (SMP
   kernels) has two static words in kwemu's data section, shared by every
