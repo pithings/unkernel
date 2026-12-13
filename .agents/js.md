@@ -182,7 +182,11 @@ parts that are easy to get wrong.
   before its consistent point rejects. It rejects when a disk cannot be in a
   snapshot, when a task does not park (the error names it), when block,
   net, vsock or shm queues are not empty at that point, or a 9p request
-  is in flight (`VsockDevice.blocker()`), and while a mount or unmount
+  is in flight (`VsockDevice.blocker()`), there and at each of
+  `SNAPSHOT_BUSY_RETRIES` (10) more points, each asked for
+  `SNAPSHOT_BUSY_RETRY_MS` (10 ms) after the kernel next suspends (it
+  resumes every task in between and takes what waits for it; virtio-gpu
+  state that a program holds gets no retry), and while a mount or unmount
   runs (`MountTable.snapshotBlocker()`); mounted host file systems do not
   refuse it, inline or in worker mode (Host file systems below).
   `createKernel({ restore })` checks the CPU count

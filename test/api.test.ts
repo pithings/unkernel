@@ -2636,6 +2636,30 @@ console.log(stdout.trim());
 		await b.waitFor(/restored-42/);
 	});
 
+	test("snapshot() asks again for a snapshot point that host queues keep busy: refused 3 times, it resolves; refused every time, it rejects and the guest goes on", async (t) => {
+		const vm = await boot(t, { vsock: false, log: () => {} });
+		assert.ok(vm instanceof sdk.KernelInstance);
+		const a = screen(vm);
+		await a.waitFor(PROMPT);
+		// Only the snapshot point asks the vsock device; it answers as with packets waiting for the guest.
+		const dev = vm.kernel.vsock;
+		const blocker = dev.blocker.bind(dev);
+		let asked = 0, busyFor = 3;
+		dev.blocker = () => (++asked <= busyFor ? "vsock packets" : blocker());
+		t.after(() => { dev.blocker = blocker; });
+		const snap = await vm.snapshot();
+		assert.equal(asked, 4, "three busy snapshot points, then the one taken");
+		assert.equal(snap.memory.byteLength, 2048 * 1048576);
+		vm.write("echo ran-$((6*7))\n");
+		await a.waitFor(/ran-42/);
+		asked = 0;
+		busyFor = Infinity;
+		await assert.rejects(vm.snapshot(), /^Error: snapshot: vsock packets in flight$/);
+		assert.equal(asked, 11, "the first snapshot point and SNAPSHOT_BUSY_RETRIES (10) more");
+		vm.write("echo still-$((6*7))\n");
+		await a.waitFor(/still-42/);
+	});
+
 	test("snapshot() leaves out the free pages: after a memory-heavy workload the file stays small, and tmpfs and a running process survive", async (t) => {
 		const vm = await boot(t, { vsock: false, log: () => {} });
 		assert.ok(vm instanceof sdk.KernelInstance);

@@ -45,7 +45,7 @@ import { ShmDevice } from "./shm.ts";
 import { IRQ_SERIAL, SerialDevice, type SerialDown } from "./serial.ts";
 import { BluetoothDevice, IRQ_BT, type BtDown } from "./bluetooth.ts";
 import { IRQ_USB, UsbDevice } from "./usb.ts";
-import { HOLD_CLOCK_LAG_MS, SNAPSHOT_COMMIT_TIMEOUT_MS, SnapshotCommitError, awakeTimeout, copySnapshotMemory, restoreSnapshotMemory, snapshotCpuMismatch, snapshotDeviceMismatch, snapshotDiskMismatch, type DeviceSnapshots, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
+import { HOLD_CLOCK_LAG_MS, SNAPSHOT_BUSY_RETRIES, SNAPSHOT_BUSY_RETRY_MS, SNAPSHOT_COMMIT_TIMEOUT_MS, SnapshotCommitError, awakeTimeout, copySnapshotMemory, restoreSnapshotMemory, snapshotCpuMismatch, snapshotDeviceMismatch, snapshotDiskMismatch, type DeviceSnapshots, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
 import { SMP_PATCH_SECTION } from "./kpatch.ts";
 import { VirtioHost } from "./virtio.ts";
 import { VirtioGpu, type GpuBackend } from "./virtio-gpu.ts";
@@ -86,6 +86,10 @@ interface SnapshotWaiter {
 	commit?: SnapshotOptions["commit"];
 	commitTimeoutMs: number;
 	hold?: SnapshotOptions["hold"];
+	/** The IRQ bits that ask for it (IRQ_SNAPSHOT, and IRQ_DROP_CACHES with dropCaches), raised again for a retry. */
+	bits: number;
+	/** Snapshot points refused so far for host queues (SNAPSHOT_BUSY_RETRIES). */
+	retries: number;
 }
 
 /**
@@ -972,15 +976,16 @@ export class Kernel {
 	 * to a disk makes the snapshot unrestorable with that disk (a restore
 	 * refuses it); with `stop: true` the kernel never runs again after the
 	 * copy (exit kind "stopped"), so the disks stay as saved. Rejects if a
-	 * task does not park within 2 s (the error names it), if I/O is in
-	 * flight, if a disk cannot be part of a snapshot (one without
-	 * snapshotSeal, or an overlay kept only in memory that was written), or
-	 * if shm requests are waiting for the kernel. The other devices keep
-	 * their host side's state (DeviceSnapshots); vsock connections and the
-	 * network's TCP connections do not survive a restore (the guest's get
-	 * reset), except the 9p sessions of host file systems, which the vsock
-	 * device saves (VsockDevice.onSave; a request in flight on one makes
-	 * the snapshot point busy, VsockDevice.blocker()). An SMP kernel's
+	 * task does not park within 2 s (the error names it), if I/O is still in
+	 * flight or shm requests still wait for the kernel at the snapshot point
+	 * after SNAPSHOT_BUSY_RETRIES more tries (the guest runs on in between),
+	 * or if a disk cannot be part of a snapshot (one without snapshotSeal,
+	 * or an overlay kept only in memory that was written). The other devices
+	 * keep their host side's state (DeviceSnapshots); vsock connections and
+	 * the network's TCP connections do not survive a restore (the guest's
+	 * get reset), except the 9p sessions of host file systems, which the
+	 * vsock device saves (VsockDevice.onSave; a request in flight on one
+	 * makes the snapshot point busy, VsockDevice.blocker()). An SMP kernel's
 	 * snapshot records its CPU count (KernelSnapshot.cpus); a restore needs
 	 * as many, each task resuming on the CPU it ran on. With `commit`
 	 * (SnapshotOptions) the kernel waits at the consistent point until the
@@ -1005,11 +1010,12 @@ export class Kernel {
 			})();
 			if (why) return Promise.reject(new Error(`snapshot: disk wd${String.fromCharCode(97 + i)}: ${why}`));
 		}
-		const p = new Promise<KernelSnapshot>((resolve, reject) => (this.snapshotWaiter = {
-			resolve, reject, stop: stop || !!commit, commit, commitTimeoutMs: Math.max(0, Number(commitTimeoutMs) || 0), hold,
-		}));
 		// Both bits at once: the kernel takes them together (one it does not know is ignored).
-		this.setIrqBits(1 << IRQ_SNAPSHOT | (dropCaches ? 1 << IRQ_DROP_CACHES : 0));
+		const bits = 1 << IRQ_SNAPSHOT | (dropCaches ? 1 << IRQ_DROP_CACHES : 0);
+		const p = new Promise<KernelSnapshot>((resolve, reject) => (this.snapshotWaiter = {
+			resolve, reject, stop: stop || !!commit, commit, commitTimeoutMs: Math.max(0, Number(commitTimeoutMs) || 0), hold, bits, retries: 0,
+		}));
+		this.setIrqBits(bits);
 		this.wake();
 		return p;
 	}
@@ -1100,6 +1106,19 @@ export class Kernel {
 			this.netRx.length ? "network frames" : "", this.vsock.blocker(),
 			this.shm.busy ? "shm requests" : "", this.virtio.blocker()].filter(Boolean);
 		if (busy.length) {
+			// The kernel resumes every task and takes what waits for it: ask again, still in progress (a
+			// stop or exit meanwhile rejects it). Not for state a guest program holds, which lasts while it runs.
+			if (w.retries < SNAPSHOT_BUSY_RETRIES && !this.virtio.held()) {
+				w.retries++;
+				this.snapshotWaiter = w;
+				// Counted from the kernel's next suspension (a reaction runs only then), so its tasks run first.
+				void Promise.resolve().then(() => setTimeout(() => {
+					if (this.snapshotWaiter !== w || this.result) return;
+					this.setIrqBits(w.bits);
+					this.wake();
+				}, SNAPSHOT_BUSY_RETRY_MS));
+				return -EBUSY;
+			}
 			w.reject(new Error(`snapshot: ${busy.join(", ")} in flight`));
 			return -EBUSY;
 		}
