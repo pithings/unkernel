@@ -220,9 +220,9 @@ is a `loop` over a `br_table` with two entries per member: its checked
 entry, which falls through into the member, and the member itself (only
 for the member `run` entered). A member that leaves towards a member
 (terminator, side exit, or an indirect branch whose target matches a
-member's pc) sets the index and branches to the loop; other exits return
-to `run`, or enter the next module themselves (Chaining). `cpu.jit.cur`
-names the member a region left from.
+member's pc) sets the index and branches to the loop. Other exits return
+to `run` or chain to the next module by tail call or through `enter`
+(Chaining). `cpu.jit.cur` names the member a region left from.
 
 - **Home and guest members.** A block's state word names one region, its
   home (`compiled | member << 16 | pool entry`), and `run` enters it only
@@ -297,14 +297,14 @@ names the member a region left from.
   own) does `run`'s fast path itself: the block-table lookup of pc against
   the generations of its page's exec-TLB set, compiled, the budget covers
   it, `I.poll` says nothing stops it; then it charges the block, sets its
-  clock bit, names it in `cpu.jit.cur` and tail-calls its slot
-  (`return_call_indirect`; the pool's table indices are
-  `State.slot_base + slot_off[i]`, the linker places the stubs in no
-  order). Anything else returns to `run`. Tail calls keep the wasm stack
-  flat, so the host stack does not grow with the guest's call depth;
-  where tail calls do not pay (JavaScriptCore on a phone or in Bun:
-  `jitTail()`) there is no chaining. Growth
-  along exits goes on: `State.cur_slot` names the module that runs (set by
+  clock bit and names it in `cpu.jit.cur`. With bit 7 it tail-calls its
+  slot (`return_call_indirect`, table index `State.slot_base + slot_off[i]`).
+  Without bit 7, v1 returns the remaining budget and `code_chain` to
+  `enter`, which calls the next module at `cur_slot`. Both keep the wasm
+  stack flat. Desktop WebKit uses this loop because cross-instance tail
+  calls can reload the tab on iPadOS (#211). A failed check returns to
+  `run`. Region growth still works across chained exits.
+  `State.cur_slot` names the module that runs (set by
   `enter` and by every chained entry), `chainOut` counts an exit from an
   open region to another module's block in that block's `hits`, and the
   exit that reaches the threshold returns to `run`, whose `noteExit`
@@ -412,7 +412,7 @@ These imports exist only with `-Dkwemu-jit`. The kernel host is
 
 | Import | |
 | --- | --- |
-| `kw_host_jit_caps() -> u32` | Called once from `kw_cpu_init`, by each CPU on its own host. Bit 0 = JIT available (0: never compile). Bit 1 = 32-bit memory (lowered kernel: the code imports a 32-bit `env.memory` and wraps addresses). Bit 2 = eager. Bit 3 = shared memory (the code declares `env.memory` shared, with a maximum of 65536 pages for memory32 and 262144 for memory64, and reads `*irqp` atomically; set when the kernel's memory is a SharedArrayBuffer). Bit 4 = the host passes the kernel's function table as `env.table` (A64 calls its interpreter through it; `jit.ts` always sets it). Bit 5 = the engine compiles fixed-width SIMD (`jit.ts` sets it when `WebAssembly.validate` accepts a small SIMD module; the test host unless `KWEMU_JIT_SIMD=0`). Bit 6 (only with bit 5) = the engine compiles relaxed SIMD and its f32x4/f64x2 `relaxed_madd`/`relaxed_nmadd` are fused here (both hosts set it after a start-up probe whose operands give 2^-54 and 2^-24 fused and 0 unfused: V8 on an x86-64 without FMA3 is unfused, Safari 27.2 has no relaxed SIMD; the test host unless `KWEMU_JIT_FMA=0`). Bit 7 = tail calls pay on the engine (`jit.ts` `jitTail()`: they validate and the engine is not JavaScriptCore on a phone or in Bun; `KW_JIT_TAIL=1` or `0` answers instead; the test host unless `KWEMU_JIT_TAIL=0`). Bit 8 = regions in module format v2 (`jit.ts` with `KW_JIT_V2=1`, the test host with `KWEMU_JIT_V2=1`). Bit 9 = chaining, with bits 4 and 7 (`jit.ts` unless `KW_JIT_CHAIN=0`, the test host with `KWEMU_JIT_CHAIN=1`). Bit 10 = wide multiply (each host validates a module containing both `i64.mul_wide_s` and `i64.mul_wide_u`). |
+| `kw_host_jit_caps() -> u32` | Called once from `kw_cpu_init`, by each CPU on its own host. Bit 0 = JIT available (0: never compile). Bit 1 = 32-bit memory (lowered kernel: the code imports a 32-bit `env.memory` and wraps addresses). Bit 2 = eager. Bit 3 = shared memory (the code declares `env.memory` shared, with a maximum of 65536 pages for memory32 and 262144 for memory64, and reads `*irqp` atomically; set when the kernel's memory is a SharedArrayBuffer). Bit 4 = the host passes the kernel's function table as `env.table` (A64 calls its interpreter through it; `jit.ts` always sets it). Bit 5 = the engine compiles fixed-width SIMD (`jit.ts` sets it when `WebAssembly.validate` accepts a small SIMD module; the test host unless `KWEMU_JIT_SIMD=0`). Bit 6 (only with bit 5) = the engine compiles relaxed SIMD and its f32x4/f64x2 `relaxed_madd`/`relaxed_nmadd` are fused here (both hosts set it after a start-up probe whose operands give 2^-54 and 2^-24 fused and 0 unfused: V8 on an x86-64 without FMA3 is unfused, Safari 27.2 has no relaxed SIMD; the test host unless `KWEMU_JIT_FMA=0`). Bit 7 = tail calls pay on the engine (`jit.ts` `jitTail()`: they validate and the engine is neither WebKit nor Bun; `KW_JIT_TAIL=1`, `loop` or `0` overrides the default; the test host unless `KWEMU_JIT_TAIL=0`). Bit 8 = regions in module format v2 (`jit.ts` with `KW_JIT_V2=1`, the test host with `KWEMU_JIT_V2=1`). Bit 9 = chaining, requires bit 4 and for v2 also bit 7 (`jit.ts` on desktop WebKit and on engines with bit 7 unless `KW_JIT_CHAIN=0`, the test host with `KWEMU_JIT_CHAIN=1`). Bit 10 = wide multiply (each host validates a module containing both `i64.mul_wide_s` and `i64.mul_wide_u`). |
 | `kw_host_jit_compile(ptr, len, slot, flags) -> i32` | Compile the module at `ptr` (imports `env.memory`, maybe `env.table`, exports `f`) synchronously with `new WebAssembly.Module` and `table.set` its `f` into `slot` (a BigInt for table64). 0 = installed, < 0 = failed (slot untouched, that block is never compiled), > 0 = installed, and the threshold of blocks decoded from now on is the built-in one times 2^(result - 1), at most one step up (`jit.ts`: 2 while its compiles are slow, else 1; kwemu.md When; the test host always 0). `flags` bit 0: `f(0, 0, 0, 0)` returns at once, and the host calls it once so V8 compiles it inside the compile window. |
 | `kw_host_jit_free(slot)` | Put back the stub that was there before the first compile, and drop the module. |
 

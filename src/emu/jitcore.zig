@@ -93,6 +93,8 @@ pub const code_done = 64;
 pub const code_done_side = code_done + 1;
 pub const code_done_stop = code_done + 2;
 pub const code_syscall = code_done + 3;
+/// Internal to enter: chainOut has charged the next block and set cur_slot.
+const code_chain = code_syscall + 1;
 pub const code_side = 128;
 
 pub const cap_available: u32 = 1;
@@ -126,9 +128,8 @@ pub const cap_tail: u32 = 128;
 /// member, registers in kw_regs at function boundaries. Without it, a
 /// region is one function (a `loop` over a `br_table`).
 pub const cap_v2: u32 = 256;
-/// Transfers between modules stay in compiled code (`Emit.chainOut`): a
-/// module that leaves towards a compiled block enters that block's module
-/// itself, as `run` would (needs cap_tail and cap_table).
+/// Transfers between modules bypass `run` (`Emit.chainOut`): tail-call
+/// the next module or, in v1 without cap_tail, let `enter` call it.
 pub const cap_chain: u32 = 512;
 /// The engine compiles both WebAssembly wide multiply instructions.
 pub const cap_wide_mul: u32 = 1024;
@@ -213,9 +214,10 @@ pub const State = if (enabled) extern struct {
     /// The lowest table index of the pool's stubs (`askHost`).
     slot_base: u32,
     /// Pool entry of the module that runs (or ran last): set by `enter` and
-    /// by chained entries (`chainOut`), read by `noteExit`.
+    /// by `chainOut`. The v1 loop in `enter` reads it to call the next module,
+    /// and `noteExit` uses it to identify the last one.
     cur_slot: u32,
-    /// cap_chain is usable: compiled code enters other modules itself.
+    /// cap_chain is usable: compiled code looks up the next module.
     chain: bool,
     /// Per pool entry: its table index - slot_base.
     slot_off: [npool]u16,
@@ -345,7 +347,10 @@ fn askHost(st: *State) void {
     const fits = hi - lo <= std.math.maxInt(u16);
     const off: *volatile [npool]u16 = &st.slot_off;
     for (0..npool) |i| off[i] = if (fits) @intCast(tableSlot(i) - lo) else 0;
-    st.chain = fits and st.caps & cap_available != 0 and st.caps & cap_chain != 0 and st.caps & cap_tail != 0 and st.caps & cap_table != 0;
+    // Only tail calls use slot_off. The v1 loop indexes the pool directly.
+    const required = cap_available | cap_chain | cap_table;
+    const can_transfer = if (st.caps & cap_tail != 0) fits else st.caps & cap_v2 == 0;
+    st.chain = st.caps & required == required and can_transfer;
 }
 
 /// kw_host_jit_compile's result r > 0: the host's compiles are costly, the
@@ -606,9 +611,17 @@ pub noinline fn enter(cpu: *Cpu, b: *Block, x: [*]u64, jl: u64) u64 {
     b.jx.st = s | ref_bit; // referenced (clock)
     cpu.priv.jit.entries += 1;
     cpu.priv.jit.cur = @intFromPtr(b);
-    cpu.priv.jit.cur_slot = s & slot_mask;
+    var slot = s & slot_mask;
+    cpu.priv.jit.cur_slot = slot;
     const irqp: u64 = if (cpu.irq_pending) |p| @intFromPtr(p) else @intFromPtr(&cpu.priv.jit.zero);
-    return pool[s & slot_mask](@intFromPtr(x), @intFromPtr(cpu), irqp, jl);
+    var budget = jl;
+    while (true) {
+        const result = pool[slot](@intFromPtr(x), @intFromPtr(cpu), irqp, budget);
+        if (result & 0xff != code_chain) return result;
+
+        slot = cpu.priv.jit.cur_slot;
+        budget = result >> 8;
+    }
 }
 
 /// Pool entry of the module whose code returned from `enter` (the entered
@@ -697,8 +710,8 @@ pub const Jx = struct {
 };
 
 /// -Dkwemu-stats: counters of module format v2 and chaining, in the unused
-/// tail of JitStats.hb (indices past every op kind): modules entered by
-/// compiled code (`chainOut`), "done" exits that returned to `run` all the
+/// tail of JitStats.hb (indices past every op kind): transfers between
+/// modules (`chainOut`), "done" exits that returned to `run` all the
 /// same (not compiled, budget, interrupt, ...), and branches between the
 /// clusters of a v2 module (`transferV2`).
 pub const Cx = struct {
@@ -1127,7 +1140,7 @@ pub fn Jit(comptime I: type) type {
             /// 1 + m, and a branch to another member stores the running
             /// member's registers and calls that function.
             v2: bool = false,
-            /// v2: tail calls (cap_tail).
+            /// Tail calls between modules and between v2 members (cap_tail).
             tail: bool = false,
             /// cap_chain usable (State.chain): `chainOut` at every exit.
             chain: bool = false,
@@ -1142,6 +1155,7 @@ pub fn Jit(comptime I: type) type {
                     .wide_mul = st.caps & cap_wide_mul != 0,
                     .rg = region,
                     .chain = st.chain,
+                    .tail = st.caps & cap_tail != 0,
                 };
             }
 
@@ -1567,20 +1581,21 @@ pub fn Jit(comptime I: type) type {
                 e.brExit();
             }
 
-            /// At a function's single exit (registers stored, x[32] = l_npc,
-            /// cpu.jit.cur named), with cap_chain: if the code is "done" (not
-            /// code_syscall) and l_npc's block is compiled, enter it here
-            /// instead of returning to `run`, exactly as `run` would: its
-            /// lookup fast path (pc and a
-            /// generation of the exec-TLB set of its page), compiled, the
-            /// budget covers it, `I.poll` (interrupts, the code epoch) says
-            /// nothing stops it; then charge it, mark it referenced (the
-            /// clock), name it in cpu.jit.cur and tail-call its slot. Anything
-            /// else returns to `run`, which does the rest (lookupSlow, the
-            /// threshold, single steps, events). `side_ninsn`: a module of
-            /// one block, whose side exits return code_side + k: refund the
-            /// rest of the block here first (as `run` would), as a region's
-            /// side exits do.
+            /// At the function's single exit the registers are stored,
+            /// x[32] = l_npc and cpu.jit.cur names the current block.
+            /// With cap_chain, a "done" exit (except code_syscall) can
+            /// transfer to the next block without returning to `run`.
+            ///
+            /// Repeat the fast lookup in `run` (pc and exec-TLB set generation).
+            /// Chain only if the block is compiled, the region need not grow,
+            /// the budget covers the block and `I.poll` allows execution to
+            /// continue (interrupts and code epoch). Otherwise return to `run`.
+            /// On success, charge the block, mark it referenced for the clock,
+            /// set cpu.jit.cur and transfer to its slot.
+            ///
+            /// For a single-block module (`side_ninsn` set), a side exit
+            /// returns code_side + k. Refund the unexecuted instructions
+            /// before checking the budget, as region side exits already do.
             pub fn chainOut(e: *Emit, side_ninsn: ?u64) void {
                 if (!e.chain) return;
                 if (side_ninsn) |ni| {
@@ -1728,6 +1743,23 @@ pub fn Jit(comptime I: type) type {
                 e.op(W.i64_and);
                 e.mem(W.i64_store32, 2, jit_off + @offsetOf(State, "cur_slot"));
                 e.statCx(Cx.chained);
+                if (e.tail) {
+                    e.tailCallSlot(lt);
+                } else {
+                    // Unwind to enter before the next call so chains use constant stack.
+                    e.get(l_jl);
+                    e.k64(8);
+                    e.op(W.i64_shl);
+                    e.k64(code_chain);
+                    e.op(W.i64_or);
+                    e.op(W.@"return");
+                }
+                e.close(); // leave
+                e.statCx(Cx.chain_left);
+                e.close(); // if done
+            }
+
+            fn tailCallSlot(e: *Emit, lt: u32) void {
                 e.get(l_x);
                 e.get(l_cpu);
                 e.get(l_irq);
@@ -1750,9 +1782,6 @@ pub fn Jit(comptime I: type) type {
                 e.op(0x13); // return_call_indirect
                 e.uleb(0); // type 0
                 e.uleb(0); // table 0
-                e.close(); // leave
-                e.statCx(Cx.chain_left);
-                e.close(); // if done
             }
 
             /// THE COPY OF `run`'S BLOCK LOOKUP IN COMPILED CODE (`chainOut`;
@@ -2303,7 +2332,6 @@ pub fn Jit(comptime I: type) type {
 
             var e = Emit.init(&cpu.priv.jit, rg);
             e.v2 = true;
-            e.tail = cpu.priv.jit.caps & cap_tail != 0;
 
             e.ops(&.{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 });
             // type 0: (i64 i64 i64 i64) -> i64: f, the clusters, env.table's kwemu functions

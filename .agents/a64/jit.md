@@ -56,9 +56,9 @@ but SVC, UDF and unallocated space) are handed back without a call.
   block end, and `noteExit` (region growth). `jc.code_syscall` (an SVC,
   the last op of its block, retired; pc past it, nothing to refund):
   `run` returns KW_EV_SYSCALL as `trapEvent` would. With chaining (kwemu.md,
-  Regions) the module that returns may be a later one that compiled code
-  entered itself: `jc.lastBlock` and `jc.lastSlot` name it, and jl counts
-  everything it ran.
+  Regions), the module that returns may have been reached by a tail call
+  or by the v1 loop in `jc.enter`. `jc.lastBlock` and `jc.lastSlot` name
+  the last block and module, and jl accounts for the whole chain.
 - Hand-back (`code < 64`): op `code` of `lastBlock` and the rest of that
   pass run through `runOps` from op k of the same decode. `run` stores 0
   into slot 32 first (compiled code writes pc there at every exit, and

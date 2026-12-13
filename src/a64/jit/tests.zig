@@ -617,15 +617,25 @@ fn modulesLoop(m: *Machine) void {
     }
 }
 
-test "a64 jit: modules entered by compiled code (chaining): budgets, interrupts" {
+test "a64 jit: chaining between modules: budgets, interrupts" {
     var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
     defer for (&ms) |*m| m.deinit();
     for (&ms) |*m| modulesLoop(m);
     const T = &ms[0];
     const R = &ms[1];
+    if (jc.enabled) {
+        // Without tail calls only v1 can chain. Don't silently skip the
+        // entry-count checks below if the host requests that path.
+        const st = &T.cpu.priv.jit;
+        const required = jc.cap_available | jc.cap_table | jc.cap_chain;
+        if (st.caps & required == required and st.caps & jc.cap_tail == 0) {
+            try t.expectEqual(st.caps & jc.cap_v2 == 0, st.chain);
+        }
+    }
+
     try t.expectEqual(@as(u32, mach.EV_BUDGET), T.run(20000));
-    // Chaining: the loop stays in compiled code, `run` enters it about once
-    // per kw_run (cap_chain; else once per block).
+    // Both chaining paths keep control inside `enter` for many blocks.
+    // Without chaining, `run` calls `enter` once per block.
     if (jc.enabled and T.cpu.priv.jit.chain) {
         const e0 = T.cpu.priv.jit.entries;
         try t.expectEqual(@as(u32, mach.EV_BUDGET), T.run(20000));
@@ -679,8 +689,8 @@ test "a64 jit: modules entered by compiled code (chaining): budgets, interrupts"
 test "a64 jit: a million nested guest calls between modules keep the host stack flat" {
     // A (0x10000): subs x0, x0, #1; b.eq D; bl B. B (0x20000): bl A. D:
     // svc. Two million calls that never return, each into another module:
-    // with chaining every one is a tail call (no wasm frame stays behind),
-    // without it each returns to `run`. Either way the result is exact.
+    // each tail-calls the next module or returns to `enter` or `run`.
+    // No wasm frame stays behind.
     var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
     defer for (&ms) |*m| m.deinit();
     for (&ms) |*m| {
