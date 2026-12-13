@@ -84,10 +84,11 @@ rm -rf "$out/base-apk"
 python3 -I - "$stage/bin/busybox" > "$out/base-applets" <<'EOF'
 import re, sys
 b = open(sys.argv[1], "rb").read()
-i = b.find(b"\0[\0[[\0")
-if i < 0 or b.find(b"\0[\0[[\0", i + 1) >= 0:
+pat = b"[\0[[\0"
+i = b.find(pat)
+if i < 0 or b.find(pat, i + 1) >= 0:
     sys.exit("busybox: no unique applet name table")
-names, j = [], i + 1
+names, j = [], i
 while True:
     k = b.index(b"\0", j)
     n = b[j:k].decode("ascii", "replace")
