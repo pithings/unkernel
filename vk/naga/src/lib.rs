@@ -22,21 +22,28 @@
 // become a uniform buffer, only the requested entry point kept and what it
 // reaches (constant branches and unreachable statements pruned), uniform
 // compute builtins passed to helpers as arguments (builtins.rs), loop
-// continues that would make a barrier non-uniform restructured (flow.rs).
+// continues that would make a barrier non-uniform restructured and
+// workgroup memory read right after a barrier read uniformly (flow.rs).
 // Compute modules with subgroup builtins but no subgroup operation get the
 // builtins as arithmetic on the local index for opts subgroupSize
 // (subgroup.rs, a SPIR-V pass).
+// Layered rendering (layer.rs): a fragment stage's gl_Layer and a vertex
+// stage's opts layerOut read the override kwvk_layer, the layer drawn.
 // On the WGSL text: struct padding for Vulkan offsets, and fragment shaders
 // turn off derivative_uniformity. flipY is spv-in's adjust_coordinate_space.
 
 mod builtins;
+mod depth;
 mod flow;
+mod imgatom;
+mod layer;
 mod small;
 mod spirv;
 mod subgroup;
 mod texel;
 mod uniform;
 mod virt;
+mod wgflat;
 
 use naga::{AddressSpace, ImageClass, ImageDimension, ScalarKind, StorageAccess, TypeInner};
 use std::fmt::Write as _;
@@ -98,13 +105,14 @@ struct Opts {
 	features: Vec<String>,
 	limits: Option<[u32; 4]>,
 	subgroup_size: Option<u32>,
+	layer_out: Option<u32>,
 }
 
 impl Opts {
 	fn parse(s: &str) -> Opts {
 		NO_VALIDATE.store(false, std::sync::atomic::Ordering::Relaxed);
 		STD_LAYOUT.store(false, std::sync::atomic::Ordering::Relaxed);
-		let mut o = Opts { stage: naga::ShaderStage::Vertex, entry: "main".into(), flip_y: false, push_group: 0, spec: Vec::new(), arrays: Vec::new(), dump: false, link: Vec::new(), storage_formats: Vec::new(), features: Vec::new(), limits: None, subgroup_size: None };
+		let mut o = Opts { stage: naga::ShaderStage::Vertex, entry: "main".into(), flip_y: false, push_group: 0, spec: Vec::new(), arrays: Vec::new(), dump: false, link: Vec::new(), storage_formats: Vec::new(), features: Vec::new(), limits: None, subgroup_size: None, layer_out: None };
 		for line in s.lines() {
 			let Some((k, v)) = line.split_once('=') else { continue };
 			match k {
@@ -125,6 +133,7 @@ impl Opts {
 					}
 				}
 				"subgroupSize" => o.subgroup_size = v.parse().ok().filter(|&n: &u32| n > 0),
+				"layerOut" => o.layer_out = v.parse().ok(),
 				"features" => o.features = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect(),
 				"noValidate" => NO_VALIDATE.store(v == "1", std::sync::atomic::Ordering::Relaxed),
 				"pushGroup" => o.push_group = v.parse().unwrap_or(0),
@@ -179,6 +188,47 @@ fn err_chain(e: &dyn std::error::Error) -> String {
 
 static NO_VALIDATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+// A storage image the stage both reads and writes (spirv.rs
+// mark_storage_image_access found both uses) needs read_write access,
+// which WebGPU allows for r32float, r32uint and r32sint, and with the
+// texture-formats-tier2 feature (opts.features, the device's) for 12 more
+// formats. Others are refused here, naming the binding and the format,
+// rather than by WebGPU's layout check.
+// The formats above at their SPIR-V ImageFormat numbers (mark_storage_image_access).
+const RW_CORE_SPV: &[u32] = &[3, 24, 33];
+const RW_TIER2_SPV: &[u32] = &[15, 39, 29, 4, 32, 23, 38, 28, 9, 31, 22, 2, 30, 21, 1];
+
+fn read_write_storage_images(module: &naga::Module, features: &[String]) -> Result<(), String> {
+	const CORE: &[&str] = &["r32float", "r32uint", "r32sint"];
+	const TIER2: &[&str] = &[
+		"r8unorm", "r8uint", "r8sint", "rgba8unorm", "rgba8uint", "rgba8sint", "r16uint", "r16sint", "r16float", "rgba16uint", "rgba16sint", "rgba16float", "rgba32uint", "rgba32sint", "rgba32float",
+	];
+	let tier2 = features.iter().any(|f| f == "texture-formats-tier2");
+	for (_, gv) in module.global_variables.iter() {
+		let mut t = gv.ty;
+		while let TypeInner::BindingArray { base, .. } | TypeInner::Array { base, .. } = module.types[t].inner {
+			t = base;
+		}
+		let TypeInner::Image { class: ImageClass::Storage { format, access }, .. } = module.types[t].inner else { continue };
+		if !access.contains(StorageAccess::LOAD | StorageAccess::STORE) {
+			continue;
+		}
+		let f = format!("{:?}", format).to_lowercase();
+		if CORE.contains(&f.as_str()) || (tier2 && TIER2.contains(&f.as_str())) {
+			continue;
+		}
+		let at = gv.binding.as_ref().map(|b| format!(" (set {} binding {})", b.group, b.binding >> 1)).unwrap_or_default();
+		return Err(format!(
+			"storage image {}{} of format {} is both read and written: WebGPU allows that for r32float, r32uint and r32sint{}",
+			gv.name.as_deref().unwrap_or("?"),
+			at,
+			f,
+			if TIER2.contains(&f.as_str()) { ", and for this format with the texture-formats-tier2 feature, which the device lacks" } else { " only" }
+		));
+	}
+	Ok(())
+}
+
 // What WGSL allows on WebGPU, as Firefox's naga grants it: the core
 // language and every optional WebGPU feature the translator may enable
 // (the WGSL's `enable`s become result.requires, which the host checks
@@ -224,8 +274,14 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 	let words: Vec<u32> = spv.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
 	spirv::check(&words)?;
 	let words = spirv::strip_debug_lines(words);
+	let words = spirv::strip_google_hlsl(words);
 	let words = spirv::member_access_to_variables(words);
 	let words = spirv::mark_unwritten_buffers(words);
+	// images of formats this stage may read and write stay read_write (spirv.rs): not in vertex
+	// stages (WebGPU has no writable storage there)
+	let tier2 = o.features.iter().any(|f| f == "texture-formats-tier2");
+	let keep_rw = |f: u32| o.stage != naga::ShaderStage::Vertex && (RW_CORE_SPV.contains(&f) || (tier2 && RW_TIER2_SPV.contains(&f)));
+	let words = spirv::mark_storage_image_access(words, &o.storage_formats, &keep_rw);
 	let words = spirv::bake_spec_constants(words, &o.spec);
 	let words = spirv::fold_spec_ops(words);
 	let words = spirv::misc_fixes(words);
@@ -236,21 +292,30 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 		(naga::ShaderStage::Compute, Some(n)) => subgroup::lower_subgroup_builtins(words, n),
 		_ => words,
 	};
+	// Subgroup builtins in a multi-dimensional workgroup: one dimension (wgflat.rs).
+	let words = if o.stage == naga::ShaderStage::Compute { wgflat::flatten_workgroup(words, &o.entry) } else { words };
 	let words = spirv::lower_umul_extended(words);
 	let words = spirv::int_ext_inst_signedness(words);
 	let words = spirv::select_vector_logical_ops(words);
 	let words = spirv::lower_isinf_isnan(words);
 	let words = spirv::output_sample_mask(words);
+	// gl_Layer in a fragment stage: the host's per-layer constant (layer.rs)
+	let words = if o.stage == naga::ShaderStage::Fragment { layer::fragment_layer_input(words).0 } else { words };
 	let words = spirv::localize_subgroup_operands(words);
 	// Texel buffers: storage buffers of words and a uniform per binding (texel.rs).
 	let (words, texel) = texel::lower_texel_buffers(words, o.stage == naga::ShaderStage::Vertex)?;
+	// Image atomics on R32 storage images of a compute stage: a storage
+	// buffer of the texels' words and a uniform (imgatom.rs); on any other
+	// image refused, named (imgatom.rs, spirv.rs).
+	let (words, img_words) = imgatom::lower_image_atomics(words, o.stage == naga::ShaderStage::Compute)?;
+	spirv::refuse_image_atomics(&words)?;
 	let words = small::lower_small_storage(words, o.features.iter().any(|f| f == "shader-f16"))?;
 	let words = spirv::merge_aliased_buffers(words);
 	let words = spirv::storage_image_formats(words, &o.storage_formats);
 	let words = spirv::subpass_inputs(words);
 	let words = spirv::flatten_io_arrays(words)?;
 	let (words, flats) = spirv::flatten_descriptor_arrays(words, &o.arrays)?;
-	let fixed: crate::HashMap<u32, u32> = flats.iter().map(|f| (f.var, f.wgsl_binding)).chain(texel.fixed.iter().copied()).collect();
+	let fixed: crate::HashMap<u32, u32> = flats.iter().map(|f| (f.var, f.wgsl_binding)).chain(texel.fixed.iter().copied()).chain(img_words.fixed.iter().copied()).collect();
 	let words = spirv::split_combined_samplers(words, &fixed)?;
 	let words = spirv::wrap_strided_arrays(words)?;
 	let words = spirv::split_misaligned_vectors(words);
@@ -299,6 +364,7 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 		}
 	}
 	naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
+	read_write_storage_images(&module, &o.features)?;
 	split_input_blocks(&mut module);
 	flat_integer_varyings(&mut module, &o.link);
 	for (_, f) in module.functions.iter_mut() {
@@ -352,14 +418,29 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 	// barriers: K virtual invocations per invocation (virt.rs), kept only
 	// when the result validates (else fit_workgroup refuses it below).
 	let mut virt_refused = None;
+	let mut virtualized = false;
 	if let (naga::ShaderStage::Compute, Some(l)) = (o.stage, o.limits) {
 		let saved = module.clone();
 		match virt::virtualize(&mut module, &info, &virt::Limits { max: l }).and_then(|done| if done { validate(&module).map(Some) } else { Ok(None) }) {
-			Ok(Some(i)) => info = i,
+			Ok(Some(i)) => {
+				info = i;
+				virtualized = true;
+			}
 			Ok(None) => module = saved,
 			Err(e) => {
 				virt_refused = Some(e);
 				module = saved;
+			}
+		}
+	}
+	// Workgroup memory read right after a barrier: workgroupUniformLoad
+	// (flow.rs), kept only when the result validates.
+	if o.stage == naga::ShaderStage::Compute && !virtualized {
+		let saved = module.clone();
+		if flow::uniform_loads(&mut module, &info) {
+			match validate(&module) {
+				Ok(i) => info = i,
+				Err(_) => module = saved,
 			}
 		}
 	}
@@ -385,8 +466,18 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 	};
 
 	let mut module = module.into_owned();
+	// Layered rendering (layer.rs): the override kwvk_layer, added after
+	// the others were baked
+	let mut layered = layer::store_layer_input(&mut module)?;
+	if let (naga::ShaderStage::Vertex, Some(l)) = (o.stage, o.layer_out) {
+		layer::cull_other_layers(&mut module, l)?;
+		layered = true;
+	}
+	let info = if layered { std::borrow::Cow::Owned(validate(&module)?) } else { info };
 	declare_f16(&mut module);
 	let pads = struct_paddings(&mut module)?;
+	// Expressions nested past the WGSL parsers' depth limits get a `let` (depth.rs).
+	depth::bake_deep_expressions(&mut module, &info);
 	let mut wgsl = naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
 		.map_err(|e| format!("WGSL: {}", err_chain(&e)))?;
 	apply_paddings(&mut wgsl, &pads);
@@ -401,6 +492,13 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 	if !wgsl.contains("enable subgroups;") && uses_subgroups(&wgsl) {
 		// naga's writer uses subgroup builtins without enabling them.
 		wgsl.insert_str(0, "enable subgroups;\n");
+	}
+	if wgsl.contains("enable subgroups;") {
+		// Vulkan's subgroup operations act on the active invocations
+		// wherever they are called, as WGSL's do; Tint's uniformity
+		// analysis still refuses them outside subgroup uniform control
+		// flow (UE 5.0's subgroupAll after a branch on a texture read).
+		wgsl.insert_str(0, "diagnostic(off, subgroup_uniformity);\n");
 	}
 	let dispatch_scale = match (o.stage, o.limits) {
 		(naga::ShaderStage::Compute, Some(l)) => fit_workgroup(&mut wgsl, l).map_err(|e| match &virt_refused {
@@ -424,6 +522,9 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 	s.push_str("{");
 	if let Some([x, y, z]) = dispatch_scale {
 		let _ = write!(s, "\"dispatchScale\":[{},{},{}],", x, y, z);
+	}
+	if layered {
+		s.push_str("\"layered\":true,");
 	}
 	s.push_str("\"wgsl\":");
 	json_str(&mut s, &wgsl);
@@ -450,6 +551,9 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 		}
 		if let Some(&(_, _, k)) = texel.reflect.iter().find(|t| t.0 == rb.group && t.1 == rb.binding) {
 			let _ = write!(s, "\"texel\":\"{}\",", k);
+		}
+		if let Some(&(_, _, k)) = img_words.reflect.iter().find(|t| t.0 == rb.group && t.1 == rb.binding) {
+			let _ = write!(s, "\"imageWords\":\"{}\",", k);
 		}
 		s.push_str("\"kind\":");
 		match gv.space {

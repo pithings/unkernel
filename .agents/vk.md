@@ -54,6 +54,11 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   environment variables); `guest/base/build.sh` runs `vk/icd/build.sh`
   (`KW_VK=0` leaves it out; about 110 KB of the layer). kernel/guest.md,
   The kw layer. Debian only (it links glibc); programs need `libvulkan1`.
+  The Debian image also carries the ICD built for x86-64 glibc
+  (`vk/icd/build.sh x86_64`, `/usr/lib/kw/x86_64/libvulkan_kw.so` and its
+  `kw_icd.json`, outside the loader's search path) for x86-64 programs on
+  the x86 front end with an amd64 loader, which name it with
+  `VK_DRIVER_FILES` (the page's `ue.sh`, web.md).
 - **Host** (`js/core/vk-host.ts`, `vk-exec.ts`, `vk-formats.ts`, MIT):
   implements the objects and the command stream on one GPUDevice.
   Swapchain images are read back at present (the `present` reply carries
@@ -94,7 +99,11 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   `bindings` hold only the resources its entry point reaches, after
   branches on baked constants and statements after a return, break or
   continue are dropped. OpLine/OpNoLine are dropped (Taisei's `-g`
-  modules), OpSpecConstantOp is folded (every Shader-capability operation
+  modules), as are DXC's SPV_GOOGLE_hlsl_functionality1, _user_type and
+  _decorate_string (Unreal Engine's shaders, which spv-in refuses): their
+  OpExtension, the HLSL semantics and user types (OpDecorateString,
+  OpMemberDecorateString) and the UAV counter buffers (OpDecorateId); the
+  counter stays an ordinary storage buffer. OpSpecConstantOp is folded (every Shader-capability operation
   on integers and booleans, scalar and vector; Select, FConvert,
   QuantizeToF16 and the composite operations on floats: vkQuake),
   isinf/isnan become bit tests and an `int[1]` gl_SampleMask(In) a u32.
@@ -106,6 +115,18 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   which spv-in types as scalars only, become OpSelect with an all-false or
   all-true vector (naga's writer guards integer vector divisions with them:
   egui-wgpu 0.37's fragment shaders).
+  A load of a workgroup variable (or of an element at constant indices)
+  in straight-line code after a barrier becomes `workgroupUniformLoad`,
+  the barrier dropped when nothing reads workgroup memory between (UE
+  5.0's Lumen screen probe passes loop over a shared counter with barriers
+  in the loop; `src/flow.rs` uniform_loads; not in modules run as virtual
+  invocations). A compute stage's R32ui/R32i storage image used with
+  image atomics (UE 5.0's per-tile counters) becomes a storage buffer of
+  its texels' words and a uniform of its dimensions, which the host copies
+  in from the bound view's subresource before each dispatch and back after
+  it (`src/imgatom.rs`; vk/PROTOCOL.md, Amendments, "Image atomics");
+  other image atomics are refused, the image named: WGSL has no atomics
+  on storage textures.
   Compute helpers that read num_workgroups or workgroup_id through
   spv-in's private copies get them as arguments (`src/builtins.rs`), and
   a workgroup over the device's limits that shares memory or has barriers
@@ -116,7 +137,11 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   them as arithmetic on the local index for the reported subgroup size,
   so they need no `subgroups` feature and see that size whatever the
   adapter's (`src/subgroup.rs`; vk/PROTOCOL.md, Amendments, "Subgroup
-  size"). Uniform blocks WGSL cannot lay out (std430 push
+  size"). A multi-dimensional workgroup that reads SubgroupId or
+  SubgroupLocalInvocationId (UE 5.0) is flattened to one dimension,
+  WGSL's rule, its local and global ids derived from the index
+  (`src/wgflat.rs`), and subgroup operations outside subgroup uniform
+  control flow are allowed (`diagnostic(off, subgroup_uniformity)`). Uniform blocks WGSL cannot lay out (std430 push
   constants with arrays of stride 4, as llama.cpp's rope, which Firefox
   and Safari refused) are repacked into `array<vec4<u32>, N>` words
   (`src/uniform.rs`; vk/PROTOCOL.md, Amendments), and naga validates
@@ -147,7 +172,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   the translator on `test/vk/guest/double.comp` (skipped without
   `kwvk-naga.wasm`).
 - `node test/vk/host/check.mjs`: the host renderer alone in headless Chrome
-  with a fake client (153 cases, the failures that must reach the guest
+  with a fake client (205 cases, the failures that must reach the guest
   included: refused and unusable pipelines, lost devices; a pipeline made
   with its read-only buffers kept and dispatched with them in a buffer it
   also writes; a 512-wide shared-memory reduction on 256 invocations;
@@ -157,10 +182,24 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   sample that reads 0, never going backwards; descriptor copies
   past a binding's end; uniform bindings of 252 bytes read by a 256-byte
   block; block-compressed copies ending mid-block (BC1, ASTC 6x6) and
-  BC1 to and from R32G32_UINT; unwritten textures and samplers, unwritten
+  BC1 to and from R32G32_UINT; a 3D image cleared on every slice of
+  every level and one slice cleared and drawn through a 2D view as an
+  attachment (a 3D view with that `depthSlice`); B10G11R11_UFLOAT cleared
+  as a render target where the device has `rg11b10ufloat-renderable`, and
+  copied only on a device without it, whose caps say so;
+  vkCmdClearColorImage of images WebGPU cannot render to (snorm,
+  E5B9G9R9, B10G11R11 without that feature, 1D images: the value encoded
+  per texel and copied in, compared by bytes; block-compressed ones
+  refused, named); unwritten textures and samplers, unwritten
   immutable samplers; multi-draw indirect at strides past the record;
   indexed fans with primitive restart; storage bindings at offsets 4480
-  and 6146; texel buffers: the hello's formats, fetches of 12 view formats
+  and 6146; image atomics on a mip-1 view and a 2D array view by a
+  dispatch and an indirect one, every texel read back; linear-tiling
+  images (a copy in read from the buffer at the row pitch, bytes written
+  to it copied out, a partial copy keeping them, refusals); indirect
+  arguments in a buffer the dispatch, or a fragment stage of the render
+  pass, binds writable (read from copies; values and the copy count
+  compared); texel buffers: the hello's formats, fetches of 12 view formats
   at offsets off the storage alignment (4496, 272, 8176, ...), a storage
   texel buffer written by compute and read back, a format refused at view
   creation and one refused as a storage texel buffer, a compute stage
@@ -171,14 +210,19 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   in `vk/naga/test/shaders/`, validated in a real WebGPU (pushpack.comp
   also runs and compares every value of a repacked push block, and
   subgroup.v13.comp every value of lowered subgroup builtins, under
-  virtual invocations too, texel.comp every element of 45 texel buffer
-  view formats at a nonzero first byte, texelrt.comp every storage format
+  virtual invocations too, wgflat.v13.comp every id of a flattened
+  4x2x2 workgroup on a device with subgroups, texel.comp every element of 45 texel buffer
+  view formats at a nonzero first byte, wgload.comp loops bounded by
+  workgroup memory read after a barrier, imgatom.comp every texel of image
+  atomics on words laid out as the host's, texelrt.comp every storage format
   stored back to its bytes, texelimg.comp storage texel buffers with and
-  without a format, atomics and narrow stores);
+  without a format, atomics and narrow stores, hlsl.comp DXC's SPV_GOOGLE
+  decorations);
   `corpus.sh`: a real-world corpus (Sascha Willems' examples, vkmark,
   GTK 4, SDL 3). `vk/naga/test/compile.sh` (the test shaders' SPIR-V;
-  `*.g.*` with `-g`) and `corpus.sh` need glslangValidator and spirv-opt
-  (`sudo dnf install glslang spirv-tools`; reset with the image).
+  `*.g.*` with `-g`; `*.spvasm` assembled by spirv-as) and `corpus.sh`
+  need glslangValidator and spirv-tools (`sudo dnf install glslang
+  spirv-tools`; reset with the image).
   `cargo run --release --features check --example check --manifest-path
   vk/naga/Cargo.toml -- DIR...` parses and validates WGSL files with
   naga's WGSL front end under WebGPU's capabilities, as Firefox does (2026-11-24: every translated ggml-vulkan variant of
@@ -214,6 +258,8 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   released in order by another thread's vkSignalSemaphore or an earlier
   held submit, wait-idle across a release, wait any and all, timeouts,
   device loss with a held submit, and the inter-stage limit per engine),
+  events set and reset by command buffers (primary and secondary) seen by
+  vkGetEventStatus alone,
   c (`vkcube --wsi wayland`
   under `weston --backend=headless --renderer=pixman --debug`, started by
   the page's `/usr/local/bin/kwvk-wl CMD`; then a running vkcube's frame
@@ -241,18 +287,49 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   compile clamped); `--profile N` writes instruction samples of the guest
   during `--cmd` to profile.json (symbolizeProfile).
 - `node test/vk/page-check.mjs`: the page's option (web.md, Guest Vulkan).
-- WebGPU in headless Chrome here: only the Playwright Chromium
-  (`~/.cache/ms-playwright/chromium-1234/`) with `--enable-unsafe-webgpu
-  --enable-features=Vulkan,WebGPU --use-vulkan=swiftshader
-  --use-webgpu-adapter=swiftshader --disable-dev-shm-usage` (adapter
-  "google swiftshader", no `shader-f16`, 256 invocations per workgroup);
-  dnf's `chromium-headless` has no adapter. External present also needs
-  `--use-angle=swiftshader --enable-unsafe-swiftshader` (the scripts pass
-  them): without a GL backend for canvases a WebGPU OffscreenCanvas's
-  transferToImageBitmap makes Chrome destroy the GPUDevice, which the SDK's
-  probe catches (no external present, a `[host] vk:` line). Without
+- `node test/vk/x86-game-check.mjs --kernel BUNDLE -- PROGRAM ARGS...`: an
+  x86-64 Vulkan program (an Unreal Engine game) on guest Vulkan. BUNDLE
+  must have the x86 front end (branch x86-exp; x64.md); it boots the base
+  shell, mounts `$KW_BUILD/vk/x86-root.ext4` (`--disk`) and runs PROGRAM
+  chrooted there as uid 1000 with `KWVK_DEBUG=1` for `--secs` seconds
+  (default 600), the SDK from its sources; prints the renderer's stats and
+  its `[vk]` lines, output in `--out`. `test/vk/x86-root.sh [OUT] [GAMEDIR]`
+  makes that disk: an amd64 trixie root (glibc, libstdc++, the loader,
+  vulkan-tools, libudev, which SDL 2's joystick code needs), the ICD built
+  for x86-64 glibc, a user and `/usr/bin/runas` (Unreal Engine refuses
+  root), GAMEDIR at `/game`; about 20 MB from deb.debian.org. No game is in
+  the repository. With `--wayland` (a disk made by `x86-root.sh --wayland`:
+  SDL 2's Wayland libraries and the pinned aarch64 wlandr) the program
+  gets a window on wland/headless in the page and presents by external
+  buffers; `--every S` saves its frame as `frame-<s>s.png` every S
+  seconds, `--click S:X,Y` clicks it, `--env NAME=VALUE` sets a variable.
+- WebGPU in headless Chrome here: only the Playwright Chromium (the
+  scripts take the newest `~/.cache/ms-playwright/chromium-*/`,
+  test/chromium.ts, unless `$CHROME` or `--browser` names one) with
+  `--enable-unsafe-webgpu --enable-features=Vulkan,WebGPU
+  --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+  --use-angle=swiftshader --enable-unsafe-swiftshader
+  --disable-dev-shm-usage` (adapter "google swiftshader", no `shader-f16`,
+  256 invocations per workgroup); dnf's `chromium-headless` has no adapter.
+  The two ANGLE flags give WebGPU canvases a GL backend (without one a
+  WebGPU OffscreenCanvas's transferToImageBitmap makes Chrome destroy the
+  GPUDevice, which the SDK's probe catches: no external present, a
+  `[host] vk:` line); Chrome 160 (chromium-1259) has no adapter at all
+  without them. Without
   `--disable-dev-shm-usage` other browsers filled `/dev/shm` (64 MiB) and
   Chrome crashed before the page ran.
+- The host's GPU instead: `--gpu` or `KW_GPU=1` (host/check.mjs,
+  relay.mjs, unkernel-check.mjs, page-check.mjs, x86-game-check.mjs,
+  vk/naga/test/run.ts) drops the SwiftShader flags for `--use-angle=vulkan`;
+  SwiftShader stays the default, so results match on hosts without a GPU.
+  It needs a GPU with a Vulkan driver in the container (`/dev/dri`). The
+  scripts print the adapter. Measured 2026-12-15, Chrome 160 on an AMD
+  RX 9070 XT (RADV, adapter "amd" "rdna-4"): `texture-formats-tier2`,
+  `shader-f16`, `subgroups`, 1024 invocations per workgroup, 48 sampled
+  textures and 16 storage buffers per stage, no ASTC; transferToImageBitmap
+  keeps the device. host/check.mjs passes 202 of 202 there (205 of 205 on
+  SwiftShader: the 256-invocation refusals and the ASTC copies do not
+  apply), vk/naga/test/run.ts 399 of 399 there, 393 of 393 on SwiftShader.
 
 ## What runs (2026-11-24, SwiftShader WebGPU)
 
@@ -537,15 +614,19 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
 
 ## Unsupported and open (2026-11-24)
 
-- Not offered: geometry and tessellation shaders,
-  1D-array storage images (WGSL has none), linear-tiling images,
+- Not offered: geometry and tessellation shaders (a pass-through
+  geometry stage that only selects gl_Layer is emulated: Layered
+  rendering below),
+  1D-array storage images (WGSL has none), linear-tiling images but for
+  2D ones of one level and layer, sampled or copied (vk/PROTOCOL.md,
+  Amendments, "Linear-tiling images"),
   robustBufferAccess, logicOp, fillModeNonSolid, wide
   lines, large points, shaderInt16/Int64/Float64, pipeline statistics
   queries, sparse resources; subgroup clustered reductions, elect and
   ballot counts in shaders (naga lacks them).
 - vkQuake 1.34 (2026-11-28, its 51 shaders compiled with glslang 16.2,
-  translated and compiled in WebGPU): 42 pass. Image atomics (storage
-  class Image) stop the 4 ssao_mip shaders, physical storage buffers
+  translated and compiled in WebGPU): 42 pass. Image atomics stopped the 4
+  ssao_mip shaders (not run since compute stages' R32 images take them), physical storage buffers
   mesh_interpolate and skinning, ray queries ray_debug, Tint's
   uniformity rule update_lightmap (a barrier in non-uniform control
   flow); world.vert uses set 4 and push constants, more bind groups than
@@ -564,6 +645,27 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   R32_SINT. A storage texel buffer the module writes whose SPIR-V format
   is 8/16-bit or Unknown (vkd3d's UAV clears) has atomic words, every
   access to it atomic. Measured only on SwiftShader.
+- Storage images (2026-12-15): the translator gives each the access its
+  uses need (`src/spirv.rs` mark_storage_image_access: DXC never marks
+  RWTexture NonReadable/NonWritable), except that one of a format the
+  stage may read and write (r32float/r32uint/r32sint, `texture-formats-tier2`'s
+  with that feature; not in vertex stages) stays read_write: a render pass
+  is one usage scope in WebGPU, where a pipeline's read-only use beside
+  another's write-only one is refused. A binding whose access or format
+  differs between a pipeline's stages (a vertex stage reads it, the
+  fragment stage writes it) refuses the pipeline, named. A bound view's format replaces
+  a declared one of the same kind (UE 5.0 declares Rgba32f and binds
+  rgba8unorm). An image a stage both reads and writes is refused, named,
+  unless its format is r32float/r32uint/r32sint, or one of
+  `texture-formats-tier2`'s with that feature (real GPUs; not SwiftShader,
+  where UE 5.0's SM5 renderer needs it: no emulation). With
+  `texture-formats-tier1` its formats (rg11b10ufloat among them) get
+  storage. Binding an image that cannot be a storage texture (made
+  without STORAGE usage, which UE does for formats without storage) loses
+  the device, named. Image atomics work on R32ui/R32i images of compute
+  stages through words copied around each dispatch (Translator above; two
+  copies of the view's subresource per dispatch, never skipped); other
+  formats and stages are refused, named.
 - Vulkan 1.2 requirements left: uniformBufferStandardLayout is false (it
   needs every std430 uniform block translated for every engine; the
   translator leaves blocks with 8/16/64-bit or bool members, or used other
@@ -630,8 +732,58 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   of triangle fans drawn as lists (indexed fans are rewritten as lists
   before their render pass), CLAMP_TO_BORDER as clamp-to-edge,
   unnormalizedCoordinates ignored, timestamps inside render passes read 0,
-  layered rendering to layer 0 only. Not logged: events set by a command
-  buffer never reach vkGetEventStatus.
+  multiview rendering to layer 0 only.
+- Subpasses without attachments (2026-12-15; draws that only write
+  storage, and UE 5.0's empty render passes): WebGPU wants an attachment,
+  so such a subpass (or vkCmdBeginRendering without one, the render
+  area's size) renders into a scratch r8unorm target of its size and the
+  sample count of its first pipeline (cached on the renderer, never
+  stored), the pipelines made with that target and write mask 0. Draws of
+  another sample count in the same subpass are refused at the draw, named
+  (device lost).
+- Layered rendering (2026-12-15): WebGPU renders to one layer per pass
+  and has no geometry stage or gl_Layer. A render pass whose framebuffer
+  (or vkCmdBeginRendering's layerCount) has more than one layer, as many
+  as every attachment's view has, is drawn one layer at a time: its first
+  use clears every layer (layers 1 and up by passes of their own, before
+  layer 0's; refused over a partial render area), a draw of a pipeline
+  whose geometry stage chose the layer runs once per layer (a new WebGPU
+  pass each, loading), other draws go to layer 0, vkCmdClearAttachments
+  clears each layer of its rects. The only geometry stage made
+  (`js/core/vk-layer.ts`) is a pass-through that copies every input of
+  vertex i to its output for the i-th of three EmitVertex and an integer
+  input of one location to gl_Layer (UE 5.0's WriteToSliceGS, which
+  renders the translucency lighting volumes slice by slice: its vertex
+  stage writes the slice from the instance); the pipeline is made without
+  it, its vertex stage translated with `layerOut` (vertices of other
+  layers than the WGSL override `kwvk_layer` moved outside the clip
+  volume; exact when a triangle's vertices agree on the layer) and a
+  variant per layer setting the override; other geometry stages are
+  refused with VK_ERROR_FEATURE_NOT_PRESENT, naming what they do. A
+  fragment stage's gl_Layer reads `kwvk_layer` (0 without such a
+  geometry stage: Vulkan's layer then). Not supported in a layered pass:
+  occlusion queries across layers and framebuffer fetch (refused at the
+  draw, device lost). The ICD still offers no geometryShader and
+  maxFramebufferLayers 1 (UE uses both regardless).
+- Input attachments (2026-12-15): one its subpass also writes (framebuffer
+  fetch: a colour attachment, or depth/stencil not in a read-only layout)
+  is read from a copy of the attachment, taken before each draw that reads
+  it after a draw or clear wrote it (the render pass ends and begins again,
+  loading; `stats.renderer.feedbackCopies`); multisampled and 3D ones
+  cannot be copied: logged at vkCreateRenderPass, and a draw that reads one
+  loses the device. A depth/stencil attachment in a
+  read-only layout is a read-only attachment, which the same pass may bind
+  (UE5's mobile renderer reads scene depth so in its second subpass); the
+  stencil layout of a separate-layout reference does not reach the host,
+  so that stencil counts as written.
+- Unreal Engine 5.0 (IslandScene, `-featureleveles31`, 2026-12-15): its
+  main menu presents the frame native RADV shows, pixel for pixel on the
+  RX 9070 XT, within 2% per channel on SwiftShader; its level beach01
+  matches native but for the idle animation. UE (single-threaded on one
+  guest CPU) polls vkGetEventStatus on an event its command buffer sets
+  before it reads occlusion results: events set by command buffers take
+  effect as fences signal (at the submit, or at its reply where it may
+  write host-visible memory; `test/vk/guest/vk-events.c`).
 - Open in the host (2026-11-28): block-compressed images whose base size
   is not a whole number of blocks (Vulkan allows a 6x6 BC image) fail at
   creation, as WebGPU wants whole blocks; a storage or uniform binding at

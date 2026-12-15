@@ -12,6 +12,8 @@ export const CAP_BLEND = 8;
 export const CAP_DEPTH = 16;
 export const CAP_STORAGE = 32;
 export const CAP_VERTEX = 64;
+/** a linear-tiling image of the format (vk/PROTOCOL.md, Amendments, "Linear-tiling images") */
+export const CAP_LINEAR = 128;
 
 export interface VkFormatInfo {
 	vk: number;
@@ -144,6 +146,10 @@ export function texFormatInfo(tex: string): VkFormatInfo | undefined {
 	return byTex.get(tex);
 }
 
+// formats texture-formats-tier1 gives read-only and write-only storage (a
+// stage that reads and writes one needs tier2: refused by the translator)
+const TIER1_STORAGE = new Set(["r8unorm", "r8snorm", "r8uint", "r8sint", "rg8unorm", "rg8snorm", "rg8uint", "rg8sint", "r16uint", "r16sint", "r16float", "rg16uint", "rg16sint", "rg16float", "rgb10a2uint", "rgb10a2unorm", "rg11b10ufloat"]);
+
 /** The texture caps of a format on a device with these features. */
 export function formatCaps(info: VkFormatInfo, features: { has(name: string): boolean }): number {
 	let caps = 0;
@@ -154,9 +160,21 @@ export function formatCaps(info: VkFormatInfo, features: { has(name: string): bo
 		if (features.has("float32-blendable") && /^r(g|gba)?32float$/.test(t)) caps |= CAP_BLEND;
 		if (features.has("rg11b10ufloat-renderable") && t === "rg11b10ufloat") caps |= CAP_COLOR | CAP_BLEND;
 		if (features.has("bgra8unorm-storage") && t === "bgra8unorm") caps |= CAP_STORAGE;
+		if (features.has("texture-formats-tier1") && TIER1_STORAGE.has(t)) caps |= CAP_STORAGE;
+		if (linearFormat(info) && caps & CAP_SAMPLED) caps |= CAP_LINEAR;
 	}
 	if (info.vtx) caps |= CAP_VERTEX;
 	return caps;
+}
+
+/**
+ * Whether a linear-tiling image of the format can keep its texels in a
+ * buffer with the bytes Vulkan gives them: an uncompressed colour format
+ * whose WebGPU texel has the Vulkan texel's bytes (every such entry of the
+ * table; depth and stencil formats are not copied as their Vulkan bytes).
+ */
+export function linearFormat(info: VkFormatInfo): boolean {
+	return !!info.tex && info.bw === 1 && info.bh === 1 && (info.kind === "float" || info.kind === "uint" || info.kind === "sint");
 }
 
 /** The hello reply's "formats" object. */
@@ -196,6 +214,115 @@ export function texelTable(maxStorageBufferBindingSize: number): { formats: Reco
 	// any format's view (16-byte texels at most) plus the alignment slack of its binding fits a storage binding
 	const maxElements = Math.max(65536, Math.floor((Math.min(maxStorageBufferBindingSize, 2 ** 32) - 256) / 16));
 	return { formats, maxElements };
+}
+
+/** f32 to IEEE half bits, round to nearest even (overflow to infinity). */
+function half(v: number): number {
+	const f = new Float32Array([v]);
+	const x = new Uint32Array(f.buffer)[0]!;
+	const sign = (x >>> 16) & 0x8000;
+	const e = (x >>> 23) & 0xff;
+	let m = x & 0x7fffff;
+	if (e === 0xff) return sign | 0x7c00 | (m ? 0x200 : 0);
+	let he = e - 127 + 15;
+	if (he >= 0x1f) return sign | 0x7c00;
+	if (he <= 0) {
+		if (he < -10) return sign;
+		m |= 0x800000;
+		const shift = 14 - he;
+		let h = m >>> shift;
+		const rem = m & ((1 << shift) - 1);
+		const halfway = 1 << (shift - 1);
+		if (rem > halfway || (rem === halfway && h & 1)) h++;
+		return sign | h;
+	}
+	let h = (he << 10) | (m >>> 13);
+	const rem = m & 0x1fff;
+	if (rem > 0x1000 || (rem === 0x1000 && h & 1)) h++;
+	return sign | h;
+}
+
+/** An unsigned float of `mb` mantissa bits and a 5-bit exponent (bias 15): B10G11R11's channels. */
+function ufloat(v: number, mb: number): number {
+	if (!(v > 0)) return 0; // negatives and NaN
+	const h = half(v); // the same exponent; the mantissa rounded again to mb bits
+	if ((h & 0x7c00) === 0x7c00) return 0x1f << mb;
+	const r = (h & 0x7fff) + (1 << (10 - mb - 1)) - 1 + ((h >> (10 - mb)) & 1);
+	return Math.min(r >> (10 - mb), (0x1f << mb) - 1);
+}
+
+/** E5B9G9R9 (rgb9e5ufloat) as the Vulkan spec's shared-exponent conversion. */
+function rgb9e5(r: number, g: number, b: number): number {
+	const max = 65408; // (2^9 - 1) / 2^9 * 2^16
+	const c = [r, g, b].map((v) => (v > 0 ? Math.min(v, max) : 0));
+	const m = Math.max(...c);
+	let e = Math.max(-16, Math.floor(Math.log2(m || 2 ** -17))) + 16;
+	let ms = Math.floor(m / 2 ** (e - 24) + 0.5);
+	if (ms === 512) e++;
+	const [sr, sg, sb] = c.map((v) => Math.floor(v / 2 ** (e - 24) + 0.5)) as [number, number, number];
+	return (sr | (sg << 9) | (sb << 18) | (e << 27)) >>> 0;
+}
+
+/** Linear to sRGB, as a colour attachment of an sRGB format stores it. */
+function srgbEncode(v: number): number {
+	v = Math.min(1, Math.max(0, v));
+	return v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055;
+}
+
+/**
+ * One texel of a colour clear value in an uncompressed texture format, as
+ * a render pass clear would store it (Vulkan's clear conversions: floats
+ * rounded to the format, linear values encoded for sRGB, integers cast to
+ * the narrower type); undefined for block-compressed and depth/stencil
+ * formats. `v` holds floats, or integers for integer formats.
+ */
+export function encodeClear(tex: string, v: { r: number; g: number; b: number; a: number }): Uint8Array | undefined {
+	const c = [v.r, v.g, v.b, v.a];
+	const m = /^(r|rg|rgba|bgra)(8|16|32)(unorm|snorm|uint|sint|float)(-srgb)?$/.exec(tex);
+	if (m) {
+		const n = m[1]!.length;
+		const bits = Number(m[2]);
+		const out = new DataView(new ArrayBuffer((n * bits) / 8));
+		const ch = m[1] === "bgra" ? [2, 1, 0, 3] : [0, 1, 2, 3];
+		for (let i = 0; i < n; i++) {
+			let x = c[ch[i]!] ?? 0;
+			const at = (i * bits) / 8;
+			switch (m[3]) {
+				case "unorm":
+					if (m[4] && i < 3) x = srgbEncode(x);
+					out.setUint8(at, Math.round(Math.min(1, Math.max(0, x)) * 255));
+					break;
+				case "snorm":
+					out.setInt8(at, Math.round(Math.min(1, Math.max(-1, x)) * 127));
+					break;
+				case "uint":
+				case "sint":
+					// the low bits: a narrower type's cast (both signs alike)
+					if (bits === 8) out.setUint8(at, x & 0xff);
+					else if (bits === 16) out.setUint16(at, x & 0xffff, true);
+					else out.setUint32(at, x >>> 0, true);
+					break;
+				case "float":
+					if (bits === 16) out.setUint16(at, half(x), true);
+					else out.setFloat32(at, x, true);
+					break;
+			}
+		}
+		return new Uint8Array(out.buffer);
+	}
+	const word = (w: number) => new Uint8Array(new Uint32Array([w >>> 0]).buffer);
+	const un = (x: number, max: number) => Math.round(Math.min(1, Math.max(0, x)) * max);
+	switch (tex) {
+		case "rgb10a2unorm":
+			return word(un(v.r, 1023) | (un(v.g, 1023) << 10) | (un(v.b, 1023) << 20) | (un(v.a, 3) << 30));
+		case "rgb10a2uint":
+			return word((v.r & 1023) | ((v.g & 1023) << 10) | ((v.b & 1023) << 20) | ((v.a & 3) << 30));
+		case "rg11b10ufloat":
+			return word(ufloat(v.r, 6) | (ufloat(v.g, 6) << 11) | (ufloat(v.b, 5) << 22));
+		case "rgb9e5ufloat":
+			return word(rgb9e5(v.r, v.g, v.b));
+	}
+	return undefined;
 }
 
 export function hasDepth(tex: string): boolean {
