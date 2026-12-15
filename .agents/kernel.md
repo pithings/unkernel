@@ -342,6 +342,8 @@ Node's `node:wasi`.
   Otherwise a loop of cheap syscalls never sees a timer tick and is never
   preempted (apt busy-polls dpkg's status pipe with `pselect()` after EOF,
   and dpkg would never run again).
+  The slice is also cut to end about when the CPU's timer expires (traps.c,
+  `kw_slice_cut()`).
 - While user code is busy, or while a task loops in the kernel
   (`kw_cond_resched_poll()`, on UP and on CPU 0 of SMP), the kernel yields
   to the host at most every 20 ms.
