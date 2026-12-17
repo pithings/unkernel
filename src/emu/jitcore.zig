@@ -79,6 +79,7 @@ pub const xfer_ways = 2;
 pub const xfer_n = xfer_sets * xfer_ways;
 const xfer_log_cap = 256;
 pub const Xfer = extern struct {
+    /// The target block's pc, x86 blocks' with `xfer_x86` flipped.
     pc: u64,
     /// bits 0..23: target Block offset from cpu; bits 24..31: ninsn;
     /// bits 32..47: pool slot index; bits 48..63: wasm table index.
@@ -102,8 +103,8 @@ pub const max_jl: u64 = (1 << 55) - 1;
 /// code_syscall is done too, but `run` does not go on: the block's last
 /// instruction was a system call (A64 SVC), which retired with it, pc is
 /// past it, and `run` returns the ISA's syscall event. Compiled code
-/// chains only the done codes below it (`chainOut`); statistics count it
-/// as a direct terminator.
+/// chains only the done codes below it (`chainOut`; x86 only those below
+/// code_done_stop); statistics count it as a direct terminator.
 pub const code_done = 64;
 pub const code_done_side = code_done + 1;
 pub const code_done_stop = code_done + 2;
@@ -412,6 +413,17 @@ pub fn forgetHost(cpu: *Cpu) void {
     clearXfer(cpu);
 }
 
+/// Flipped in the key of an x86 block's transfer-cache entry, and so in the
+/// pc an x86 module probes with: an A64 and an x86 block of the same pc
+/// never take each other's entry, even with both ISAs in one address space
+/// (the kernel runs one per address space, and kw_set_pgd clears the cache,
+/// but nothing else enforces it; the unit tests mix them). An x86 key is
+/// then not a pc A64 code can branch to (a BR target is `untag`ged: bits
+/// 56-63 clear, or bit 55 set), and an A64 block's pc (below 2^48) is not
+/// one an x86 module probes with (its targets are canonical or i386 keys).
+/// The set (`xferSet`) does not depend on it.
+pub const xfer_x86: u64 = page_x86;
+
 pub inline fn xferSet(pc: u64) usize {
     return @intCast(((pc >> 2) ^ (pc >> 13)) & (xfer_sets - 1));
 }
@@ -451,13 +463,15 @@ pub fn clearXfer(cpu: *Cpu) void {
     st.xfer_log_n = 0;
 }
 
+/// Drop the entry of the block at `pc` (either ISA's key: same set).
 inline fn dropXfer(cpu: *Cpu, pc: u64) void {
     if (pc != std.math.maxInt(u64)) {
         const s = xferSet(pc);
         const epc = emptyXferPc(s);
         const set = &cpu.priv.jit.xfer[s];
-        if (set[0].pc == pc) set[0].pc = epc;
-        if (set[1].pc == pc) set[1].pc = epc;
+        for (set) |*x| {
+            if (x.pc == pc or x.pc == pc ^ xfer_x86) x.pc = epc;
+        }
     }
 }
 
@@ -716,13 +730,15 @@ pub noinline fn enter(cpu: *Cpu, b: *Block, x: [*]u64, jl: u64) u64 {
     const boff: u64 = @intFromPtr(b) - @intFromPtr(cpu);
     if (tidx < (1 << 16) and boff < (1 << 24) and b.ninsn < 256) {
         const info = boff | (@as(u64, b.ninsn) << 24) | (@as(u64, slot) << 32) | (tidx << 48);
+        // The module's front end is its region's (`page_x86`).
+        const key = b.pc ^ (st.page[slot] & xfer_x86);
         const xs = xferSet(b.pc);
         const set = &st.xfer[xs];
-        if (set[0].pc == b.pc) {
+        if (set[0].pc == key) {
             set[0].info = info;
         } else {
             set[1] = set[0];
-            set[0] = .{ .pc = b.pc, .info = info };
+            set[0] = .{ .pc = key, .info = info };
         }
         const vpn = b.pc >> 12;
         st.xfer_pages[@intCast((vpn >> 6) & 15)] |= @as(u64, 1) << @intCast(vpn & 63);
@@ -1128,6 +1144,9 @@ pub const Region = struct {
 /// State.page flag: the region takes no further members (it did not fit,
 /// or it is a self-loop's module of its own).
 const page_closed: u64 = 1 << 63;
+// A virtual page number uses at most 52 bits. Keep a region's front end
+// separate from its page: A64 and x86 code may occupy the same virtual page.
+const page_x86: u64 = 1 << 62;
 
 /// `st` of member m of the region in pool entry i (without ref_bit).
 inline fn memberSt(i: usize, m: usize) u32 {
@@ -1137,10 +1156,11 @@ inline fn memberSt(i: usize, m: usize) u32 {
 /// Pool entry of an open region of b's page with room for another member
 /// whose live (home) members on that page are on b's host page; with
 /// chaining, one with a single live member or stale code in b's slot.
-fn findRegion(cpu: *Cpu, b: *const Block, limit: usize) ?usize {
+fn findRegion(comptime x86: bool, cpu: *Cpu, b: *const Block, limit: usize) ?usize {
     const st = &cpu.priv.jit;
+    const page = (b.pc >> 12) | (if (x86) page_x86 else 0);
     for (0..npool) |i| {
-        if (st.owner[i] == 0 or st.page[i] != b.pc >> 12) continue;
+        if (st.owner[i] == 0 or st.page[i] != page) continue;
         var n: usize = 0;
         var live: usize = 0;
         var same = true;
@@ -1199,6 +1219,9 @@ fn addMember(rg: *Region, i: u32) void {
 ///                               translated prefix): reset per-member state
 ///   helperCount(e, use) u32     helper functions the module needs (type
 ///                               1, after f; the core adds an i32 global)
+///   helperParams(e) (optional)  type 1's i64 parameter count (default 3)
+///   warmHelpers(e) (optional)   warm helpers from f(cpu = 0), without
+///                               accessing CPU or guest memory
 ///   locals(e, region)           the local declarations after the params
 ///   prologue(e, use), epilogue(e, use)
 ///                               load / write back the registers (the core
@@ -1216,20 +1239,22 @@ fn addMember(rg: *Region, i: u32) void {
 ///   indirect(last) bool         statistics: an indirect-jump terminator
 ///   poll(e)                     push an i32, nonzero: stop at this block
 ///                               or member start (interrupt pending, ...)
-///   sync(e)                     before every branch that leaves the
-///                               current straight-line code (an exit, a
-///                               member transfer, a back edge): make
-///                               ISA state that lives in emit-time
-///                               knowledge (lazy flags) architectural in
-///                               its locals, on that path only
+///   sync(e)                     make lazy ISA state architectural in its
+///                               locals before an exit, hand-back or failed
+///                               check, on that path only; also the default
+///                               for member transfers and back edges
+///   syncTransfer(e) (optional)  preserve ISA state in runtime locals before
+///                               another member's checked entry
 ///   syncHead(e) (optional)      instead of sync before a branch back to the
 ///                               start of the block or member being emitted
-///                               (a loop head): may skip state that is dead
-///                               there
+///                               (a loop head): may skip state overwritten
+///                               before any possible fault, hand-back or use
 pub fn Jit(comptime I: type) type {
     return struct {
         const Op = I.Op;
         const Use = I.Use;
+        const x86_blocks = @hasDecl(I, "x86_blocks") and I.x86_blocks;
+        const isa_page: u64 = if (x86_blocks) page_x86 else 0;
 
         pub const Emit = struct {
             buf: *[buf_size]u8,
@@ -1253,6 +1278,8 @@ pub fn Jit(comptime I: type) type {
             top: u32 = 0,
             /// Emitting the members of a region (see `emitMembers`).
             rg: ?*Region = null,
+            /// A complete plain self-loop, rather than a region or prefix.
+            self_loop: bool = false,
             /// The ISA's emission state.
             x: I.EmitExt = .{},
             /// Statistics: which kind of site the next `I.sync` serves
@@ -1483,6 +1510,10 @@ pub fn Jit(comptime I: type) type {
                 e.k64(12);
                 e.op(W.i64_shr_u);
                 e.op(W.i64_ne);
+                if (@hasDecl(I, "memoryNeedsCheck")) {
+                    I.memoryNeedsCheck(e);
+                    e.op(W.i32_or);
+                }
                 e.open(W.@"if", W.void_t);
                 e.handBack(k, pc);
                 e.close();
@@ -1611,7 +1642,7 @@ pub fn Jit(comptime I: type) type {
                 const pos_cur: usize = if (e.v2) rg.pos[rg.cur] else rg.cur;
                 const pos_t: usize = if (e.v2) rg.pos[t] else t;
                 e.site = 2;
-                if (@hasDecl(I, "syncToMember")) I.syncToMember(e, t) else I.sync(e);
+                if (@hasDecl(I, "syncToMember")) I.syncToMember(e, t) else if (@hasDecl(I, "syncTransfer")) I.syncTransfer(e) else I.sync(e);
                 if (pos_t > pos_cur) {
                     // Structured forward branch directly to member t's checked entry,
                     // bypassing the dispatch loop and br_table indirect jump.
@@ -1684,10 +1715,9 @@ pub fn Jit(comptime I: type) type {
             /// pc = npc and result code `code`, its registers already stored
             /// (or never loaded).
             fn leaveV2(e: *Emit, rg: *Region, npc: u64, code: u64) void {
-                e.get(l_x);
-                e.addr();
                 e.k64(npc);
-                e.mem(W.i64_store, 3, 32 * 8);
+                e.set(I.l_npc);
+                e.storePc();
                 e.curV2(rg);
                 e.get(l_jl);
                 e.k64(8);
@@ -1695,6 +1725,14 @@ pub fn Jit(comptime I: type) type {
                 e.k64(code);
                 e.op(W.i64_or);
                 e.op(W.@"return");
+            }
+
+            fn storePc(e: *Emit) void {
+                if (@hasDecl(I, "storePc")) return I.storePc(e);
+                e.get(l_x);
+                e.addr();
+                e.get(I.l_npc);
+                e.mem(W.i64_store, 3, 32 * 8);
             }
 
             /// v2: cpu.jit.cur = the running member's block (`lastBlock`).
@@ -1726,7 +1764,8 @@ pub fn Jit(comptime I: type) type {
 
             /// At a function's single exit (registers stored, x[32] = l_npc,
             /// cpu.jit.cur named), with cap_chain: if the code is "done" (not
-            /// code_syscall) and l_npc's block is compiled, enter it here
+            /// code_syscall, and for x86 never a checked-entry stop,
+            /// code_done_stop) and l_npc's block is compiled, enter it here
             /// instead of returning to `run`, exactly as `run` would: its
             /// lookup fast path (pc and a
             /// generation of the exec-TLB set of its page), compiled, the
@@ -1738,6 +1777,15 @@ pub fn Jit(comptime I: type) type {
             /// one block, whose side exits return code_side + k: refund the
             /// rest of the block here first (as `run` would), as a region's
             /// side exits do.
+            /// The transfer-cache key of the target (`xfer_x86`).
+            inline fn xferKey(e: *Emit) void {
+                e.get(I.l_npc);
+                if (x86_blocks) {
+                    e.k64(xfer_x86);
+                    e.op(W.i64_xor);
+                }
+            }
+
             pub fn chainOut(e: *Emit, side_ninsn: ?u64, can_grow: bool) void {
                 if (!e.chain) return;
                 if (side_ninsn) |ni| {
@@ -1758,11 +1806,12 @@ pub fn Jit(comptime I: type) type {
                 const lt = l_tg; // a region local of the core, free at the exit
                 const xfer_off = jit_off + @offsetOf(State, "xfer");
                 const xfer_mask: u64 = (xfer_sets - 1) << 5;
-                // done, but not code_syscall (`run` raises the event)
+                // done, but not code_syscall (`run` raises the event), nor for x86
+                // a checked-entry stop
                 e.get(I.l_code);
                 e.k64(code_done);
                 e.op(W.i64_sub);
-                e.k64(code_syscall - code_done);
+                e.k64((if (x86_blocks) code_done_stop else code_syscall) - code_done);
                 e.op(W.i64_lt_u);
                 e.open(W.@"if", W.void_t);
                 e.open(W.block, W.void_t); // leave: return to run
@@ -1785,7 +1834,7 @@ pub fn Jit(comptime I: type) type {
                 e.get(I.l_e);
                 e.addr();
                 e.mem(W.i64_load, 3, xfer_off);
-                e.get(I.l_npc);
+                xferKey(e);
                 e.op(W.i64_eq);
                 e.open(W.@"if", W.void_t);
                 e.get(I.l_e);
@@ -1798,7 +1847,7 @@ pub fn Jit(comptime I: type) type {
                 e.get(I.l_e);
                 e.addr();
                 e.mem(W.i64_load, 3, xfer_off + 16);
-                e.get(I.l_npc);
+                xferKey(e);
                 e.op(W.i64_ne);
                 e.op(W.br_if);
                 e.uleb(1); // miss -> leave (return to run, populates xfer)
@@ -1894,7 +1943,7 @@ pub fn Jit(comptime I: type) type {
                 e.op(W.i64_lt_u);
                 e.op(W.br_if);
                 e.uleb(0);
-                I.poll(e);
+                if (@hasDecl(I, "chainPoll")) I.chainPoll(e) else I.poll(e);
                 e.op(W.br_if);
                 e.uleb(0);
                 // charge, cur, cur_slot, tail-call target table slot
@@ -2113,7 +2162,7 @@ pub fn Jit(comptime I: type) type {
             // loop: 457 MIPS as a member, 540 on its own).
             if (rg.n == 1 and selfLoop(cpu, b)) closed = true;
             if (rg.n >= @min(st.region_max, max_members)) closed = true;
-            st.page[i] = page | (if (closed) page_closed else 0);
+            st.page[i] = page | isa_page | (if (closed) page_closed else 0);
             for (0..max_members) |m| {
                 st.members[i][m] = if (m < rg.n) @intCast(rg.idx[m] + 1) else 0;
                 if (m >= rg.n) continue;
@@ -2132,7 +2181,7 @@ pub fn Jit(comptime I: type) type {
         pub inline fn noteExit(cpu: *Cpu, s: u32, b: *Block) bool {
             if (b.jx.st < compiled or b.jx.st & slot_mask == s) return false;
             // noteHot's first test, inline: most such exits leave closed regions.
-            if (cpu.priv.jit.page[s] & page_closed != 0) return false;
+            if (cpu.priv.jit.page[s] & (page_closed | page_x86) != isa_page) return false;
             return noteHot(cpu, s, b);
         }
 
@@ -2149,7 +2198,7 @@ pub fn Jit(comptime I: type) type {
         /// Compiled, valid, usable block at pc `t` that can join a growing region
         /// as a guest member (excluding self-loops so their own module stays hot).
         fn hotGuest(cpu: *Cpu, t: u64) ?u32 {
-            const set = kwemu.blockSet(t);
+            const set = kwemu.blockSetFor(x86_blocks, t);
             for (cpu.priv.blocks[set..][0..kwemu.block_ways], set..) |*c, i| {
                 if (c.pc != t) continue;
                 if (c.jx.st < compiled or !usable(cpu, c) or !current(cpu, c) or selfLoop(cpu, c)) return null;
@@ -2161,7 +2210,7 @@ pub fn Jit(comptime I: type) type {
         noinline fn noteHot(cpu: *Cpu, s: u32, b: *Block) bool {
             const st = &cpu.priv.jit;
             // Called on every such exit: only the cheap tests before counting.
-            if (st.page[s] & page_closed != 0) return false;
+            if (st.page[s] & (page_closed | page_x86) != isa_page) return false;
             b.jx.hits += 1;
             // A grow recompiles the whole region: the bigger it is, the more exits
             // it takes (grow_threshold per KiB of module).
@@ -2229,7 +2278,11 @@ pub fn Jit(comptime I: type) type {
         /// A decoded block that may be a region member: a self-loop only as a
         /// guest (compiled in its own module).
         fn usable(cpu: *Cpu, b: *const Block) bool {
-            return b.pc != std.math.maxInt(u64) and b.op != kwemu.op_gone and I.supported(I.ops(cpu, b)[0]) and
+            // A guest's block-table entry may have been evicted and reused by
+            // the other front end. Check identity before interpreting its ops.
+            return b.pc != std.math.maxInt(u64) and b.op != kwemu.op_gone and
+                kwemu.blockSetFor(x86_blocks, b.pc) == (@as(usize, blockIndex(cpu, b)) & ~@as(usize, kwemu.block_ways - 1)) and
+                I.supported(I.ops(cpu, b)[0]) and
                 (b.jx.st >= compiled or !selfLoop(cpu, b));
         }
 
@@ -2346,6 +2399,7 @@ pub fn Jit(comptime I: type) type {
             const can_grow = !closed and !self_loop and (if (rg) |r| r.n < max_m else max_m > 1);
 
             const e = newEmit(cpu, rg);
+            e.self_loop = self_loop;
             // b's per-member state (a region's members set their own).
             I.beginMember(e, all[0..u]);
             // A region's prologue and epilogue cover the union over its members:
@@ -2357,9 +2411,12 @@ pub fn Jit(comptime I: type) type {
             const nfn: u32 = 1 + I.helperCount(e, use);
 
             e.ops(&.{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 });
-            // type 0: (i64 i64 i64 i64) -> i64 (f); type 1: (i64 i64 i64) -> i64 (the helpers)
-            e.ops(&.{ 0x01, 0x10, 0x02, 0x60, 0x04, W.i64_t, W.i64_t, W.i64_t, W.i64_t, 0x01, W.i64_t });
-            e.ops(&.{ 0x60, 0x03, W.i64_t, W.i64_t, W.i64_t, 0x01, W.i64_t });
+            // Type 0 is f and table calls. Type 1 is the ISA's all-i64 helper signature.
+            const helper_params: u8 = if (@hasDecl(I, "helperParams")) I.helperParams(e) else 3;
+            e.ops(&.{ 0x01, 13 + helper_params, 0x02, 0x60, 0x04, W.i64_t, W.i64_t, W.i64_t, W.i64_t, 0x01, W.i64_t });
+            e.ops(&.{ 0x60, helper_params });
+            for (0..helper_params) |_| e.op(W.i64_t);
+            e.ops(&.{ 0x01, W.i64_t });
             // import env.memory: memory64 (flags 4) or memory32, min 0; a shared
             // memory (flags | 3) needs a maximum, which an import matches when the
             // memory's is not larger: 65536 pages (4 GiB) for memory32, 262144
@@ -2391,13 +2448,15 @@ pub fn Jit(comptime I: type) type {
             const body = e.reserve();
             I.locals(e, rg != null);
 
-            // cpu == 0 (never from `run`): return at once. The host calls f so
-            // inside kw_host_jit_compile, so that an engine that compiles a
+            // cpu == 0 (never from `run`): warm helpers and return without
+            // memory accesses. The host calls f inside kw_host_jit_compile,
+            // so that an engine that compiles a
             // function only at its first call (V8) does it there, inside the
             // jit_busy window, instead of in `run`'s first call (kw_emu.h).
             e.get(l_cpu);
             e.op(W.i64_eqz);
             e.open(W.@"if", W.void_t);
+            if (@hasDecl(I, "warmHelpers")) I.warmHelpers(e);
             e.k64(0);
             e.op(W.@"return");
             e.close();
@@ -2425,10 +2484,7 @@ pub fn Jit(comptime I: type) type {
 
             // epilogue: write back, pc, return (jl << 8) | code
             I.epilogue(e, use);
-            e.get(l_x);
-            e.addr();
-            e.get(I.l_npc);
-            e.mem(W.i64_store, 3, 32 * 8);
+            e.storePc();
             if (rg != null) regionExit(e);
             e.chainOut(if (rg == null) b.ninsn else null, can_grow);
             e.get(l_jl);
@@ -2507,10 +2563,17 @@ pub fn Jit(comptime I: type) type {
             const e = newEmit(cpu, rg);
             e.v2 = true;
             e.tail = cpu.priv.jit.caps & cap_tail != 0;
+            var region_use: Use = .{};
+            regionUse(cpu, rg, &region_use);
+            const nh = I.helperCount(e, region_use);
+            if (@hasDecl(I, "setHelperBase")) I.setHelperBase(e, 1 + @as(u32, nc));
 
             e.ops(&.{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 });
-            // type 0: (i64 i64 i64 i64) -> i64: f, the clusters, env.table's kwemu functions
-            e.ops(&.{ 0x01, 0x09, 0x01, 0x60, 0x04, W.i64_t, W.i64_t, W.i64_t, W.i64_t, 0x01, W.i64_t });
+            // Type 0: entries and clusters. Type 1: ISA helpers.
+            const hp: u8 = if (@hasDecl(I, "helperParams")) I.helperParams(e) else 3;
+            e.ops(&.{ 0x01, 13 + hp, 0x02, 0x60, 0x04, W.i64_t, W.i64_t, W.i64_t, W.i64_t, 0x01, W.i64_t, 0x60, hp });
+            for (0..hp) |_| e.op(W.i64_t);
+            e.ops(&.{ 0x01, W.i64_t });
             // imports: as emitModule
             const table_len = 14;
             const mem_len: u8 = if (e.shared) 0x12 else 0x0f;
@@ -2527,15 +2590,16 @@ pub fn Jit(comptime I: type) type {
             // functions: f and the clusters, all type 0
             e.op(0x03);
             const fsec = e.reserve();
-            e.uleb(1 + @as(u64, nc));
+            e.uleb(1 + @as(u64, nc) + nh);
             for (0..1 + @as(usize, nc)) |_| e.op(0x00);
+            for (0..nh) |_| e.op(0x01);
             e.patch(fsec);
             // without tail calls: global 0, the nesting depth of cluster calls
             if (!e.tail) e.ops(&.{ 0x06, 0x06, 0x01, 0x7f, 0x01, W.i32_const, 0x00, W.end });
             e.ops(&.{ 0x07, 0x05, 0x01, 0x01, 'f', 0x00, 0x00 });
             e.op(0x0a);
             const code_sec = e.reserve();
-            e.uleb(1 + @as(u64, nc));
+            e.uleb(1 + @as(u64, nc) + nh);
 
             // f: the cpu == 0 call (kw_host_jit_compile) calls every cluster
             // the same way, so a lazy engine compiles all of them there.
@@ -2545,6 +2609,7 @@ pub fn Jit(comptime I: type) type {
                 e.get(l_cpu);
                 e.op(W.i64_eqz);
                 e.open(W.@"if", W.void_t);
+                if (@hasDecl(I, "warmHelpers")) I.warmHelpers(e);
                 for (0..nc) |c| {
                     for (0..4) |_| e.k64(0);
                     e.call(@intCast(1 + c));
@@ -2658,10 +2723,7 @@ pub fn Jit(comptime I: type) type {
                 emitMembersOf(e, cpu, rg, list[0..k]);
                 e.close();
                 I.epilogue(e, use);
-                e.get(l_x);
-                e.addr();
-                e.get(I.l_npc);
-                e.mem(W.i64_store, 3, 32 * 8);
+                e.storePc();
                 regionExit(e);
                 e.chainOut(null, !closed);
                 e.get(l_jl);
@@ -2670,9 +2732,10 @@ pub fn Jit(comptime I: type) type {
                 e.get(I.l_code);
                 e.op(W.i64_or);
                 e.op(W.end);
-                I.emitHelpers(e); // patches this function's local counts
+                if (@hasDecl(I, "finishLocals")) I.finishLocals(e) else I.emitHelpers(e);
                 e.patch(body);
             }
+            if (@hasDecl(I, "emitModuleHelpers")) I.emitModuleHelpers(e);
             e.patch(code_sec);
             if (!e.ok) return error.Overflow;
             return e.pos;
@@ -2682,7 +2745,7 @@ pub fn Jit(comptime I: type) type {
         /// the current fill of its page (on b's page: also on b's host page), not
         /// compiled, compilable, no self-loop.
         fn candidate(cpu: *Cpu, b: *const Block, t: u64) ?u32 {
-            const set = kwemu.blockSet(t);
+            const set = kwemu.blockSetFor(x86_blocks, t);
             for (cpu.priv.blocks[set..][0..kwemu.block_ways], set..) |*c, i| {
                 if (c.pc != t) continue;
                 if ((t ^ b.pc) >> 12 == 0) {
@@ -2710,7 +2773,7 @@ pub fn Jit(comptime I: type) type {
             rg.idx[0] = blockIndex(cpu, b);
             rg.n = 1;
             if (limit <= 1 or selfLoop(cpu, b)) return;
-            if (findRegion(cpu, b, limit)) |i| {
+            if (findRegion(x86_blocks, cpu, b, limit)) |i| {
                 for (st.members[i]) |m| {
                     if (m != 0 and usable(cpu, &cpu.priv.blocks[m - 1])) addMember(rg, m - 1);
                 }
@@ -2733,17 +2796,89 @@ pub fn Jit(comptime I: type) type {
         /// Add the blocks of b's page that could be members (`candidate`) and have
         /// counted at least threshold >> warm_shift: most of them would get hot
         /// later, one at a time, and each would compile the region again to join
-        /// it (`findRegion`). Probes every pc of the page (A64: instructions are
-        /// 4-byte aligned); runs before the breadth-first search, so a module
-        /// that does not fit the buffer drops cold members first.
+        /// it (`findRegion`), lowest pc first. A64 probes every pc of the page
+        /// (instructions are 4-byte aligned); x86 (`pageWarmSets`) reads the
+        /// block-table sets of the page instead. Runs before the breadth-first
+        /// search, so a module that does not fit the buffer drops cold members
+        /// first.
         fn pageWarm(cpu: *Cpu, b: *const Block, rg: *Region, limit: usize) void {
             const min = cpu.priv.jit.threshold >> warm_shift;
+            if (x86_blocks) return pageWarmSets(cpu, b, rg, limit, min);
+            const step: u64 = 4;
             const base = b.pc & ~@as(u64, 0xfff);
             var pc = base;
-            while (pc < base + 4096 and rg.n < limit) : (pc += 4) {
+            while (pc < base + 4096 and rg.n < limit) : (pc += step) {
                 const i = candidate(cpu, b, pc) orelse continue;
                 if (heatOf(cpu, &cpu.priv.blocks[i]) >= min) addMember(rg, i);
             }
+        }
+
+        /// Tests: the members `pageWarm` adds to a region of `b` holding
+        /// `pre`, and those the probe of every pc of the page (x86: every
+        /// byte) adds, are the same, in the same order.
+        pub fn pageWarmMatchesProbe(cpu: *Cpu, b: *const Block, pre: []const u32, limit: usize) bool {
+            if (!builtin.is_test) @compileError("tests only");
+            var rgs: [2]Region = undefined;
+            for (&rgs) |*rg| {
+                rg.n = pre.len;
+                @memcpy(rg.idx[0..pre.len], pre);
+            }
+            pageWarm(cpu, b, &rgs[0], limit);
+            const min = cpu.priv.jit.threshold >> warm_shift;
+            const step: u64 = if (x86_blocks) 1 else 4;
+            const base = b.pc & ~@as(u64, 0xfff);
+            var pc = base;
+            while (pc < base + 4096 and rgs[1].n < limit) : (pc += step) {
+                const i = candidate(cpu, b, pc) orelse continue;
+                if (heatOf(cpu, &cpu.priv.blocks[i]) >= min) addMember(&rgs[1], i);
+            }
+            return std.mem.eql(u32, rgs[0].idx[0..rgs[0].n], rgs[1].idx[0..rgs[1].n]);
+        }
+
+        /// `pageWarm` for x86, whose blocks start at any byte: probing every pc
+        /// would be 4096 lookups (4 ways each). The pcs of one page (and one
+        /// key space: x86-64, or i386 with bit 63) fall in one aligned run of
+        /// `nsets / 8` sets (`kwemu.blockSetFor`: bits 12-14 of the pc do not
+        /// move inside a page, so the set's top three bits do not; the low ten
+        /// take every value), so reading those sets' ways once finds the same
+        /// blocks; the lowest pcs are added, as the probe in pc order would.
+        fn pageWarmSets(cpu: *Cpu, b: *const Block, rg: *Region, limit: usize, min: u32) void {
+            const ways = kwemu.block_ways;
+            const run = kwemu.page_sets;
+            const first = kwemu.blockSetFor(true, b.pc) / ways & ~@as(usize, run - 1);
+            const want = limit -| rg.n;
+            if (want == 0) return;
+            var sel_pc: [max_members]u64 = undefined;
+            var sel_i: [max_members]u32 = undefined;
+            var n: usize = 0;
+            for (first * ways..(first + run) * ways) |i| {
+                const c = &cpu.priv.blocks[i];
+                if (c.pc >> 12 != b.pc >> 12) continue;
+                const set = i & ~@as(usize, ways - 1);
+                if (kwemu.blockSetFor(true, c.pc) != set) continue;
+                // `candidate` for c's pc: the first way of the set that
+                // matches it decides.
+                if (c.tgen != b.tgen or c.host >> 12 != b.host >> 12) continue;
+                var earlier = false;
+                for (cpu.priv.blocks[set..i]) |*e| {
+                    if (e.pc == c.pc and e.tgen == b.tgen and e.host >> 12 == b.host >> 12) earlier = true;
+                }
+                if (earlier) continue;
+                if (c.jx.st == never or c.jx.st >= compiled or !I.supported(I.ops(cpu, c)[0]) or selfLoop(cpu, c)) continue;
+                if (heatOf(cpu, c) < min) continue;
+                const idx: u32 = @intCast(i);
+                if (std.mem.indexOfScalar(u32, rg.idx[0..rg.n], idx) != null) continue;
+                if (n == want and c.pc >= sel_pc[n - 1]) continue;
+                var k = if (n == want) n - 1 else n;
+                while (k > 0 and sel_pc[k - 1] > c.pc) : (k -= 1) {
+                    sel_pc[k] = sel_pc[k - 1];
+                    sel_i[k] = sel_i[k - 1];
+                }
+                sel_pc[k] = c.pc;
+                sel_i[k] = idx;
+                if (n < want) n += 1;
+            }
+            for (sel_i[0..n]) |i| addMember(rg, i);
         }
 
         /// Reorder `rg.idx[0..rg.n]` in reverse post-order (RPO) over static edges so

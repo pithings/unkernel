@@ -33,9 +33,9 @@ calls.
 
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/configs/kw_defconfig  | 289 ++++++++++++++++++++++++++++++++
+ arch/wasm/configs/kw_defconfig  | 291 ++++++++++++++++++++++++++++++++
  arch/wasm/configs/kw_smp.config |  47 ++++++
- 2 files changed, 336 insertions(+)
+ 2 files changed, 338 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
 
@@ -43,10 +43,12 @@ diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_defconfig
-@@ -0,0 +1,289 @@
-+# unkernel: wasm64 kernel, emulated arm64 user mode (kwemu)
+@@ -0,0 +1,291 @@
++# unkernel: wasm64 kernel, emulated arm64 and x86-64 user mode (kwemu)
 +# CONFIG_LOCALVERSION_AUTO is not set
 +CONFIG_DEFAULT_HOSTNAME="unkernel"
++# x86-64 programs as their own tasks, beside arm64 (x86_*.c)
++CONFIG_WASM_X86=y
 +CONFIG_SYSVIPC=y
 +CONFIG_POSIX_MQUEUE=y
 +CONFIG_NO_HZ_IDLE=y

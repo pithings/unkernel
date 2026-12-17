@@ -187,7 +187,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/current.h          |   29 +
  arch/wasm/include/asm/delay.h            |   30 +
  arch/wasm/include/asm/elf.h              |   71 ++
- arch/wasm/include/asm/entry-common.h     |   35 +
+ arch/wasm/include/asm/entry-common.h     |   39 +
  arch/wasm/include/asm/entry.h            |   24 +
  arch/wasm/include/asm/futex.h            |   70 ++
  arch/wasm/include/asm/hwcap.h            |   25 +
@@ -279,7 +279,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  183 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10878 insertions(+)
+ 106 files changed, 10882 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -1094,7 +1094,7 @@ diff --git a/arch/wasm/include/asm/entry-common.h b/arch/wasm/include/asm/entry-
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/entry-common.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,39 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_ENTRY_COMMON_H
@@ -1110,7 +1110,11 @@ new file mode 100644
 + */
 +void kw_exit_to_user_schedule(void);
 +void kw_exit_to_user_move(void);
-+#define arch_exit_to_user_mode_schedule kw_exit_to_user_schedule
++static __always_inline void arch_exit_to_user_mode_schedule(void)
++{
++	kw_exit_to_user_schedule();
++}
++#define arch_exit_to_user_mode_schedule arch_exit_to_user_mode_schedule
 +
 +/*
 + * An affinity change that excludes the CPU (arch_stay_move()) or a better

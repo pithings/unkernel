@@ -144,6 +144,54 @@ block is shaped is the ISA's (a64/tier.md).
   block table cannot grow past 64K entries (region members are u16 block
   indexes); a larger nursery was no faster (measured beyond 320K ops;
   a64/performance.md, Tenured ring).
+- **Code-store completion.** `writeHost` and `rmwPtr` notify before the
+  actual store. A reader can consume that notification and revalidate old
+  x86 code while the writer still holds the returned pointer. Every
+  instruction completion or fault path must call `Cpu.finishSmc()` rather
+  than clear `priv.smc` directly: it publishes the shared x86 code epoch
+  again after the write, before a later guest instruction can expose
+  completion. This applies to both ISAs and to raw-pointer atomics.
+- **x86 code and several CPUs** (kwemu.zig, at `x64_code_epoch`). x86
+  has no IC IVAU, so a CPU's store must itself find out whether another
+  CPU trusts x86 code in its page. Each CPU holds one reference per host
+  page with a valid x86 block of its own in a shared table (1024 bins of
+  7 exact page words and an overflow count; the reference sits in the
+  page's code mark, `mark_pub`) and gives it back when no such block can
+  be trusted any more: its exec mapping flushed (`flushAll`, `flushRange`),
+  its mark dropped, evicted or emptied by a store, a nursery reset that
+  does not keep it, a cache reset. Write-TLB fills of a published page
+  set `code_flag`; a store through it moves `x64_code_epoch`, and x86
+  CPUs retire everything when they see it move. An entry filled before
+  the page was published is caught up with (`x64Sync`: the page's first
+  reference names it in a ring and moves `x64_mark_epoch`): before any
+  write-TLB entry is replaced or flushed, at kw_x64_run's exit and at
+  the x86 run loop's checks; an entry of a newly published page is
+  flagged and the code epoch moves, since a store may have gone through
+  it. A CPU whose decode published a page reads the block's bytes again
+  after publishing (`xsRecheck`): a store through an old entry that raced
+  with the decode moves the code epoch then, and every exit sync starts
+  with a full barrier, so that either the exit sees the publication or the
+  recheck sees the store. arm64 tasks catch up the same way: the SMP
+  kernel calls kw_x64_sync after each kw_run while an x86 mm exists, so an
+  arm64 task's store into x86 code through shared memory is seen at the
+  latest when it next leaves kw_run (a system call, an interrupt), as an
+  x86 writer's at its next block end. arm64 pays one plain load per
+  write-TLB fill while no x86 block is valid anywhere, and nothing in UP
+  builds. The table's words are read with plain loads (`xsMarked`,
+  `xsLive`): a reader that misses a publication read the mark epoch before
+  it (fills check it first, seq_cst), so its next sync flags the entry;
+  a release seen late only costs a flagged entry. The unit test "the
+  shared x86 page table under CPUs that run, write and drop x86 code at
+  once" (jit_isa_tests.zig: four reader and two writer threads, ten pages
+  in one bin, so its overflow count too) checks that no published version
+  is missed and that every reference comes back.
+- **Kernel writes into x86 code**. The kernel's writes into user memory
+  (copy_to_user, clear_user, put_user, page-cache and process_vm_writev
+  writes through flush_dcache_page/folio) call kw_x64_code_written while an
+  mm that ran x86 code exists (kernel.md, kwemu contract): it drops the
+  calling CPU's marks of the written chunks, as a store would, and moves
+  the code epoch if another CPU published the page. A64 code still needs
+  IC IVAU after such a write, as on arm64.
 - **FP** (`fpu.zig`). All five rounding modes and flags exact. RNE uses
   host-float fast paths with exact inexact detection. f64 FMA uses Boldo
   & Melquiond's emulated FMA (Dekker product, TwoSum, round to odd),
@@ -172,7 +220,12 @@ written back at a single exit. Loads and stores inline the data-TLB fast
 path on the same `tlb_r`/`tlb_w` arrays; a miss hands the op back before
 it executes, which covers faults, straddles and stores into code pages,
 so SMC detection is unchanged (an ISA may let a load across a page end
-run on through `Cpu.jitLoadSplit`, `tlbCheckSplit`; A64: vector loads). A self-loop becomes a wasm `loop` that
+run on through `Cpu.jitLoadSplit`, `tlbCheckSplit`; A64: vector loads).
+A shared TLB hit establishes translation,
+not ISA-specific address validity: the optional `memoryNeedsCheck` hook
+can require handback even on a hit. x86 uses it to validate high addresses
+that an A64 task could have cached without x86's canonical-address rules.
+A self-loop becomes a wasm `loop` that
 polls `*irqp` and checks `jl` at each back edge. The result is `(jl_left
 << 8) | code`: 0..63 = handed back before op k, 64..127 = done
 (terminator retired, or a stop), 128+k = side exit at op k. The code
@@ -221,7 +274,7 @@ each time. A module that overflowed is never handed to the host.
 
 ### Regions
 
-A module holds up to 16 decoded blocks (members), on any pages. The body
+A module holds up to 16 decoded blocks (members) of one ISA, on any pages. The body
 is a `loop` over a `br_table` with two entries per member: its checked
 entry, which falls through into the member, and the member itself (only
 for the member `run` entered). A member that leaves towards a member
@@ -242,12 +295,13 @@ region left from.
   exact while the block holds the same decode. `State.members` lists
   both, `member_op` the low 16 bits of each member's op index.
 - **Membership.** When a block gets hot, `compile` takes it, the members
-  of an open region of the same virtual page that has room (that region
-  is replaced; with chaining, only regions with one live home or stale
-  code in the block's slot qualify),
+  of an open region of the same ISA and virtual page that has room (that
+  region is replaced; with chaining, only regions with one live home or
+  stale code in the block's slot qualify),
   the blocks of that page that could be members and have
   counted at least a quarter of the threshold (`pageWarm`, which probes
-  every pc of the page; without it most of them got hot later, one at a
+  every pc of an A64 page and reads the block-table sets of an x86 one,
+  lowest pc first either way; without it most of them got hot later, one at a
   time, and each compiled the region again to join it), then
   breadth-first the decoded, valid, not-yet-compiled
   blocks reachable through side exits, branch targets and call return
@@ -258,6 +312,12 @@ region left from.
   guest (growth along exits), where its back edge branches to its own
   member's `loop` (`backEdge`). A region cut to fit the buffer is closed,
   and so is a full one.
+- **ISA identity.** `State.page` records the region's ISA beside its virtual
+  page number. Page joins and exit growth require that identity. A guest's
+  block-table slot may be reused by the other front end without freeing
+  the region containing its copy: rebuilding must check the slot's ISA
+  through `blockSetFor` before interpreting its ops. The generated member's
+  existing op-index check still rejects an obsolete copy at execution time.
 - **Growth along exits** (`noteExit`/`noteHot`). After compiled code
   leaves an open region (not a hand-back), `run` checks the block it
   looks up next. If it is compiled in another region (on any page, the
@@ -271,7 +331,7 @@ region left from.
   more compiled blocks: targets of the region's members that have
   counted a quarter of their threshold, and the new guest's compiled
   one-hop targets (if the module then overflows, those go first). `noteExit` tests the closed
-  bit inline: on app workloads most exits leave closed or full regions
+  bit and ISA inline: on app workloads most exits leave closed or full regions
   (Numbers, Transfers between modules). A grow recompiles the
   whole region (a few hundred µs), so the threshold is high and per KiB
   makes big regions wait longer; a round trip through `run` costs about
@@ -293,14 +353,17 @@ region left from.
   Then it charges m. An
   indirect branch to the start of the running member tests only `jl` and
   `*irqp`. A failed check returns "done" with pc = m's start, and `run`
-  looks m up. The checks exist once per member, and a branch site is 6
-  bytes (an indirect target 18); inline checks per site would be 40% of
-  module bytes in apk (riscv64 guest).
+  looks m up. Direct forward branches and dispatcher routes reach the
+  same checks, which exist once per member. Inline checks per site would
+  be 40% of module bytes in apk (riscv64 guest).
 - **Register file.** The prologue loads the union of the registers any
   member uses (the ISA's `blockUse`), the single epilogue writes back the
-  union of those written. ISA state kept as emit-time knowledge (A64:
-  lazy NZCV) is made architectural before every branch that leaves
-  straight-line code (`sync`).
+  union of those written. A64 makes emit-time lazy NZCV architectural
+  before leaving straight-line code (`sync`). x86 can carry arithmetic
+  operands and a mode in private Wasm locals across member and loop
+  transfers (`syncTransfer` and `syncHead`). Every failed check, fault,
+  hand-back and module exit materializes complete flags. Deferred state
+  never crosses a module boundary or changes the CPU layout.
 - **Invalidation.** A re-decoded member loses only its own home state
   (`dropMember`); its copies elsewhere fail the op check from then on. A
   region is freed when its last home member goes, when the clock evicts
@@ -333,14 +396,24 @@ region left from.
   open region to another module's block in that block's `hits` (emitted
   only in modules that can still grow), and the
   exit that reaches the threshold returns to `run`, whose `noteExit`
-  (with `cur_slot`) grows the region.
+  (with `cur_slot`) grows the region. Both front ends use the same
+  chaining path: the transfer cache is keyed by the ISA's full block key,
+  an x86 block's with bit 62 flipped (`xfer_x86`, a key no A64 branch
+  target and no A64 block pc can equal), so both ISAs' blocks of one pc
+  never take each other's entry, though the kernel runs one ISA per
+  address space and every `kw_set_pgd` clears the cache. Checked-entry stops return
+  to the dispatcher; x86 also returns when a generic instruction changes
+  debug state or leaves an interrupt shadow.
 - **Module format v2** (caps bit 8, `emitRegionV2`, off by default). A
   region's members are split into clusters, the strongly connected
   components of their branches (`I.clusterEdges`), and each cluster is a
   v1 region body in a function of its own; `f` calls the entered member's
   cluster, and a branch to a member of another cluster stores the
   cluster's registers and tail-calls that cluster (jl carries the
-  member's position). A region of one cluster stays v1.
+  member's position). A region of one cluster stays v1. ISA helpers follow
+  the cluster functions; x86 clusters share one flag-recovery helper and
+  materialize flags before crossing a function boundary. Every exit uses
+  the ISA's architectural PC writer, including bounded no-tail exits.
 
 ### Invariants (what the tests check)
 
@@ -401,9 +474,10 @@ its own thread, on one shared memory. The JIT is per CPU:
   exchange: either the flusher saw the window closed and waits as before,
   or kwemu sees the mark, flushes everything and `run` looks the block up
   again (`Go.again`, also after a grow). V8 compiles a wasm function at its
-  first call: every module starts with `if (cpu == 0) return 0`, and the
-  host calls `f(0, 0, 0, 0)` inside the import (`flags` bit 0), so that
-  compile is in the window too. Before gathering, kwemu takes an interrupt
+  first call: the host calls `f(0, 0, 0, 0)` inside the import (`flags`
+  bit 0). That path warms any helpers requiring first-call compilation
+  and returns zero without accessing CPU or guest memory, keeping their
+  compilation in the window too. Before gathering, kwemu takes an interrupt
   already pending (an IPI whose sender waits), and the block compiles at
   its next pass. Still waited for: an IPI raised in the ~1-2 µs between a
   flusher's read of `jit_busy` and its IPI; IPIs that are not TLB flushes;
