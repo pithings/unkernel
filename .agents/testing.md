@@ -156,7 +156,10 @@ URL options (`?auto=`, `?configs=`, `?probes=`, `?scale=`). With the fix
 
 `.github/workflows/release.yml` is the source for what CI does; the
 maintainer runs it by hand from main (its `release` input unchecked makes
-it a smoke run). One job builds everything from source with
+it a smoke run). It first runs `kernel/tools/check-pins.sh`, which
+downloads every pinned file from its source and checks its SHA-256: the
+build would not notice a dead pin, because the downloads cache restores
+the file. One job builds everything from source with
 `KW_RELEASE=1` (kwtest, abitest and kwbench stay out of the bundle;
 base-test.cpio brings them): the patched wasm-ld, both kernels, the data
 disk template, the base bundle `unkernel.wasm` (`KW_SMP=1`: it must carry
