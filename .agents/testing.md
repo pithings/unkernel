@@ -77,8 +77,9 @@ contains changes to that area.
 `node test/glimmer-check.mjs --run` takes `--no-sound` (no sound card)
 and `--worker` (through the CLI's `--worker`, with input and frames in
 shared memory); run it also with `--worker=messages` after a worker-mode
-change. The A64 guests of `zig build test` must match qemu-aarch64 on
-every runner (`ok   a64 <runner> <guest> = qemu`).
+change, and `pnpm test:worker-shared` (the owner's kick, no kernel).
+The A64 guests of `zig build test` must match qemu-aarch64 on every
+runner (`ok   a64 <runner> <guest> = qemu`).
 
 The SMP kernel (kernel/smp.md; `kernel/build.sh smp` puts it in the
 bundle) runs the same checks:

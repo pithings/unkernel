@@ -317,6 +317,8 @@ export type FromWorker =
 	 * place on the owner's thread (shm.ts, ShmInPlace).
 	 */
 	| { t: "shm-share"; memory: SharedArrayBuffer; table: SharedArrayBuffer }
+	/** An SMP kernel on more than one CPU: CPU 0's word of pending interrupts is at `irqWord` in its shared memory (SharedOwner.kickThrough()). */
+	| { t: "irq-share"; memory: SharedArrayBuffer; irqWord: number }
 	/** kwshm announced an export's page list (new, or refreshed). */
 	| { t: "shm-attach"; info: ShmInfo }
 	/** kwshm withdrew an export. */

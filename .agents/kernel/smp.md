@@ -241,8 +241,9 @@ times, all resumed in place, and restarted 6 kthreads on 2 CPUs, 21 on 4.
 - Each CPU has a word of pending bits. CPU 0's is `wasm_host_irqs` (the
   host's device bits arrive only there, set with `Atomics.or`, so device
   interrupts run on CPU 0); the others are `kw_irq_words[]`. IPIs are bits
-  24-27 (`KW_IPI_*`, irq.h; 27, the kick, has no handler: it only ends a
-  blocked wait).
+  24-27 (`KW_IPI_*`, irq.h; 27, the kick, has no handler: it ends a
+  blocked wait; worker mode's owner also sets it on CPU 0, without a
+  notify, to end user code, which polls the word, js.md).
 - The timer is a per-CPU clockevent (IRQ 0 is a percpu-devid interrupt)
   with a per-CPU expiry.
 - Polling widens: a CPU also takes what is pending when it enables
