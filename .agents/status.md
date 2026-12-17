@@ -89,8 +89,14 @@ per-module choice. The rest was measured on the riscv64 guest
   thread asleep in Atomics.wait takes tens of µs to wake; spinning avoids
   that.
 Open:
-- Browsers: `js/web/wasi.ts` and its entry are written and the build
-  inlines them, but no browser has run them.
+- Browsers: headless Chromium 145 ran a wasi-sdk 35 `wasm32-wasip1`
+  program (2026-12-14, the 2026-12-11 release, worker mode, 4 CPUs, COOP
+  same-origin and COEP credentialless, on a page of its own) with a native
+  build's results. A compute loop took native time on the shared path
+  after the first run, and up to twice that on the message path and on a
+  page without isolation (1 CPU). Per-call cost in a browser is not
+  measured reliably yet (the host was loaded). Not tried: Firefox, Safari,
+  Chrome with a window, phones, the `web/` page.
 - The shared path's spin keeps the program's thread busy up to 200 µs per
   request it waits on; not measured on a phone or a host with few cores.
 - A busy guest stalls every request (2026-11-18, riscv64 guest): one
@@ -146,7 +152,10 @@ Open:
 - wasi-threads: the test runs only Zig's std.Thread (`test/wasi/threads.zig`;
   zig 0.16's wasi-libc has no pthreads). Rust 1.98 `wasm32-wasip1-threads`
   programs ran by hand (std::thread and its sync types, rayon, tokio;
-  2026-11-27); wasi-sdk builds have not been tried, nor threads in a browser. A thread's
+  2026-11-27). A wasi-sdk 35 pthreads program (`wasm32-wasip1-threads`,
+  2026-12-14) ran in Node and in cross-origin isolated Chromium 145: 4
+  threads took native time in Chromium after the first run (0.30-0.31 s,
+  the first up to 1.0 s) and 0.32-0.37 s in Node. A thread's
   fd_close of the preopen or fd_renumber of it changes only that thread's
   view of the preopens (each worker keeps its own list). A new worker per
   thread beyond the idle ones costs a worker's start (about 20-40 ms on
