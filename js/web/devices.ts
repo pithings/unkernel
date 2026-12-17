@@ -15,15 +15,16 @@
 // passes mode "snapshot" when another tab holds it (IndexedDB only; with
 // OPFS it attaches no data disk then).
 
-import { BaseDisk, CowDisk, HttpBase } from "../core/block.ts";
+import { BaseDisk, CowDisk, HttpBase, HttpPartsBase } from "../core/block.ts";
 import { bundledBoot } from "../core/kernel.ts";
-import { coreDevices, extendDevices, type DataDiskSpec, type DeviceContext, type DeviceRegistry, type HttpDiskSpec } from "../core/devices.ts";
+import { coreDevices, extendDevices, type DataDiskSpec, type DeviceContext, type DeviceRegistry, type HttpDiskSpec, type HttpPartsDiskSpec } from "../core/devices.ts";
 import { IdbStore, openDataDisk } from "./disk.ts";
 
 export const webDevices: DeviceRegistry = extendDevices(coreDevices, {
 	disks: {
-		async http(spec: HttpDiskSpec, ctx: DeviceContext) {
+		async http(spec: HttpDiskSpec | HttpPartsDiskSpec, ctx: DeviceContext) {
 			const opts = { chunkSize: spec.chunkSize, prefetch: spec.prefetch, ignoreValidator: spec.ignoreValidator, cacheTurns: spec.cacheTurns ?? true, log: ctx.log };
+			if ("parts" in spec) return new BaseDisk(await HttpPartsBase.open(spec.parts, spec.partSize, opts));
 			if (spec.readOnly) return new BaseDisk(await HttpBase.open(spec.url, { ...opts, strict: true }));
 			const base = await HttpBase.open(spec.url, opts);
 			const store = spec.persist && typeof indexedDB !== "undefined" ? new IdbStore(spec.persist, { log: ctx.log }) : null;

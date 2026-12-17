@@ -31,7 +31,7 @@
 //          caller's thread: in worker mode the worker's NetStack passes the
 //          tunnel's packets to the owner, net-tunnel.ts RemoteTunnel)
 
-import { BaseDisk, CowDisk, F_RO, HttpBase, type BlockDevice, type CowDiskStats } from "./block.ts";
+import { BaseDisk, CowDisk, F_RO, HttpBase, HttpPartsBase, type BlockDevice, type CowDiskStats } from "./block.ts";
 import { OpfsDisk, type OpfsDiskStats } from "./opfs-disk.ts";
 import { BootError } from "./load.ts";
 import { NetStack, type NetBackend, type NetTunnel } from "./net.ts";
@@ -83,6 +83,17 @@ export interface HttpDiskSpec extends SpecCommon {
 	sha256?: string;
 }
 
+/** A read-only image split into fixed-size HTTP files, except for a possibly shorter last file. */
+export interface HttpPartsDiskSpec extends Omit<HttpDiskSpec, "url" | "persist" | "readOnly" | "prefetch"> {
+	/** Ordered part URLs; relative URLs resolve against the page before crossing to a worker. */
+	parts: readonly string[];
+	/** The size in bytes of every part except the last. */
+	partSize: number;
+	readOnly?: true;
+	/** Parts are read lazily; the whole image's distro prefetch hint is not applied to individual parts. */
+	prefetch?: false;
+}
+
 /** The persistent data disk (browsers: IndexedDB or OPFS; see js/web/disk.ts openDataDisk()). */
 export interface DataDiskSpec extends SpecCommon {
 	kind: "data";
@@ -100,7 +111,7 @@ export interface DataDiskSpec extends SpecCommon {
 	size?: number;
 }
 
-export type DiskSpec = FileDiskSpec | HttpDiskSpec | DataDiskSpec;
+export type DiskSpec = FileDiskSpec | HttpDiskSpec | HttpPartsDiskSpec | DataDiskSpec;
 
 /** The network device: a NetStack over a backend. */
 export interface NetSpec extends SpecCommon {
@@ -185,8 +196,9 @@ export interface DeviceRegistry {
 /** The universal kinds: "http" disks with the overlay in memory, and Wisp. */
 export const coreDevices: DeviceRegistry = {
 	disks: {
-		async http(spec: HttpDiskSpec, ctx: DeviceContext) {
+		async http(spec: HttpDiskSpec | HttpPartsDiskSpec, ctx: DeviceContext) {
 			const opts = { chunkSize: spec.chunkSize, prefetch: spec.prefetch, ignoreValidator: spec.ignoreValidator, cacheTurns: spec.cacheTurns, log: ctx.log };
+			if ("parts" in spec) return new BaseDisk(await HttpPartsBase.open(spec.parts, spec.partSize, opts));
 			if (spec.readOnly) return new BaseDisk(await HttpBase.open(spec.url, { ...opts, strict: true }));
 			return new CowDisk(await HttpBase.open(spec.url, opts), { log: ctx.log });
 		},
