@@ -9,11 +9,12 @@ import assert from "node:assert/strict";
 import { createServer, type AddressInfo } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import dgram from "node:dgram";
-import { NetStack, UDP_IDLE_MS, ip4, ip4str, type NetBackend, type NetConnectionEvents, type NetDatagramEvents, type NetTunnel } from "../js/core/net.ts";
+import { NetStack, UDP_IDLE_MS, ip4, ip4str, offlineBackend, type NetBackend, type NetConnectionEvents, type NetDatagramEvents, type NetTunnel } from "../js/core/net.ts";
 import { fold, sum16 } from "../js/core/net-checksum.ts";
 import { RemoteTunnel } from "../js/core/net-tunnel.ts";
 import { wispBackend } from "../js/core/net-wisp.ts";
 import { fetchRoutes } from "../js/core/net-fetch.ts";
+import { buildNet, coreDevices } from "../js/core/devices.ts";
 import { directBackend } from "../js/node/net.ts";
 import { acceptWebSocket } from "./ws-server.ts";
 import { GUEST, GUEST_MAC, collect, csum, echoTest, eth, ipv4, mkStack, parse, tcp, udp, until, withWisp } from "./net-helpers.ts";
@@ -81,6 +82,43 @@ test("DNS A query is answered from the backend, AAAA is empty, failures map to r
 	assert.deepEqual([...a.subarray(a.length - 4)], [93, 184, 215, 14]);
 	assert.equal(new DataView(byId[8]!.payload.buffer, byId[8]!.payload.byteOffset).getUint16(6), 0);
 	assert.equal(byId[9]!.payload[3]! & 15, 3);
+});
+
+test("offline backend: TCP is reset, names are NXDOMAIN, UDP and pings beyond the gateway get ICMP errors", async () => {
+	for (const backend of [offlineBackend(), buildNet({ kind: "net", backend: { kind: "offline" } }, coreDevices, { log() {} } as never)!]) {
+		const out: ReturnType<typeof parse>[] = [];
+		const stack = backend instanceof NetStack ? backend : new NetStack({ backend, hostLoopback: true });
+		stack.output = (f) => out.push(parse(f));
+		// DHCP still configures the guest.
+		const p = new Uint8Array(300);
+		p[0] = 1; p[1] = 1; p[2] = 6; p.set(GUEST_MAC, 28);
+		new DataView(p.buffer).setUint32(236, 0x63825363);
+		p.set([53, 1, 1, 255], 240);
+		stack.send(udp(68, 0xffffffff, 67, p, 0));
+		assert.equal(out.shift()!.payload[0], 2, "DHCP offer");
+		// TCP, to a host and to the gateway (the host's loopback where hostLoopback is set): RST.
+		for (const dst of ["93.184.215.14", "10.0.2.2"]) {
+			stack.send(tcp(40000, ip4(dst), 443, 100, 0, 2));
+			await until(() => out.length === 1);
+			const r = out.shift()!;
+			assert.equal(r.flags, 4 | 16, `RST to ${dst}`);
+			assert.equal(r.ack, 101);
+		}
+		// DNS: NXDOMAIN.
+		const name = [7, ...new TextEncoder().encode("example"), 3, ...new TextEncoder().encode("com"), 0];
+		stack.send(udp(5353, ip4("10.0.2.3"), 53, Uint8Array.from([0, 7, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, ...name, 0, 1, 0, 1])));
+		await until(() => out.length === 1);
+		assert.equal(out.shift()!.payload[3]! & 15, 3, "NXDOMAIN");
+		// UDP: port unreachable; a ping beyond the gateway: administratively prohibited; the gateway still answers.
+		stack.send(udp(1234, ip4("1.1.1.1"), 123, new Uint8Array(48)));
+		const icmp = Uint8Array.from([8, 0, 0, 0, 0, 1, 0, 1]);
+		new DataView(icmp.buffer).setUint16(2, csum(icmp, 0, icmp.length));
+		stack.send(ipv4(1, GUEST, ip4("1.1.1.1"), icmp));
+		stack.send(ipv4(1, GUEST, ip4("10.0.2.2"), icmp));
+		assert.deepEqual(out.map((r) => r.icmpType), [3, 3, 0]);
+		assert.equal(out[1]!.f[14 + 20 + 1], 13, "code 13: administratively prohibited");
+		stack.close();
+	}
 });
 
 test("ping the gateway; UDP elsewhere gets port unreachable without a backend udp()", () => {
