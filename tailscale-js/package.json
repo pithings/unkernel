@@ -1,0 +1,73 @@
+{
+  "name": "@unkernel/tailscale",
+  "version": "0.1.0",
+  "description": "A Tailscale node in pure JS: WireGuard + control + DERP, relay-only over WebSockets, packet-level. For browsers, Node and any V8 isolate.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/client.ts",
+      "default": "./src/client.ts"
+    },
+    "./client": {
+      "types": "./src/client.ts",
+      "default": "./src/client.ts"
+    },
+    "./wireguard": {
+      "types": "./src/wireguard.ts",
+      "default": "./src/wireguard.ts"
+    },
+    "./derp": {
+      "types": "./src/derp.ts",
+      "default": "./src/derp.ts"
+    },
+    "./types": {
+      "types": "./src/types.ts",
+      "default": "./src/types.ts"
+    },
+    "./packet": {
+      "types": "./src/packet.ts",
+      "default": "./src/packet.ts"
+    },
+    "./tcp": {
+      "types": "./src/tcp-stream.ts",
+      "default": "./src/tcp-stream.ts"
+    }
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test 'test/*.test.ts'",
+    "typecheck": "tsc -p .",
+    "demo:ssh": "node demo/check-wasm.mjs",
+    "demo:wasm": "npm run demo:ssh",
+    "demo:build": "node demo/build.mjs",
+    "demo": "npm run demo:ssh && npm run demo:build && node demo/serve.mjs"
+  },
+  "keywords": [
+    "tailscale",
+    "wireguard",
+    "derp",
+    "vpn",
+    "mesh",
+    "browser",
+    "websocket",
+    "relay",
+    "headscale"
+  ],
+  "devDependencies": {
+    "@wterm/dom": "^0.5.10",
+    "esbuild": "^0.25.0",
+    "ssh-rs": "github:image72/ssh-rs"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true
+  }
+}
