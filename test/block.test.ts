@@ -14,7 +14,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { CowDisk, DirectBlocks, HttpBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
+import { BaseDisk, BlockHost, CowDisk, DirectBlocks, HttpBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
 import { decodeSnapshot, encodeSnapshot, restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
 import { decodeKwsparse, encodeKwsparse, isZeroBlock, readKwsparse } from "../js/core/kwsparse.ts";
 import { createKernel } from "../js/node.ts";
@@ -642,6 +642,106 @@ test("FileDisk.directRead: only a read-only image read through FileDisk's own re
 		for (const d of open) d.close();
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("CowDisk and BaseDisk: untouched ranges read directly through DiskBase.readInto; overlay writes fall back cleanly", async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kwblk-direct-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const file = path.join(dir, "base.img");
+	const img = new Uint8Array(4 * B);
+	for (let b = 0; b < 4; b++) img.set(fill(b + 1), b * B);
+	fs.writeFileSync(file, img);
+
+	const fileBase = new FileBase(file);
+	t.after(() => fileBase.close());
+	let readCalls = 0, readIntoCalls = 0;
+	const spyBase: DiskBase = {
+		size: fileBase.size,
+		read(off, len) {
+			readCalls++;
+			return fileBase.read(off, len);
+		},
+		readInto(off, views) {
+			readIntoCalls++;
+			return fileBase.readInto(off, views);
+		},
+	};
+	const cow = new CowDisk(spyBase);
+
+	// Untouched multi-view read uses readInto directly without calling read().
+	const v0 = new Uint8Array(B), v1 = new Uint8Array(B);
+	await cow.read(0, [v0, v1]);
+	assert.equal(readIntoCalls, 1);
+	assert.equal(readCalls, 0);
+	assert.deepEqual(v0, fill(1));
+	assert.deepEqual(v1, fill(2));
+
+	// Write block 1 to overlay; untouched blocks 2..3 still take readInto.
+	await wr(cow, B, fill(0x99));
+	const v2 = new Uint8Array(B), v3 = new Uint8Array(B);
+	await cow.read(2 * B, [v2, v3]);
+	assert.equal(readIntoCalls, 2);
+	assert.equal(readCalls, 0);
+	assert.deepEqual(v2, fill(3));
+	assert.deepEqual(v3, fill(4));
+
+	// Spanning written block 1 falls back and merges base + overlay.
+	const mixed = await rd(cow, 0, 3 * B);
+	assert.equal(readIntoCalls, 2);
+	assert.equal(readCalls, 1);
+	assert.deepEqual(mixed.subarray(0, B), fill(1));
+	assert.deepEqual(mixed.subarray(B, 2 * B), fill(0x99));
+	assert.deepEqual(mixed.subarray(2 * B, 3 * B), fill(3));
+
+	// BaseDisk also forwards directly to readInto.
+	const bd = new BaseDisk(spyBase);
+	const bv0 = new Uint8Array(B), bv1 = new Uint8Array(B);
+	await bd.read(B, [bv0, bv1]);
+	assert.equal(readIntoCalls, 3);
+	assert.equal(readCalls, 1);
+	assert.deepEqual(bv0, fill(2));
+	assert.deepEqual(bv1, fill(3));
+
+	// ZeroBase.readInto zeroes views directly.
+	const zcow = new CowDisk(new ZeroBase(2 * B));
+	const zv = new Uint8Array(B).fill(0x5a);
+	await zcow.read(0, [zv]);
+	assert.deepEqual(zv, new Uint8Array(B));
+});
+
+test("BlockHost and DirectBlocks coalesce adjacent contiguous segments", () => {
+	const u8 = new Uint8Array(8192), dv = new DataView(u8.buffer);
+	// 4 segments: [1024..1536) + [1536..2048) (contiguous), [2560..3072) + [3072..3584) (contiguous).
+	const segs: Array<[number, number]> = [[1024, 512], [1536, 512], [2560, 512], [3072, 512]];
+	dv.setUint32(0, 0, true);
+	dv.setUint32(4, 0, true); // OP_READ
+	dv.setBigUint64(8, 0n, true);
+	dv.setBigUint64(16, 2048n, true);
+	dv.setUint32(24, segs.length, true);
+	segs.forEach(([addr, len], i) => {
+		dv.setBigUint64(32 + 16 * i, BigInt(addr), true);
+		dv.setBigUint64(32 + 16 * i + 8, BigInt(len), true);
+	});
+
+	let hostViews: Array<[number, number]> = [];
+	const dev: BlockDevice = {
+		size: 4 * B,
+		read(_off, views) {
+			hostViews = views.map((v) => [v.byteOffset, v.byteLength]);
+		},
+		write() {},
+	};
+	const fakeKernel = { dv: () => dv, u8: () => u8, log: () => {} } as unknown as Kernel;
+	const host = new BlockHost(fakeKernel, [dev]);
+	assert.equal(host.submit(0n), 0);
+	assert.deepEqual(hostViews, [[1024, 1024], [2560, 1024]]);
+
+	let directViews: Array<[number, number]> = [];
+	const direct = new DirectBlocks([{ dev: 0, size: 4 * B, spec: { kind: "fd", fd: -1 } }], () => (_off, views) => {
+		directViews = views.map((v) => [v.byteOffset, v.byteLength]);
+	});
+	assert.equal(direct.submit(dv, u8, 0n, () => {}), 0);
+	assert.deepEqual(directViews, [[1024, 1024], [2560, 1024]]);
 });
 
 // ---------------------------------------------------------------------------
