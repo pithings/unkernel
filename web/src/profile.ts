@@ -11,6 +11,8 @@ import { DISTROS_OFFERED, DEFAULT_DISTRO, MAX_CPUS, smpBlocker } from "./config.
 import { autoMemoryMiB, createKernel, kernelSmpUrl, kernelUrl, loadKernelModule, type KernelHandle } from "./sdk.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+/** Text for an HTML string: kernel and worker errors and the guest's output go into the results table. */
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 // --- the device --------------------------------------------------------------
 const hc = navigator.hardwareConcurrency || 1;
@@ -338,11 +340,11 @@ function render() {
 	const sc = scores(rs);
 	const scBest = Math.min(...sc.values());
 	const cell = (v: number | undefined, b: number, extra = "") => v == null || !Number.isFinite(v) ? "<td>-</td>" : `<td class="${v <= b * 1.05 ? "best" : v > b * 1.5 ? "bad" : ""}">${Math.round(v)}${extra}</td>`;
-	const head = `<tr><th></th>${rs.map((r) => `<th>${r.conf.label}${r.guestCpus ? ` <span class="dim">(nproc ${r.guestCpus})</span>` : ""}</th>`).join("")}</tr>`;
+	const head = `<tr><th></th>${rs.map((r) => `<th>${esc(r.conf.label)}${r.guestCpus ? ` <span class="dim">(nproc ${esc(r.guestCpus)})</span>` : ""}</th>`).join("")}</tr>`;
 	const rows = [
 		`<tr><td>boot to shell</td>${rs.map((r) => cell(r.bootMs, bootBest, r.bootJank ? ` <span class="dim">${r.bootJank.maxGap}</span>` : "")).join("")}</tr>`,
 		...ids.flatMap((id) => [
-			`<tr><td>${label(id)}</td>${rs.map((r) => { const w = r.works.find((x) => x.id === id); return w?.error ? `<td class="bad" title="${w.error.replace(/"/g, "&quot;")}">error</td>` : cell(w?.median, best(id)); }).join("")}</tr>`,
+			`<tr><td>${esc(label(id))}</td>${rs.map((r) => { const w = r.works.find((x) => x.id === id); return w?.error ? `<td class="bad" title="${esc(w.error)}">error</td>` : cell(w?.median, best(id)); }).join("")}</tr>`,
 			`<tr class="dim"><td>&nbsp; cold / jank</td>${rs.map((r) => { const w = r.works.find((x) => x.id === id); return `<td>${w ? `${Number.isFinite(w.cold) ? w.cold : "-"} / ${w.jank.maxGap}:${w.jank.over50}` : "-"}</td>`; }).join("")}</tr>`,
 		]),
 		`<tr><td>score (geomean)</td>${rs.map((r) => cell(sc.get(r), scBest)).join("")}</tr>`,
@@ -350,7 +352,7 @@ function render() {
 			const m = scores(rs, k), b = Math.min(...m.values());
 			return `<tr><td>&nbsp; ${k === "par" ? "parallel" : "single-thread"}</td>${rs.map((r) => cell(m.get(r), b)).join("")}</tr>`;
 		}),
-		`<tr><td>error</td>${rs.map((r) => `<td class="bad">${r.error ?? ""}</td>`).join("")}</tr>`,
+		`<tr><td>error</td>${rs.map((r) => `<td class="bad">${esc(r.error ?? "")}</td>`).join("")}</tr>`,
 	];
 	$("results").innerHTML = head + rows.join("");
 }
