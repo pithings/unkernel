@@ -11,6 +11,7 @@ import { createServer, type AddressInfo } from "node:net";
 import tls from "node:tls";
 import { ip4, type NetBackend, type NetConnection, type NetConnectionEvents, type NetDatagramEvents } from "../js/core/net.ts";
 import { policyBackend, sniffHttp, sniffTls, type NetPolicyInfo, type NetPolicyVerdict } from "../js/core/net-policy.ts";
+import { wispBackend } from "../js/core/net-wisp.ts";
 import { directBackend } from "../js/node/net.ts";
 import { mkStack, tcp, until, withWisp } from "./net-helpers.ts";
 
@@ -463,5 +464,34 @@ test("over Wisp: the policy sees the placeholder address, its looked-up name and
 		assert.deepEqual(seen.hosts, ["echo.test:443"], "the checked name, not the address the guest chose");
 		assert.deepEqual(joined(echoed), Buffer.from(h));
 		c.destroy();
+	});
+});
+
+test("a machine snapshot: a policy-wrapped Wisp backend keeps its fake addresses, and the policy its looked-up names", async () => {
+	await withWisp(async (wisp, seen, url) => {
+		const pb = policyBackend(wisp, () => true);
+		const [fake] = await pb.lookup("echo.test");
+		const [other] = await pb.lookup("other.test");
+		// as the snapshot's JSON header keeps it
+		const state = JSON.parse(JSON.stringify(pb.saveState!()));
+		pb.close();
+		const { asked, policy } = recorder();
+		const restored = policyBackend(wispBackend(url), policy);
+		restored.restoreState!(state);
+		// the guest's cached answer, with no lookup after the restore
+		const g = guest(restored, fake!, 7);
+		await until(() => g.log.includes("connect"));
+		g.h.write(enc.encode("bye"));
+		await until(() => g.closeErr !== undefined);
+		assert.equal(g.data, "bye");
+		assert.deepEqual(asked, [{ transport: "tcp", host: fake, port: 7, dnsName: "echo.test" }]);
+		assert.deepEqual(seen.hosts, ["echo.test:7"], "the restored address reaches its name");
+		assert.deepEqual(await restored.lookup("other.test"), [other]);
+		restored.close();
+		// the wrapper's names sit beside the inner state: a Wisp backend alone restores from it too
+		const plain = wispBackend(url);
+		plain.restoreState!(state);
+		assert.deepEqual(await plain.lookup("echo.test"), [fake]);
+		plain.close();
 	});
 });

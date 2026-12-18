@@ -114,6 +114,11 @@ export interface NetDatagramSocket {
  *     have none, and without it the guest's echo requests to hosts beyond
  *     the gateway get ICMP "administratively prohibited"
  *   close() (optional) drops every connection and the transport
+ *   saveState(), restoreState(state) (optional): what lookup() answered
+ *     that only this backend can map back (Wisp's fake addresses), as JSON
+ *     data, for a machine snapshot: the restored guest still holds those
+ *     answers (its DNS caches), so a restored backend must mean the same
+ *     hosts by them
  */
 export interface NetBackend {
 	connect(addr: { host: string; port: number }, ev: NetConnectionEvents): NetConnection;
@@ -121,7 +126,12 @@ export interface NetBackend {
 	lookup(name: string): Promise<string[]>;
 	ping?(host: string, timeoutMs: number): Promise<boolean>;
 	close?(): void;
+	saveState?(): NetBackendState | undefined;
+	restoreState?(state: NetBackendState): void;
 }
+
+/** A backend's saved state (NetBackend.saveState()): JSON data in the backend's own format. */
+export type NetBackendState = Record<string, unknown>;
 
 /**
  * A layer-3 tunnel beside the backend (e.g. a Tailscale node, loaded only
@@ -657,6 +667,16 @@ export class NetStack implements NetDevice {
 		this.dnsForwards.clear();
 		for (const c of [...this.tcp.values()]) c.close();
 		for (const fl of [...this.udp.values()]) this.udpClose(fl);
+	}
+
+	/** The backend's state for a snapshot (NetBackend.saveState()), if it keeps any. */
+	saveState(): NetBackendState | undefined {
+		return this.backend.saveState?.();
+	}
+
+	/** A restored machine's backend state (before the guest runs again). */
+	restoreState(state: NetBackendState): void {
+		this.backend.restoreState?.(state);
 	}
 
 	emit(frame: Uint8Array): void {

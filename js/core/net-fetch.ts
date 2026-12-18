@@ -330,5 +330,12 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 			for (const abort of [...conns]) abort();
 			inner?.close?.();
 		},
+		// Routed names' addresses follow from the routes; the inner backend's are its own.
+		saveState() {
+			return inner?.saveState?.();
+		},
+		restoreState(s) {
+			inner?.restoreState?.(s);
+		},
 	};
 }
