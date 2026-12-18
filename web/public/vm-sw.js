@@ -236,11 +236,13 @@ function shimTag(vmId, port, headers) {
 function shimOffset(b, end) {
 	const s = String.fromCharCode(...b.subarray(0, Math.min(b.length, SNIFF_BYTES)));
 	const bom = s.startsWith("\xEF\xBB\xBF") ? 3 : 0;
-	const m = /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i.exec(s.slice(bom));
+	// A comment's body holds no "-->", so a run of comments matches one way
+	// only and a long run without a doctype fails in linear time.
+	const m = /^(?:\s|<!--(?:[^-]|-(?!->))*-->)*<!doctype[^>]*>/i.exec(s.slice(bom));
 	if (m) return bom + m[0].length;
 	if (end || b.length >= SNIFF_BYTES) return bom;
 	// Still on whitespace, a comment or a doctype not yet complete: wait.
-	const rest = s.slice(bom).replace(/^(?:\s|<!--[\s\S]*?-->)*/, "");
+	const rest = s.slice(bom).replace(/^(?:\s|<!--(?:[^-]|-(?!->))*-->)*/, "");
 	const open = rest.startsWith("<!--") || (rest.length < 9 ? "<!doctype".startsWith(rest.toLowerCase()) : /^<!doctype/i.test(rest));
 	return open ? -1 : bom;
 }
