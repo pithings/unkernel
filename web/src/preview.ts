@@ -48,8 +48,13 @@ interface RelayRequest {
 const MAX_ACTIVE = 8;
 /** Chunks sent ahead of the service worker's asking. */
 const CREDITS = 4;
-/** Not passed on to the guest: hop-by-hop, and what vm.fetch() sets itself. */
-const SKIP = new Set(["host", "connection", "keep-alive", "transfer-encoding", "upgrade", "content-length", "accept-encoding"]);
+/**
+ * Not passed on to the guest: hop-by-hop, what vm.fetch() sets itself
+ * (Accept-Encoding: identity, as the browser does not decode a synthesized
+ * response), and Origin, which browsers drop from the Request that
+ * vm.fetch() builds anyway.
+ */
+const SKIP = new Set(["host", "connection", "keep-alive", "transfer-encoding", "upgrade", "content-length", "accept-encoding", "origin"]);
 
 /** Service workers exist (secure contexts: https, localhost). */
 export const previewSupported = swSupported;
@@ -129,9 +134,7 @@ async function serve(r: RelayRequest, port: MessagePort) {
 			if (SKIP.has(k.toLowerCase())) continue;
 			try { headers.append(k, v); } catch { /* a value Headers refuses */ }
 		}
-		headers.set("accept-encoding", "identity"); // a synthesized response is not decoded by the browser
 		const guest = `http://localhost:${r.port}`;
-		if (headers.has("origin")) headers.set("origin", guest); // as the guest's server sees itself (CSRF checks)
 		let res: Response;
 		try {
 			res = await handle.fetch(guest + r.path, { method: r.method, headers, body: r.body, redirect: "manual", signal: abort.signal });

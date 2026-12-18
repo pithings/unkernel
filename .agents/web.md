@@ -2490,10 +2490,12 @@ option.
   redirects and does not decode bodies). preview.ts needs only its
   `GuestFetcher` interface. At most 8 relayed requests run at once and the rest queue,
   because each guest connection forks a server process. Request headers
-  lose hop-by-hop ones and `host`/`content-length`. `accept-encoding` is
-  `identity`, because the browser does not decode a synthesized response.
-  `origin` becomes `http://localhost:<port>`, so CSRF checks see the guest's
-  own origin.
+  lose hop-by-hop ones, `host`/`content-length`, `accept-encoding` and
+  `origin`. `vm.fetch()` sends `Accept-Encoding: identity`, which the
+  relay needs, because the browser does not decode a synthesized response.
+  No `Origin` reaches the guest: browsers drop it from the `Request` that
+  `vm.fetch()` builds (a forbidden request header, like
+  `Accept-Encoding`), so a server's CSRF check sees a request without one.
 - Response headers: the worker drops hop-by-hop headers, the guest's own
   COOP/COEP/CORP, and Set-Cookie (a synthesized response cannot set
   cookies). It adds `Cross-Origin-Embedder-Policy: require-corp` and
