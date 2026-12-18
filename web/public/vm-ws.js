@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+// Kept for the page's service workers from before the SDK's preview-sw.js,
+// which put <script src="/vm-ws.js"> into preview documents; the SDK's
+// worker serves its own shim. It can go once no such worker is left: a tab
+// that stayed open across the deploy updates its worker on a reload, or
+// when it is shown again an hour after its last check (src/sw.ts).
+//
 // WebSockets for the guest preview. The service worker (vm-sw.js) puts
 // <script src="/vm-ws.js" data-kw-vm data-kw-port> into each HTML document
 // it relays, right after the doctype, because a WebSocket never reaches a

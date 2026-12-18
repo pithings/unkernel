@@ -680,6 +680,24 @@ guest's 127.0.0.1 at the URL's port; the host name only goes into the
 listening on port 8000. `fetchOver(connect, url, init)` is the same client
 over any byte stream.
 
+### Show guest web servers (browsers)
+
+```js
+import { servePreview } from "unkernel";
+
+const preview = servePreview(vm, { serviceWorker: "/preview-sw.js" });
+await preview.ready();
+iframe.src = preview.url(8000);                  // /vm/<id>/8000/: the guest's port 8000
+```
+
+`servePreview(vm, { serviceWorker, scope })` shows the guest's web servers
+in your page, in iframes or tabs, WebSockets included: a service worker
+relays each request at `<scope><id>/<port>/<path>` to your page, which
+sends it with `vm.fetch()`. Serve the package's `unkernel/preview-sw.js`
+from your own origin and pass its URL; `scope` defaults to `vm/` next to
+it. Same-origin, so trusted content only; `previewBlocker()` says why it
+cannot run (no secure context).
+
 ### Share memory
 
 ```js

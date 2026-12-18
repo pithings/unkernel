@@ -26,6 +26,9 @@
 //                                 with new URL("./kwvk-naga.wasm", import.meta.url); optional
 //                                 (a warning without it, and createKernel({ vk }) fails at the
 //                                 guest's first Vulkan instance)
+//   js/web/preview-sw.js -> dist/preview-sw.js
+//                                 the guest preview's service worker (servePreview()),
+//                                 a plain script the embedder serves from its own origin
 //   js/node/worker-entry.ts       the kernel worker (createKernel({ worker: true })) on
 //   js/web/web-worker-entry.ts    Node and in browsers, each bundled into one minified ES
 //                                 module and inlined as a string where js/node/worker.ts
@@ -242,6 +245,7 @@ export default defineBuildConfig({
 			const dist = path.join(ctx.pkgDir, "dist");
 			await copyFile(path.resolve(ctx.pkgDir, WASM), path.join(dist, "unkernel.wasm"));
 			for (const f of GL_FILES) await copyFile(path.resolve(ctx.pkgDir, GL_DIR, f), path.join(dist, f));
+			await copyFile(path.resolve(ctx.pkgDir, "js/web/preview-sw.js"), path.join(dist, "preview-sw.js"));
 			if ((await stat(path.resolve(ctx.pkgDir, VK_WASM)).catch(() => null))?.isFile()) await copyFile(path.resolve(ctx.pkgDir, VK_WASM), path.join(dist, "kwvk-naga.wasm"));
 			else console.warn(`unkernel: ${VK_WASM} is missing (vk/naga): dist/ has no Vulkan translator, createKernel({ vk }) fails at the guest's first Vulkan instance`);
 			// The files an entry loads (itself and its chunks) and its bare imports.
