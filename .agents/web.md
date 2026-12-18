@@ -762,8 +762,10 @@ deploying the page needs no kernel toolchain.
   the terminal is wide enough, and the buffered
   user-space output follow; nothing is scrolled away or erased. The desktop test checks the order.
 - wterm (`@wterm/dom`, Apache-2.0; xterm.js was dropped because its touch
-  scrolling had no momentum) renders rows as DOM text, and `#term` (and
-  each `.term-pty`) is itself the scroll container, so it must not set
+  scrolling had no momentum) uses Ghostty for emulation when available.
+  WebGL2 paints live output, with DOM text for selection, search, screen
+  readers and fallback. Each terminal (`#term` or `.term-pty`) is its own
+  scroll container, so it must not set
   `overflow`. When one gets shorter while scrolled to the bottom, it is
   put back at the bottom before wterm refits (`bottom.ts`: App.tsx for the
   console, wterms.ts for the others; wterm would otherwise show the prompt
@@ -2788,8 +2790,9 @@ Agents run these only when asked. The page is tested by hand with
 cross-origin isolation asserted, phone over LAN, nojspi, fetch404, modfail,
 lowmem booting to the shell at 128 MiB), `data.mjs` (data disk, overlay root per distro,
 safe mode, second tab, export/reset/import) and `net.mjs` (needs the internet), both on
-`?distro=alpine` (apk, wget, Alpine's upper layer; `headless.mjs` runs the default image). Shared
-code is in `lib.mjs`. They drive Chromium over the DevTools protocol with no
+`?distro=alpine` (apk, wget, Alpine's upper layer). In `headless.mjs` the terminal
+scenarios use Alpine too. The others use the default image. Shared code
+is in `lib.mjs`. They drive Chromium over the DevTools protocol with no
 npm dependencies and start the built server (`--dev` starts the Vite dev
 server). They use the newest Playwright Chromium in `~/.cache/ms-playwright`
 unless `--chrome PATH` or `CHROME=` is given. There is no WebKit test

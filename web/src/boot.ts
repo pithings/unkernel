@@ -26,8 +26,9 @@
 // node (tailscale.ts) in both modes; a node that cannot start leaves the boot
 // with the Wisp network only.
 import "@wterm/dom/src/terminal.css";
-import { WTerm } from "@wterm/dom";
+import { WTerm, type TerminalCore } from "@wterm/dom";
 import { prefetchApkIndexes } from "./apk.ts";
+import { usingFallback } from "./termcore.ts";
 import { AUTO_SUSPEND_HOLD_MS, AutoSuspend, AutoSuspendSkip, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, SuspendSaveError, allowLeave, autoSuspendLabel, pageLeaving, quietStart, resumeAskedFor, resumeChoice, resumedNote, sessionRoom, wantLeavePrompt, type SuspendFacts } from "./autosuspend.ts";
 import { CPUS_ONCE_KEY, GL_DISTROS, INLINE_ONCE_KEY, REPO, UP_ONCE_KEY, dataSizeCap, swapCmdline, vkAdapterBlocker } from "./config.ts";
 import { OTHER_TAB, attachDataDisk, dataStores, detachDataDisk, diskLockFreed, downloadKwsparse, exportDataDisk, importDataDisk, resetDataDisk, resetOpfsDataDisk, runDataJob, storageState, acquireDiskLock, type DataAttach, type DiskLock } from "./data.ts";
@@ -49,7 +50,7 @@ import { ScreenTail, clearSession, loadSession, saveSession, sessionCpus, sessio
 import { APPLE, CHORD, keyFor, PREFIX } from "./keys.ts";
 import { dropLegacyScope } from "./sw.ts";
 import { clearResumeRequest, setResumeRequest, takeResumeRequest } from "./ui.ts";
-import { createTerminals, ctrlCInterrupts, pasteText, setTermFont, termText, TERM_OPTIONS } from "./wterms.ts";
+import { clipboardFor, createTerminals, ctrlCInterrupts, pasteText, setTermFont, termText, TERM_OPTIONS } from "./wterms.ts";
 import { attachWayland, waylandApi } from "./wayland.ts";
 import { attachTailscale, onTailscaleEvent, tailscaleCheck, tailscaleSpec } from "./tailscale.ts";
 import { attachSerial } from "./serial.ts";
@@ -138,7 +139,8 @@ function autoRebootAllowed(): boolean {
 	return true;
 }
 
-export function start(): void {
+/** core: the console's emulation core (termcore.ts newCore(); undefined: wterm's built-in one). */
+export function start(core?: TerminalCore): void {
 	const ui = KW.ui!;
 	const cfg = KW.config;
 	KW.started = true;
@@ -617,14 +619,16 @@ export function start(): void {
 	setTermFont(termEl, cfg.fontSize);
 	const term = new WTerm(termEl, {
 		...TERM_OPTIONS,
+		core,
 		onData: (d) => send(ui.applyCtrl(d)),
 		onBinary: (d) => send(d),
 		onResize: (cols, rows) => vm?.resize(cols, rows), // SIGWINCH
 	});
 	g.term = term;
 	ctrlCInterrupts(termEl, term);
-	// init() instantiates wterm's parser (a small wasm module inside the package);
-	// output written before then waits here. boot() waits for it before the kernel starts.
+	// init() starts the terminal's parser: Ghostty's core, which main.tsx loaded (or wterm's
+	// own, a small wasm module inside the package, if it did not load); output written
+	// before then waits here. boot() waits for it before the kernel starts.
 	let early: (string | Uint8Array)[] | null = [];
 	const write = (data: string | Uint8Array) => { if (early) early.push(data); else term.write(data); };
 	/**
@@ -656,6 +660,7 @@ export function start(): void {
 		for (const d of q) term.write(d);
 		if (!quietResume) ui.consoleShown(); // the first host lines are on it now
 		if (!cfg.coarse) term.focus(); // not on touch, as everywhere the page focuses by itself: it would raise the on-screen keyboard
+		if (!core) usingFallback();
 	});
 	// --- terminals (wterms.ts) -------------------------------------------------
 	// Terminal 0 is this console; 1 to 9 are terminal sessions over vsock, opened
@@ -690,7 +695,7 @@ export function start(): void {
 		focus: () => terminals.focus(),
 		paste: (t) => terminals.sendCurrent(pasteText(terminals.currentTerm(), t)), // the key bar's Paste
 		send: (d) => terminals.sendCurrent(d),
-		appCursor: () => !!terminals.currentTerm().bridge?.cursorKeysApp(),
+		appCursor: () => !!terminals.currentTerm()?.bridge?.cursorKeysApp(),
 		setFontSize: (px) => { setTermFont(termEl, px); terminals.setFont(px); },
 		find: () => {
 			const n = currentTerminal(), term = terminals.currentTerm();
@@ -2163,6 +2168,8 @@ export function start(): void {
 			// Every resume says so, the same way (a machine that went on in place, never stopped, says nothing).
 			sayResumed(resumed.saved);
 		}
+		// A restored console has now drawn its saved screen. Only live OSC 52 writes may copy.
+		if (core) term.onClipboardWrite = clipboardFor(termEl, 0);
 		const res = await vm.exited;
 		clearInterval(quiet);
 		unquiet(); // it ended before the screen was restored
