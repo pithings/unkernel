@@ -39,6 +39,7 @@ const kwemu = @import("../../emu/kwemu.zig");
 const jc = @import("../../emu/jitcore.zig");
 const tier = @import("../tier.zig");
 const cm = @import("common.zig");
+const c = @import("../common.zig");
 const opexec = @import("../opexec.zig");
 const gen = @import("generic.zig");
 const vec = @import("vec.zig");
@@ -107,7 +108,8 @@ pub const At = struct {
 /// The module's A64 emission state (`Emit.x`): one part per family.
 pub const EmitExt = struct {
     /// Position of the padded local count of the i64 group (`locals`; with
-    /// SIMD the v128 and i32 groups' counts follow at + 6 and + 12),
+    /// SIMD the v128, i32 and second i64 groups' counts follow at + 6, + 12
+    /// and + 18),
     /// patched once the code is emitted.
     locals_at: usize = 0,
     /// A `generic` call ran last: regs in memory are current and the
@@ -117,6 +119,12 @@ pub const EmitExt = struct {
     stale: bool = false,
     member: []const Op = &.{},
     scalar_end: usize = 0,
+    /// FP level of the module (`fpBegin`): 0 each op guarded, 1 FPCR
+    /// default and FPSR.IXC set, 2 also IOC, DZC, OFC, UFC set.
+    fp_level: u8 = 0,
+    /// The current member starts with the check of `fp_level` (`fpEntry`):
+    /// its FP ops may assume it.
+    fp_checked: bool = false,
     alu: alu.Ext = .{},
     alu_rg: alu.RgExt = .{},
     bits: bits.Ext = .{},
@@ -329,6 +337,83 @@ pub fn syncToMember(e: *Emit, t: usize) void {
 pub fn loopPreheader(e: *Emit, b: *const Block, o: []const Op) void {
     mem.loopPreheader(e, b, o);
 }
+pub const loopHead = mem.loopHead;
+pub const ivSites = mem.ivSites;
+
+/// MSR FPCR or MSR FPSR (register), which a module with FP entry checks must
+/// not run: they would change what its entry checks established.
+fn writesFpEnv(o: Op) bool {
+    if (family(o.h) != .none) return false;
+    const w: u32 = @truncate(o.aux());
+    return w & 0xffff_ffe0 == 0xd51b_4400 or w & 0xffff_ffe0 == 0xd51b_4420;
+}
+
+/// An op whose code relies on the member's FP entry check (generic.zig
+/// `fpCheckedResult` and `fmaFused`, vec.zig `fpCheckable`); other ops keep their
+/// own guards either way.
+fn fpChecked(o: Op) bool {
+    if (family(o.h) != .none) return false;
+    if (gen.decode(o.aux())) |f| return f.kind == .farith or f.kind == .fsqrt or (f.kind == .fmadd and jc.fma_ok);
+    if (vec.decode(o.aux())) |v| return vec.fpCheckable(v);
+    return false;
+}
+
+/// The module's FP level, from the FP state now (a level whose checks
+/// would fail at once only costs a recompile): 2 if FPSR holds all five
+/// flags, 1 if it holds IXC, else 0; 0 under a rounding mode or FZ, with a
+/// member that writes FPCR or FPSR, or without SIMD; and no higher than
+/// failed checks recorded for its blocks allow (jc.fpCap).
+pub fn fpBegin(e: *Emit, cpu: *Cpu, b: *const Block, rg: ?*jc.Region) void {
+    e.x.fp_level = 0;
+    if (!e.simd or cpu.priv.jit.run_regs == 0) return;
+    const regs: *const state.Regs = @ptrFromInt(@as(usize, @intCast(cpu.priv.jit.run_regs)));
+    if (regs.fpcr & (c.FPCR_FZ | (3 << c.FPCR_RMODE_SHIFT)) != 0 or regs.fpsr & c.FPSR_IXC == 0) return;
+    var level: u8 = if (regs.fpsr & c.FPSR_CUMULATIVE == c.FPSR_CUMULATIVE) 2 else 1;
+    const n = if (rg) |r| r.n else 1;
+    for (0..n) |m| {
+        const blk = if (rg) |r| r.block(m) else b;
+        level = @min(level, jc.fpCap(cpu, blk.pc));
+        if (level == 0) return;
+        for (ops(cpu, blk)) |o| if (writesFpEnv(o)) return;
+    }
+    e.x.fp_level = level;
+    cpu.priv.jit.fp_emit_level = level;
+}
+
+/// At the start of a member (or of a one-block module, before its loop):
+/// if it has FP ops that can rely on it, check the module's level once; on a
+/// failure flag it for `jc.fpHandBack` and hand op 0 back (nothing ran).
+pub fn fpEntry(e: *Emit, b: *const Block, o: []const Op) void {
+    e.x.fp_checked = false;
+    if (e.x.fp_level == 0) return;
+    for (o) |x| {
+        if (fpChecked(x)) break;
+    } else return;
+    const flags: u64 = if (e.x.fp_level == 2) c.FPSR_CUMULATIVE else c.FPSR_IXC;
+    e.x.fp_checked = true;
+    e.get(jc.l_x);
+    e.addr();
+    e.mem(W.i64_load, 2, gen.fpcr_off);
+    e.k64(c.FPCR_FZ | (3 << c.FPCR_RMODE_SHIFT) | (flags << 32));
+    e.op(W.i64_and);
+    e.k64(flags << 32);
+    e.op(W.i64_ne);
+    e.open(W.@"if", W.void_t);
+    fpFail(e);
+    e.handBack(0, b.pc);
+    e.close();
+}
+
+/// A failed FP guard that hands its op back (`fpEntry`, the ops of a checked
+/// member) counts against the module, so a module whose guards keep failing
+/// is compiled again one level lower, down to level 0, which keeps each op's
+/// own guard with its inline cold path.
+pub fn fpFail(e: *Emit) void {
+    e.get(jc.l_cpu);
+    e.addr();
+    e.k32(1);
+    e.mem(W.i32_store, 2, jc.jit_off + @offsetOf(jc.State, "fp_flag"));
+}
 
 pub fn beginMember(e: *Emit, o: []const Op) void {
     e.x.member = o;
@@ -368,13 +453,13 @@ pub fn helperCount(e: *Emit, use: Use) u32 {
     return 0;
 }
 
-/// One group of i64 locals, with SIMD followed by a v128 and an i32 group
-/// (common.zig); the counts are patched in `emitHelpers` once the code is
+/// One group of i64 locals, with SIMD followed by a v128, an i32 and a
+/// second i64 group (common.zig); the counts are patched in `emitHelpers` once the code is
 /// emitted (up to the highest local it uses, `Emit.top`; a group may be
 /// empty).
 pub fn locals(e: *Emit, region: bool) void {
     _ = region; // the region locals are among the first (common.zig)
-    e.op(if (e.simd) 0x03 else 0x01);
+    e.op(if (e.simd) 0x04 else 0x01);
     e.x.locals_at = e.reserve();
     e.op(W.i64_t);
     if (!e.simd) return;
@@ -382,6 +467,8 @@ pub fn locals(e: *Emit, region: bool) void {
     e.op(0x7b); // v128
     _ = e.reserve(); // locals_at + 12
     e.op(W.i32_t);
+    _ = e.reserve(); // locals_at + 18
+    e.op(W.i64_t);
 }
 
 fn patchCount(e: *Emit, at: usize, n: u32) void {
@@ -399,7 +486,8 @@ pub fn emitHelpers(e: *Emit) void {
     if (!e.simd) return patchCount(e, e.x.locals_at, end - first);
     patchCount(e, e.x.locals_at, @min(end, cm.l_vbase) - first);
     patchCount(e, e.x.locals_at + 6, std.math.clamp(end, cm.l_vbase, cm.l_w) - cm.l_vbase);
-    patchCount(e, e.x.locals_at + 12, @max(end, cm.l_w) - cm.l_w);
+    patchCount(e, e.x.locals_at + 12, std.math.clamp(end, cm.l_w, cm.l_iv) - cm.l_w);
+    patchCount(e, e.x.locals_at + 18, @max(end, cm.l_iv) - cm.l_iv);
 }
 
 fn load(e: *Emit, opc: u8, alignment: u8, slot: u8, l: u32) void {
@@ -491,6 +579,7 @@ pub fn epilogue(e: *Emit, use: Use) void {
     }
     if (use.tpidr_write) store(e, W.i64_store, 3, O.tpidr_slot, cm.local(O.tpidr_slot));
     if (use.flags_write) store(e, W.i64_store32, 2, O.nzcv_slot, cm.l_nzcv);
+    mem.fillExit(e);
 }
 
 pub const selfLoop = branch.selfLoop;

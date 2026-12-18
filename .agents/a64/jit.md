@@ -7,7 +7,8 @@ all of it holds for A64), whose hooks `jit/emit.zig` implements (`C =
 jc.Jit(@This())`). `tier.run` enters the compiled code. Built with
 `-Dkwemu-jit` (wasm64 only), which kernel/build.sh passes by default
 (`KWEMU_JIT=0` leaves it out). The emitted code depends only on the
-decoded ops, pc and cpu-relative offsets, uses MVP instructions plus
+decoded ops, pc, cpu-relative offsets and the FP level (FP entry checks,
+which its code checks on entry), uses MVP instructions plus
 memory64 and, where the host compiles it (`kw_host_jit_caps` bit 5,
 `jc.cap_simd`), fixed-width SIMD, and where its relaxed multiply-adds are
 fused (bit 6, `jc.cap_fma`, `jc.fma_ok`) `relaxed_madd`/`relaxed_nmadd`.
@@ -85,7 +86,8 @@ X0..X30 and SP (slot
 s: 37 + s), 69 TPIDR_EL0, 70 `l_vtmp`, 71..78 `l_u` (vec.zig scratch).
 Without SIMD the V halves follow as i64 (79..142, slot 36 + j: 79 + j);
 with SIMD a v128 group (79..110 V0..V31, 111..118 `l_q`) and an i32 group
-(119..134 `l_w`). A module declares locals only up to the highest index
+(119..134 `l_w`), then a second i64 group (135..143 `l_iv`: a self-loop's
+page windows, Memory). A module declares locals only up to the highest index
 its code uses (each group's count is a padded LEB patched after the body;
 a group needed after another makes that one full), which is why the rare
 ones are last.
@@ -96,9 +98,12 @@ did not reach); the single epilogue stores the written ones. A slot (or
 NZCV) that every member overwrites before reading it, in a prefix of
 alu/bits ops that cannot leave, is not loaded (`emit.zig` prologue; not
 in v2). A hand-back before that prefix ran (a hoisted TLB check's miss
-in a self-loop preheader) then stores stale values, which is harmless
+in a self-loop preheader, a failed FP entry check) then stores stale values, which is harmless
 only because `run` restarts the block at op 0 and the prefix rewrites
-them. V registers
+them; a page window's fill exit (`jc.code_retry`, which also leaves with
+a stale NZCV under alu.zig's `head_dead`) is followed by an entry into the
+same block or a hand-back at op 0, which rewrite them before anything
+reads them. V registers
 go by whole register. NZCV is `i64.load32_u`/`i64.store32` at regs offset
 264 (FPCR, the high half, is never touched). `cm.get(e, slot)` pushes a
 slot's value (XZR: `i64.const 0`; a V half with SIMD:
@@ -142,8 +147,8 @@ What `emit` may do, with the core's `Emit` (jitcore.zig):
   a page holding decoded code: `code_flag` in the write TLB), which keeps
   faults and SMC exact. One check covers a pair or Q access in one page.
   A load into V registers takes `e.tlbCheckSplit(at.k, at.pc, size)`
-  instead: the same check, but an access that crosses a page end runs on
-  (Memory, below).
+  instead: the same check, but after a miss in its page or across a page
+  end it runs on (Memory, below).
 - Leave: `e.exit(target, jc.code_done)` (a terminator; in a region it
   continues at a member through `memberTail`; a static terminator whose
   targets are members branches to them itself, as `if` + `toMember`),
@@ -258,18 +263,21 @@ memory changes nothing: the tier's fast path uses plain accesses too.
 
 - Handed back before anything is written: every data-TLB miss (unmapped,
   no permission, not in the TLB yet, a straddle, one that wraps past
-  2^64), an LDP/STP Q whose 32 bytes cross a page end, and stores into a
+  2^64), an STP Q whose 32 bytes cross a page end, and stores into a
   page holding decoded code (the interpreter stores and tracks them).
 - Except loads into V registers (LDR B/H/S/D/Q in every addressing mode,
-  LDP Q here; LDP S/D/Q, LD1-4 and LD1 one lane/LD1R in vec.zig) that
-  cross a page end: on the miss `tlbCheckSplit` calls `Cpu.jitLoadSplit`
-  (through env.table; 4 i64 in, i64 out), which reads both pages through
-  the TLB (filling it), copies the bytes to `priv.split` (64 bytes per
-  CPU) and returns its address; the access then loads from there and the
-  code runs on. An in-page miss or a fault returns 0, and the op is handed
-  back as before. Unaligned vector loops (ggml's Q8_0 rows, 34-byte
-  blocks) cross a page every few dozen iterations, and each hand-back
-  cost them about 1.3 us. Integer loads and stores stay as they were;
+  LDP Q here; LDP S/D/Q, LD1-4 and LD1 one lane/LD1R in vec.zig; a
+  literal within its page and a load whose base the member computes from
+  constants keep a plain `tlbCheck`: `vCheck`, `planMember`): on the
+  miss `tlbCheckSplit` calls `Cpu.jitLoadSplit` (through env.table; 4 i64
+  in, i64 out), which fills the TLB as the interpreter's load would and
+  returns the host address, or, for an access that
+  crosses a page end, reads both pages through the TLB, copies the bytes
+  to `priv.split` (64 bytes per CPU) and returns its address; the access
+  then loads from there and the code runs on. A fault returns 0, and the
+  op is handed back as before. Unaligned vector loops (ggml's Q8_0 rows,
+  34-byte blocks) cross a page every few dozen iterations, and each
+  hand-back cost them about 1.3 us. Integer loads and stores stay as they were;
   filling the TLB and running on after any miss made perl and python
   10-30% slower when tried (2026-12-05). The call site adds about 25
   module bytes.
@@ -297,6 +305,54 @@ self-loop's `loop` (`loopPreheader`, 128-byte span) and, in a v1
 region, on the first pass through a region loop (`beginRegion`, a bit
 in `l_g` per slot). A cluster or hoisted span that crosses a page end
 misses on every pass, also when each access alone would not.
+
+**Page windows** (`ivPlan`, `loopHead`, `fillExit`; with SIMD, not in
+v2). In a self-loop, accesses before the first side exit whose address
+moves by a constant stride per pass (each register an affine value of
+the loop head's registers: move immediates, MOV, ADD and SUB immediate,
+ADD register, shifted and 64-bit extended register, writebacks) and at
+most 2048 bytes apart from pass to pass form up to 6 groups by address
+and direction (load, store). Each pass starts with a counter: when the
+window is used up, every group is probed at its address of this pass
+(`tlbProbe`), its TLB entry's addend kept in `l_iv`, and the passes that
+keep every group in its page are counted (a division for a stride that
+is no power of two); within the window an access is `va` + addend, with
+no check. A probe that misses leaves before anything of the pass ran:
+the epilogue, after the registers are stored, fills the TLB entry as the
+pass's own access would (`Cpu.jitWindowFill`, which refuses a store to a
+page holding decoded code), and `run` enters the loop's module again at
+once (`jc.code_retry`, no interrupt or epoch check). A failed fill (a
+fault, a straddle, decoded code), or a miss of the same or an earlier
+group before a pass's probes all hit (`State.fill_key`: two groups that
+evict each other's entry), hands the pass back instead, and so does a
+miss in a region's guest copy of the loop or in a module without
+`env.table`. A loop counted at fewer than 8 passes per entry
+(`jc.iv_trip_min`), as the interpreter counted its passes while it
+counted down to the threshold (`jc.ivCount`, in `hits`; at least 2
+entries; a block that is no self-loop is marked so at its first entry,
+`jc.ivEnter`, and its later entries cost one compare), keeps its per-access checks; one without a count takes
+windows. 16 hand-backs in one module that per-access checks would not
+have (two groups evicting each other, a vector load's group across the
+end of a readable page) compile it again without windows (a fault does
+not count, nor a fill that evicts the entry of a hoisted or per-access
+check: two pages in one TLB set alternate without windows too); 16
+hand-backs at accesses that windows would take, in a loop left without
+them as too short (`State.iv_sites`), compile it again with them
+(`jc.ivHandBack`, `State.iv_trips`: 1024 pcs per CPU). A failed FP
+check (FP entry checks, below) counts toward neither, though an entry
+check hands op 0 back, which may be a window site; the entry check comes
+before the preheader and the loop, so a `code_retry` enters through it
+again (FPCR and FPSR cannot have changed: nothing ran). Neither count
+undoes the other's step (an FP free keeps `iv_trips`' flags, a window
+free keeps `jc.fpCap`), so a loop's module is compiled at most five times
+for them (FP levels 2, 1, 0; windows forced on, then off), each step
+after 16 hand-backs that count, unless another pc takes its entry in
+either 1024-entry table. A call that stays
+in the loop (a per-access check with a fill call on its cold side) made
+V8 spill the loop's values on the hot path and lost most of the gain
+(2026-12-14). Fills done by `run` instead of the epilogue left axpy and
+gemv 10% and 45% slower than main in Node 24, though not with TurboFan
+from the first call (`--wasm-tier-mask-for-testing=1`; 2026-12-15).
 
 ## Generic ops in compiled code (emit.zig, `generic`)
 
@@ -398,6 +454,34 @@ ORs in IXC when the value changed) and call the interpreter only for a NaN
 or, with FZ set, a denormal operand. FNMUL is FMUL's path with the written
 sign flipped; the fixed-point forms scale by 2^fbits, which is exact. The slow path stores only the operands the interpreter reads
 and loads only what it writes.
+
+**FP entry checks.** A module takes an FP level from the state when it is
+compiled (`fpBegin`): 1 while FPCR has RMode nearest and FZ clear and
+FPSR holds IXC, 2 if FPSR also holds IOC, DZC, OFC and UFC, else 0; 0
+also without SIMD, in v2 modules and with a member that runs MSR FPCR or
+MSR FPSR. So a module with a level has no MSR of them, and inside one
+call of it nothing changes FPCR or clears an FPSR flag: interpreter calls
+only OR flags in, and the kernel runs only after the module returns. A member with FADD,
+FSUB, FMUL, FNMUL, FDIV, FSQRT, fused FMADD/FMSUB/FNMADD/FNMSUB (where
+`jc.fma_ok`), FADD, FSUB, FMUL, FMULX, FDIV .2d or fused FMLA/FMLS (vector and
+by element, Q = 1) checks the level's FPCR and FPSR bits once where it
+starts (`fpEntry`: one load and branch; a failure hands op 0 back), and those
+ops then test only their result: at level 1 a result in range or an
+exact zero (fused FMADD also an exact cancellation, as in `fmaFused`;
+FMLA: in every lane, a zero from a zero addend and a zero factor), at
+level 2 that it is no NaN (Arm's payload); scalar FADD to FSQRT keep
+`fpDomain`'s V-register form and fused FMADD `fmaFused`'s, without their
+FPCR/FPSR test and cold paths. Anything else hands the op back. A run of grouped .4s ops
+(`emitFpRun`) in such a member skips its FPCR and FPSR.IXC test. Each
+failure counts against
+the module (`fpFail`, `jc.fpHandBack`); at 16 the module is freed and its
+blocks are compiled again, when hot, one level lower (`jc.fpCap`, 1024
+pcs per CPU, direct-mapped: an evicted cap lets a block start at level 2
+again), down to level 0, where every op keeps its own guard and inline
+cold path. The count never decays: a module whose checks fail rarely is
+also lowered after 16 failures in its life, which costs it the faster
+path but needs no clock or pass count. FPSR is exact at every point:
+nothing is deferred.
 
 **CRC32** (`crc.zig`; while the compiling CPU has CRC32 enabled, else a
 call that raises ILLEGAL): slicing-by-8 over `jc.CrcTab` (cpu-relative,
@@ -549,8 +633,8 @@ exactly that meaning.
   (swizzle gives 0 from 16 on, TBL's rule), TBX a bitselect.
 - **Loads and stores.** LD1-4/ST1-4 (multiple structures, 1-4 registers),
   LD1/ST1 (one lane), LD1R, LDP/STP/LDNP/STNP of S, D and Q: one TLB check
-  over the whole access (else handed back; a load across a page end runs
-  on, Memory), then v128 loads and stores
+  over the whole access (else handed back; a load runs on after a miss
+  unless it faults, Memory), then v128 loads and stores
   (with byte shuffles for LD2-4/ST2-4), writeback last. LD2-4/ST2-4 single
   lane and replicate are calls.
 - **AES.** Table lookups in `jc.AesTab` (cpu-relative, filled from core.aes
