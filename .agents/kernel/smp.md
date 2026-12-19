@@ -13,7 +13,8 @@ The host side: js.md, CPU threads.
 
 - One module instance per CPU, each in its own host thread, all on one
   shared memory. `current`, `__stack_pointer`, `kw_irq_flags` (the
-  interrupt flag) and `kw_irq_word` (the address of the CPU's pending word)
+  interrupt flag), `kw_irq_word` (the address of the CPU's pending word)
+  and `kw_percpu_offset` (`__per_cpu_offset[cpu]`, `asm/percpu.h`)
   are wasm globals, so per CPU; `raw_smp_processor_id()` is
   `current_thread_info()->cpu`.
 - The host offers `wasm_cpu_count()` CPUs. `kw_smp_init_cpus()`

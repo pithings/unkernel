@@ -183,7 +183,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/barrier.h          |   44 +
  arch/wasm/include/asm/cache.h            |   12 +
  arch/wasm/include/asm/cacheflush.h       |   22 +
- arch/wasm/include/asm/cmpxchg.h          |  111 ++
+ arch/wasm/include/asm/cmpxchg.h          |  150 +++
  arch/wasm/include/asm/current.h          |   29 +
  arch/wasm/include/asm/delay.h            |   30 +
  arch/wasm/include/asm/elf.h              |   71 ++
@@ -199,11 +199,13 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/kwcpu.h            |   23 +
  arch/wasm/include/asm/kwprof.h           |  106 ++
  arch/wasm/include/asm/linkage.h          |   15 +
+ arch/wasm/include/asm/local.h            |  105 ++
  arch/wasm/include/asm/mmu.h              |   10 +
  arch/wasm/include/asm/mmu_context.h      |   33 +
  arch/wasm/include/asm/page.h             |   78 ++
  arch/wasm/include/asm/panic.h            |   15 +
  arch/wasm/include/asm/park.h             |   74 ++
+ arch/wasm/include/asm/percpu.h           |   87 ++
  arch/wasm/include/asm/pgalloc.h          |   42 +
  arch/wasm/include/asm/pgtable.h          |  535 +++++++++
  arch/wasm/include/asm/processor.h        |   98 ++
@@ -245,7 +247,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/Makefile.syscalls       |    6 +
  arch/wasm/kernel/asm-offsets.c           |   20 +
  arch/wasm/kernel/cpu.c                   |  199 ++++
- arch/wasm/kernel/entry.S                 |  174 +++
+ arch/wasm/kernel/entry.S                 |  183 ++++
  arch/wasm/kernel/head.S                  |   45 +
  arch/wasm/kernel/irq.c                   |  387 +++++++
  arch/wasm/kernel/irqflags.c              |   10 +
@@ -258,7 +260,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/reboot.c                |   46 +
  arch/wasm/kernel/setup.c                 |   70 ++
  arch/wasm/kernel/signal.c                |  324 ++++++
- arch/wasm/kernel/smp.c                   |  314 ++++++
+ arch/wasm/kernel/smp.c                   |  327 ++++++
  arch/wasm/kernel/sync.c                  |   75 ++
  arch/wasm/kernel/sys.c                   |   27 +
  arch/wasm/kernel/syscall_table.c         |   24 +
@@ -279,7 +281,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  183 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10878 insertions(+)
+ 108 files changed, 11131 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -306,11 +308,13 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  create mode 100644 arch/wasm/include/asm/kwcpu.h
  create mode 100644 arch/wasm/include/asm/kwprof.h
  create mode 100644 arch/wasm/include/asm/linkage.h
+ create mode 100644 arch/wasm/include/asm/local.h
  create mode 100644 arch/wasm/include/asm/mmu.h
  create mode 100644 arch/wasm/include/asm/mmu_context.h
  create mode 100644 arch/wasm/include/asm/page.h
  create mode 100644 arch/wasm/include/asm/panic.h
  create mode 100644 arch/wasm/include/asm/park.h
+ create mode 100644 arch/wasm/include/asm/percpu.h
  create mode 100644 arch/wasm/include/asm/pgalloc.h
  create mode 100644 arch/wasm/include/asm/pgtable.h
  create mode 100644 arch/wasm/include/asm/processor.h
@@ -833,7 +837,7 @@ diff --git a/arch/wasm/include/asm/cmpxchg.h b/arch/wasm/include/asm/cmpxchg.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/cmpxchg.h
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,150 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_CMPXCHG_H
@@ -940,9 +944,48 @@ new file mode 100644
 +			(unsigned long long)(n), sizeof(*(ptr))));			\
 +})
 +
++static __always_inline unsigned long long __generic_cmpxchg_local(
++	volatile void *ptr, unsigned long long oldVal,
++	unsigned long long newVal, int size)
++{
++	unsigned long long cur;
++
++	/*
++	 * Interrupts on wasm are cooperative (never asynchronous), so a
++	 * CPU-local cmpxchg needs no locked atomic instruction.
++	 */
++	switch (size) {
++	case 1:
++		cur = *(volatile u8 *)ptr;
++		if (cur == (u8)oldVal)
++			*(volatile u8 *)ptr = (u8)newVal;
++		return cur;
++	case 2:
++		cur = *(volatile u16 *)ptr;
++		if (cur == (u16)oldVal)
++			*(volatile u16 *)ptr = (u16)newVal;
++		return cur;
++	case 4:
++		cur = *(volatile u32 *)ptr;
++		if (cur == (u32)oldVal)
++			*(volatile u32 *)ptr = (u32)newVal;
++		return cur;
++	case 8:
++		cur = *(volatile u64 *)ptr;
++		if (cur == (u64)oldVal)
++			*(volatile u64 *)ptr = (u64)newVal;
++		return cur;
++	default:
++		return __generic_xchg_called_with_bad_pointer();
++	}
++}
++
 +#define arch_cmpxchg64		arch_cmpxchg
-+#define arch_cmpxchg_local	arch_cmpxchg
-+#define arch_cmpxchg64_local	arch_cmpxchg
++#define arch_cmpxchg_local(ptr, o, n) ({						\
++	((__typeof__(*(ptr)))__generic_cmpxchg_local((ptr), (unsigned long long)(o),	\
++			(unsigned long long)(n), sizeof(*(ptr))));			\
++})
++#define arch_cmpxchg64_local	arch_cmpxchg_local
 +
 +#endif /* _ASM_WASM_CMPXCHG_H */
 diff --git a/arch/wasm/include/asm/current.h b/arch/wasm/include/asm/current.h
@@ -1898,6 +1941,116 @@ new file mode 100644
 +#define ASM_NL \n
 +
 +#endif /* _ASM_WASM_LINKAGE_H */
+diff --git a/arch/wasm/include/asm/local.h b/arch/wasm/include/asm/local.h
+new file mode 100644
+--- /dev/null
++++ b/arch/wasm/include/asm/local.h
+@@ -0,0 +1,105 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _ASM_WASM_LOCAL_H
++#define _ASM_WASM_LOCAL_H
++
++#include <linux/types.h>
++#include <asm/rwonce.h>
++
++/*
++ * CPU-local signed long: on wasm, interrupts are never asynchronous, so plain
++ * loads and stores are atomic with respect to local IRQs without locked RMWs.
++ */
++typedef struct {
++	long v;
++} local_t;
++
++#define LOCAL_INIT(i)		{ (i) }
++#define local_read(l)		READ_ONCE((l)->v)
++#define local_set(l, i)		WRITE_ONCE((l)->v, (i))
++
++static __always_inline void local_add(long i, local_t *l)
++{
++	WRITE_ONCE(l->v, READ_ONCE(l->v) + i);
++}
++
++static __always_inline void local_sub(long i, local_t *l)
++{
++	WRITE_ONCE(l->v, READ_ONCE(l->v) - i);
++}
++
++static __always_inline void local_inc(local_t *l)
++{
++	local_add(1, l);
++}
++
++static __always_inline void local_dec(local_t *l)
++{
++	local_sub(1, l);
++}
++
++static __always_inline long local_add_return(long i, local_t *l)
++{
++	long v = READ_ONCE(l->v) + i;
++
++	WRITE_ONCE(l->v, v);
++	return v;
++}
++
++static __always_inline long local_sub_return(long i, local_t *l)
++{
++	return local_add_return(-i, l);
++}
++
++#define local_inc_return(l)		local_add_return(1, l)
++#define local_sub_and_test(i, l)	(local_sub_return((i), (l)) == 0)
++#define local_dec_and_test(l)		(local_sub_return(1, (l)) == 0)
++#define local_inc_and_test(l)		(local_add_return(1, (l)) == 0)
++#define local_add_negative(i, l)	(local_add_return((i), (l)) < 0)
++
++static __always_inline long local_xchg(local_t *l, long n)
++{
++	long old = READ_ONCE(l->v);
++
++	WRITE_ONCE(l->v, n);
++	return old;
++}
++
++static __always_inline long local_cmpxchg(local_t *l, long old, long new)
++{
++	long cur = READ_ONCE(l->v);
++
++	if (cur == old)
++		WRITE_ONCE(l->v, new);
++	return cur;
++}
++
++static __always_inline bool local_try_cmpxchg(local_t *l, long *oldp, long new)
++{
++	long cur = READ_ONCE(l->v);
++
++	if (cur == *oldp) {
++		WRITE_ONCE(l->v, new);
++		return true;
++	}
++	*oldp = cur;
++	return false;
++}
++
++static __always_inline long local_add_unless(local_t *l, long a, long u)
++{
++	long cur = READ_ONCE(l->v);
++
++	if (cur == u)
++		return 0;
++	WRITE_ONCE(l->v, cur + a);
++	return 1;
++}
++
++#define local_inc_not_zero(l)		local_add_unless((l), 1, 0)
++
++#define __local_inc(l)			local_inc(l)
++#define __local_dec(l)			local_dec(l)
++#define __local_add(i, l)		local_add((i), (l))
++#define __local_sub(i, l)		local_sub((i), (l))
++
++#endif /* _ASM_WASM_LOCAL_H */
 diff --git a/arch/wasm/include/asm/mmu.h b/arch/wasm/include/asm/mmu.h
 new file mode 100644
 --- /dev/null
@@ -2133,6 +2286,98 @@ new file mode 100644
 +#endif
 +
 +#endif /* _ASM_WASM_PARK_H */
+diff --git a/arch/wasm/include/asm/percpu.h b/arch/wasm/include/asm/percpu.h
+new file mode 100644
+--- /dev/null
++++ b/arch/wasm/include/asm/percpu.h
+@@ -0,0 +1,87 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _ASM_WASM_PERCPU_H
++#define _ASM_WASM_PERCPU_H
++
++#ifndef __ASSEMBLER__
++
++#ifdef CONFIG_SMP
++#include <asm/asm.h>
++
++/*
++ * Each CPU's per-CPU offset lives in a Wasm global of its instance (entry.S),
++ * initialized in smp_prepare_boot_cpu() on CPU 0 and kw_secondary_start() /
++ * kw_secondary_restart() on secondaries (and kw_resume on snapshot restore).
++ */
++__ASM_DECL(kw_percpu_offset, iLONG)
++
++static __always_inline unsigned long __kw_my_cpu_offset(void)
++{
++	unsigned long off;
++
++	__asm__ volatile("global.get kw_percpu_offset\n\t"
++			 "local.set %0" : "=r"(off));
++	return off;
++}
++#define __my_cpu_offset __kw_my_cpu_offset()
++#endif /* CONFIG_SMP */
++
++/*
++ * On wasm, interrupts are strictly cooperative (taken only at explicit poll
++ * points, never asynchronously between instructions), and tasks never migrate
++ * mid-expression (ARCH_TASKS_STAY_ON_CPU). Therefore this_cpu_* operations do
++ * not need raw_local_irq_save/restore around them.
++ */
++#define this_cpu_read_1(pcp)			raw_cpu_generic_read(pcp)
++#define this_cpu_read_2(pcp)			raw_cpu_generic_read(pcp)
++#define this_cpu_read_4(pcp)			raw_cpu_generic_read(pcp)
++#define this_cpu_read_8(pcp)			raw_cpu_generic_read(pcp)
++
++#define this_cpu_write_1(pcp, val)		raw_cpu_generic_to_op(pcp, val, =)
++#define this_cpu_write_2(pcp, val)		raw_cpu_generic_to_op(pcp, val, =)
++#define this_cpu_write_4(pcp, val)		raw_cpu_generic_to_op(pcp, val, =)
++#define this_cpu_write_8(pcp, val)		raw_cpu_generic_to_op(pcp, val, =)
++
++#define this_cpu_add_1(pcp, val)		raw_cpu_generic_to_op(pcp, val, +=)
++#define this_cpu_add_2(pcp, val)		raw_cpu_generic_to_op(pcp, val, +=)
++#define this_cpu_add_4(pcp, val)		raw_cpu_generic_to_op(pcp, val, +=)
++#define this_cpu_add_8(pcp, val)		raw_cpu_generic_to_op(pcp, val, +=)
++
++#define this_cpu_and_1(pcp, val)		raw_cpu_generic_to_op(pcp, val, &=)
++#define this_cpu_and_2(pcp, val)		raw_cpu_generic_to_op(pcp, val, &=)
++#define this_cpu_and_4(pcp, val)		raw_cpu_generic_to_op(pcp, val, &=)
++#define this_cpu_and_8(pcp, val)		raw_cpu_generic_to_op(pcp, val, &=)
++
++#define this_cpu_or_1(pcp, val)			raw_cpu_generic_to_op(pcp, val, |=)
++#define this_cpu_or_2(pcp, val)			raw_cpu_generic_to_op(pcp, val, |=)
++#define this_cpu_or_4(pcp, val)			raw_cpu_generic_to_op(pcp, val, |=)
++#define this_cpu_or_8(pcp, val)			raw_cpu_generic_to_op(pcp, val, |=)
++
++#define this_cpu_add_return_1(pcp, val)		raw_cpu_generic_add_return(pcp, val)
++#define this_cpu_add_return_2(pcp, val)		raw_cpu_generic_add_return(pcp, val)
++#define this_cpu_add_return_4(pcp, val)		raw_cpu_generic_add_return(pcp, val)
++#define this_cpu_add_return_8(pcp, val)		raw_cpu_generic_add_return(pcp, val)
++
++#define this_cpu_xchg_1(pcp, nval)		raw_cpu_generic_xchg(pcp, nval)
++#define this_cpu_xchg_2(pcp, nval)		raw_cpu_generic_xchg(pcp, nval)
++#define this_cpu_xchg_4(pcp, nval)		raw_cpu_generic_xchg(pcp, nval)
++#define this_cpu_xchg_8(pcp, nval)		raw_cpu_generic_xchg(pcp, nval)
++
++#define this_cpu_cmpxchg_1(pcp, oval, nval)	raw_cpu_generic_cmpxchg(pcp, oval, nval)
++#define this_cpu_cmpxchg_2(pcp, oval, nval)	raw_cpu_generic_cmpxchg(pcp, oval, nval)
++#define this_cpu_cmpxchg_4(pcp, oval, nval)	raw_cpu_generic_cmpxchg(pcp, oval, nval)
++#define this_cpu_cmpxchg_8(pcp, oval, nval)	raw_cpu_generic_cmpxchg(pcp, oval, nval)
++#define this_cpu_cmpxchg64(pcp, oval, nval)	raw_cpu_generic_cmpxchg(pcp, oval, nval)
++#define this_cpu_cmpxchg128(pcp, oval, nval)	raw_cpu_generic_cmpxchg(pcp, oval, nval)
++
++#define this_cpu_try_cmpxchg_1(pcp, ovalp, nval)	raw_cpu_generic_try_cmpxchg(pcp, ovalp, nval)
++#define this_cpu_try_cmpxchg_2(pcp, ovalp, nval)	raw_cpu_generic_try_cmpxchg(pcp, ovalp, nval)
++#define this_cpu_try_cmpxchg_4(pcp, ovalp, nval)	raw_cpu_generic_try_cmpxchg(pcp, ovalp, nval)
++#define this_cpu_try_cmpxchg_8(pcp, ovalp, nval)	raw_cpu_generic_try_cmpxchg(pcp, ovalp, nval)
++#define this_cpu_try_cmpxchg64(pcp, ovalp, nval)	raw_cpu_generic_try_cmpxchg(pcp, ovalp, nval)
++#define this_cpu_try_cmpxchg128(pcp, ovalp, nval)	raw_cpu_generic_try_cmpxchg(pcp, ovalp, nval)
++
++#endif /* !__ASSEMBLER__ */
++
++#include <asm-generic/percpu.h>
++
++#endif /* _ASM_WASM_PERCPU_H */
 diff --git a/arch/wasm/include/asm/pgalloc.h b/arch/wasm/include/asm/pgalloc.h
 new file mode 100644
 --- /dev/null
@@ -5410,7 +5655,7 @@ diff --git a/arch/wasm/kernel/entry.S b/arch/wasm/kernel/entry.S
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/entry.S
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,183 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#include <asm/thread_info.h>
@@ -5435,6 +5680,11 @@ new file mode 100644
 +.globl kw_irq_word
 +.globaltype kw_irq_word, iLONG
 +kw_irq_word:
++
++/* This CPU's per-CPU offset (__per_cpu_offset[cpu], asm/percpu.h). */
++.globl kw_percpu_offset
++.globaltype kw_percpu_offset, iLONG
++kw_percpu_offset:
 +#endif
 +
 +.section .text,"",@
@@ -5496,9 +5746,13 @@ new file mode 100644
 +	global.set __stack_pointer
 +
 +#ifdef CONFIG_SMP
-+	/* A global of the instance, as _start (head.S) sets it. */
++	/* Globals of the instance, as _start / smp_prepare_boot_cpu() set them. */
 +	iLONG.const wasm_host_irqs
 +	global.set kw_irq_word
++
++	iLONG.const __per_cpu_offset
++	iLONG.load 0
++	global.set kw_percpu_offset
 +#endif
 +
 +	call __kw_resume
@@ -8985,7 +9239,7 @@ diff --git a/arch/wasm/kernel/smp.c b/arch/wasm/kernel/smp.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/smp.c
-@@ -0,0 +1,314 @@
+@@ -0,0 +1,327 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * SMP: one instance of the kernel module per CPU, each in its own host
@@ -9180,11 +9434,23 @@ new file mode 100644
 +			 "global.set kw_irq_word" : : "r"(word) : "memory");
 +}
 +
++static void kw_percpu_offset_set(unsigned long off)
++{
++	__asm__ volatile("local.get %0\n\t"
++			 "global.set kw_percpu_offset" : : "r"(off) : "memory");
++}
++
++void __init smp_prepare_boot_cpu(void)
++{
++	kw_percpu_offset_set(__per_cpu_offset[0]);
++}
++
 +asmlinkage void __noreturn kw_secondary_start(void)
 +{
 +	unsigned int cpu = smp_processor_id();
 +	struct mm_struct *mm = &init_mm;
 +
++	kw_percpu_offset_set(__per_cpu_offset[cpu]);
 +	kw_irq_word_set(kw_irq_word_of(cpu));
 +	/* The idle task runs on this, the thread's first stack. */
 +	current_thread_info()->flags &= ~_TIF_NEVER_RUN;
@@ -9216,6 +9482,7 @@ new file mode 100644
 +{
 +	unsigned int cpu = smp_processor_id();
 +
++	kw_percpu_offset_set(__per_cpu_offset[cpu]);
 +	kw_irq_word_set(kw_irq_word_of(cpu));
 +	kw_host_reset(wasm_kw_cpu);
 +	kw_park_cpu_resume(cpu);
