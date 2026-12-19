@@ -1651,22 +1651,62 @@ pub fn Jit(comptime I: type) type {
                 e.brExit();
             }
 
+            /// Push the tag of the data-TLB entry for the address in `I.l_va`
+            /// (TLB at `tlb_off`) and keep the entry's address in `I.l_e`. On
+            /// a memory32 kernel the address is summed as i32: the same
+            /// address as the wrapped i64 sum, but V8 zero-extends that one
+            /// in an instruction of its own before it loads from it.
+            fn tlbTag(e: *Emit, tlb_off: u64) void {
+                if (e.mem32) {
+                    e.get(l_cpu);
+                    e.op(W.i32_wrap);
+                    e.get(I.l_va);
+                    e.op(W.i32_wrap);
+                    e.k32(8);
+                    e.op(W.i32_shr_u);
+                    e.k32(@intCast(dtlb_mask));
+                    e.op(W.i32_and);
+                    e.op(W.i32_add);
+                    e.op(W.i64_ext_u);
+                } else {
+                    e.get(l_cpu);
+                    e.get(I.l_va);
+                    e.k64(8);
+                    e.op(W.i64_shr_u);
+                    e.k64(dtlb_mask);
+                    e.op(W.i64_and);
+                    e.op(W.i64_add);
+                }
+                e.tee(I.l_e);
+                e.addr();
+                e.mem(W.i64_load, 3, tlb_off);
+            }
+            /// After the tag of the entry in `I.l_e` matched: push the host
+            /// address of `I.l_va` as a memory operand. On a memory32 kernel
+            /// it is the i32 sum of the low halves of the entry's `add` and
+            /// of the address, as in `tlbTag`.
+            fn tlbHost(e: *Emit, tlb_off: u64) void {
+                e.get(I.l_e);
+                e.addr();
+                if (e.mem32) {
+                    e.mem(W.i32_load, 2, tlb_off + 8);
+                    e.get(I.l_va);
+                    e.op(W.i32_wrap);
+                    e.op(W.i32_add);
+                } else {
+                    e.mem(W.i64_load, 3, tlb_off + 8);
+                    e.get(I.l_va);
+                    e.op(W.i64_add);
+                }
+            }
+
             /// Inline data-TLB lookup for an access of `size` bytes at the
             /// address in local `I.l_va`: leaves the host address on the stack
             /// (as a memory operand), or hands op k (at pc) back on a miss
             /// (same test as Cpu.load/storeChk: tag == vpn of the last byte).
             /// `tlb_off`: tlb_r_off or tlb_w_off.
             pub fn tlbCheck(e: *Emit, k: usize, pc: u64, tlb_off: u64, size: u64) void {
-                e.get(l_cpu);
-                e.get(I.l_va);
-                e.k64(8);
-                e.op(W.i64_shr_u);
-                e.k64(dtlb_mask);
-                e.op(W.i64_and);
-                e.op(W.i64_add);
-                e.tee(I.l_e);
-                e.addr();
-                e.mem(W.i64_load, 3, tlb_off); // tag
+                e.tlbTag(tlb_off);
                 e.get(I.l_va);
                 if (size > 1) {
                     e.k64(size - 1);
@@ -1678,12 +1718,7 @@ pub fn Jit(comptime I: type) type {
                 e.open(W.@"if", W.void_t);
                 e.handBack(k, pc);
                 e.close();
-                e.get(I.l_e);
-                e.addr();
-                e.mem(W.i64_load, 3, tlb_off + 8); // add
-                e.get(I.l_va);
-                e.op(W.i64_add);
-                e.addr();
+                e.tlbHost(tlb_off);
             }
 
             /// `tlbCheck` for a load of `size` bytes (at most `split_max`)
@@ -1695,16 +1730,7 @@ pub fn Jit(comptime I: type) type {
             pub fn tlbCheckSplit(e: *Emit, k: usize, pc: u64, size: u64) void {
                 std.debug.assert(size <= split_max);
                 if (!e.table) return e.tlbCheck(k, pc, tlb_r_off, size);
-                e.get(l_cpu);
-                e.get(I.l_va);
-                e.k64(8);
-                e.op(W.i64_shr_u);
-                e.k64(dtlb_mask);
-                e.op(W.i64_and);
-                e.op(W.i64_add);
-                e.tee(I.l_e);
-                e.addr();
-                e.mem(W.i64_load, 3, tlb_r_off); // tag
+                e.tlbTag(tlb_r_off);
                 e.get(I.l_va);
                 if (size > 1) {
                     e.k64(size - 1);
@@ -1713,7 +1739,7 @@ pub fn Jit(comptime I: type) type {
                 e.k64(12);
                 e.op(W.i64_shr_u);
                 e.op(W.i64_ne);
-                e.open(W.@"if", W.i64_t);
+                e.open(W.@"if", if (e.mem32) W.i32_t else W.i64_t);
                 e.get(l_x);
                 e.get(l_cpu);
                 e.get(I.l_va);
@@ -1725,30 +1751,17 @@ pub fn Jit(comptime I: type) type {
                 e.handBack(k, pc);
                 e.close();
                 e.get(I.l_e);
+                e.addr();
                 e.op(W.@"else");
-                e.get(I.l_e);
-                e.addr();
-                e.mem(W.i64_load, 3, tlb_r_off + 8); // add
-                e.get(I.l_va);
-                e.op(W.i64_add);
+                e.tlbHost(tlb_r_off);
                 e.close();
-                e.addr();
             }
 
             /// The test of `tlbCheck` without leaving: pushes an i32, nonzero
             /// when the `size` bytes at `I.l_va` miss the TLB at `tlb_off`;
             /// `I.l_e` then holds the entry (its addend at tlb_off + 8).
             pub fn tlbProbe(e: *Emit, tlb_off: u64, size: u64) void {
-                e.get(l_cpu);
-                e.get(I.l_va);
-                e.k64(8);
-                e.op(W.i64_shr_u);
-                e.k64(dtlb_mask);
-                e.op(W.i64_and);
-                e.op(W.i64_add);
-                e.tee(I.l_e);
-                e.addr();
-                e.mem(W.i64_load, 3, tlb_off); // tag
+                e.tlbTag(tlb_off);
                 e.get(I.l_va);
                 if (size > 1) {
                     e.k64(size - 1);
@@ -3257,7 +3270,9 @@ pub fn Jit(comptime I: type) type {
 
 comptime {
     // TLB index (va >> 8) & dtlb_mask assumes 16-byte entries, a power-of-two
-    // count, and read and write TLBs of the same length.
+    // count, and read and write TLBs of the same length. On a memory32 kernel
+    // `tlbTag` takes it from the low half of va, so the mask ends below bit 24.
+    std.debug.assert(dtlb_mask >> 24 == 0);
     std.debug.assert(@sizeOf(@typeInfo(@FieldType(@FieldType(Cpu, "priv"), "tlb_r")).array.child) == 16);
     std.debug.assert(std.math.isPowerOfTwo(@typeInfo(@FieldType(@FieldType(Cpu, "priv"), "tlb_r")).array.len));
     std.debug.assert(@typeInfo(@FieldType(@FieldType(Cpu, "priv"), "tlb_r")).array.len ==
