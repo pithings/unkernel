@@ -670,23 +670,28 @@ export class Kernel {
 	}
 
 	/**
-	 * wasm_cpu_start(cpu, idle): start a secondary CPU's thread, or let its
-	 * waiting one run. A thread takes tens of milliseconds to start (a
-	 * worker's isolate and its script), and the kernel brings its CPUs up
-	 * one after another, each waiting for the last: the first one asked
-	 * for starts the threads of the CPUs after it too, which instantiate
-	 * the module and wait on their CpuInit.go for their turn. One that
-	 * cannot start then is started at its turn.
+	 * Pre-start every secondary CPU's thread (1..cpus-1) in standby right
+	 * before the kernel enters _start/kw_resume so thread startup and module
+	 * instantiation overlap CPU 0's early boot (or snapshot resume). Each
+	 * waits on its CpuInit.go until startCpu() hands it its idle task.
+	 */
+	prestartCpus(): void {
+		if (!this.opts.spawnCpu || this.cpus <= 1 || this.result) return;
+		for (let c = 1; c < this.cpus; c++) {
+			if (this.standby.has(c)) continue;
+			const go = new Int32Array(new SharedArrayBuffer(16));
+			const started = this.spawnCpuThread(c, 0n, go, false);
+			if (started) this.standby.set(c, { ...started, go });
+		}
+	}
+
+	/**
+	 * wasm_cpu_start(cpu, idle): wake the waiting standby thread of `cpu`
+	 * (started in boot() by prestartCpus()), or start one afresh if it failed
+	 * or could not start then.
 	 */
 	startCpu(cpu: number, idle: bigint): number {
 		if (!this.opts.spawnCpu || cpu < 1 || cpu >= this.cpus || this.result) return -ENOSYS;
-		if (!this.secondaries.length && !this.standby.size) {
-			for (let c = cpu + 1; c < this.cpus; c++) {
-				const go = new Int32Array(new SharedArrayBuffer(16));
-				const started = this.spawnCpuThread(c, 0n, go, false);
-				if (started) this.standby.set(c, { ...started, go });
-			}
-		}
 		let waiting = this.standby.get(cpu);
 		if (waiting) {
 			this.standby.delete(cpu);
@@ -1537,6 +1542,9 @@ export class Kernel {
 		const start = WebAssembly.promising(ex[entry] as () => unknown);
 		this.bootTime = performance.now();
 		this.onStage("start");
+		// Start secondary CPU threads now so their worker startup and module
+		// instantiation overlap CPU 0's early Linux boot (or snapshot resume).
+		this.prestartCpus();
 		start().then(() => this.fatal(`${entry} returned`), (e) => this.onTrap(e));
 		if (restore?.input.length) this.sendInput(restore.input.slice());
 		return this.exited;

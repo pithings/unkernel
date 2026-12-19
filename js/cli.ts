@@ -387,6 +387,10 @@ if (workerTransport && workerTransport !== "shared" && workerTransport !== "mess
 }
 
 const t0 = performance.now();
+const cliPlatform = nodePlatform(bundledKernelUrl);
+// Start the kernel worker before patching/compiling the Wasm module so worker
+// startup overlaps smpKernelFromBundle() and WebAssembly.compile().
+let preWorker = worker && existsSync(kernelPath) ? cliPlatform.spawnWorker!() : undefined;
 let module: WebAssembly.Module;
 let kernelHasErofs = false;
 try {
@@ -719,12 +723,13 @@ try {
 		profile,
 		onTailscale,
 	};
-	vm = worker ? await createKernelOn(nodePlatform(bundledKernelUrl), {
+	const workerPlatform = preWorker ? { ...cliPlatform, spawnWorker: () => { const w = preWorker; preWorker = undefined; return w ?? cliPlatform.spawnWorker!(); } } : cliPlatform;
+	vm = worker ? await createKernelOn(workerPlatform, {
 		...common, worker: true, disks: diskSpecsOut, net: netSpec,
 		shared: workerTransport === "messages" ? false : workerTransport === "shared" ? true : undefined,
 		transferRestore: true,
 	})
-		: await createKernelOn(nodePlatform(bundledKernelUrl), { ...common, disks, net: net ?? netSpec });
+		: await createKernelOn(cliPlatform, { ...common, disks, net: net ?? netSpec });
 	if (worker) log(`[host] kernel worker: input and frames by ${vm.transport === "shared" ? "shared memory" : "messages"}`);
 	if (vm.distro) log(`[host] distro: ${/^https?:/.test(vm.distro.name) ? vm.distro.name : rel(vm.distro.name)} is /dev/wda (${vm.distro.fs}, label ${vm.distro.label}, ${(vm.distro.size / 1048576).toFixed(1)} MiB, read-only)`);
 	if (flag("wasi")) serveWasiPrograms(vm.vsock!, { log });
