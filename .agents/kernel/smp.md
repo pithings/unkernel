@@ -250,10 +250,13 @@ times, all resumed in place, and restarted 6 kthreads on 2 CPUs, 21 on 4.
   `cpu_relax()` with interrupts on, so a CPU spinning on a lock still
   answers the holder's TLB shootdown.
 - `kw_irq_raise(cpu, bits)` (irq.c) ORs the bits into the target's word and
-  does `memory.atomic.notify`. A secondary idles in `memory.atomic.wait32`
-  on its word with the timer's timeout (it blocks its thread; no JSPI).
-  CPU 0 idles in `poll_oneoff` as on UP, and its host also ends that wait
-  on `Atomics.waitAsync` of `wasm_host_irqs`.
+  does `memory.atomic.notify` only when the target has published its
+  per-CPU `sleeping` flag (set around `memory.atomic.wait32` in `kw_irq_wait()`
+  and CPU 0's `kw_idle()`, with seq_cst Dekker ordering against the pending
+  word). A secondary idles in `memory.atomic.wait32` on its word with the
+  timer's timeout (it blocks its thread; no JSPI). CPU 0 idles in
+  `poll_oneoff` as on UP, and its host also ends that wait on
+  `Atomics.waitAsync` of `wasm_host_irqs`.
 - `kw_irq_enable_pending()` runs the handlers with interrupts still off,
   then sets the flag. `user_mode_loop()` enables without delivering, since
   `kw_run()` returns `KW_EV_INTERRUPT` at once and the exit path then
