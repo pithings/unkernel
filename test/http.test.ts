@@ -13,6 +13,18 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
+/** Run fn with no Request.prototype.body getter, as in Firefox. */
+async function withoutRequestBody<T>(fn: () => Promise<T>): Promise<T> {
+	const saved = Object.getOwnPropertyDescriptor(Request.prototype, "body");
+	Object.defineProperty(Request.prototype, "body", { configurable: true, get: () => undefined });
+	try {
+		return await fn();
+	} finally {
+		if (saved) Object.defineProperty(Request.prototype, "body", saved);
+		else Reflect.deleteProperty(Request.prototype, "body");
+	}
+}
+
 /** The server's side of one connection. */
 class ServerConn {
 	readonly port: number;
@@ -288,6 +300,56 @@ test("a Request's body, and bodies of other types, go with Content-Length", asyn
 		assert.ok(len, t);
 		assert.equal(t.length - t.indexOf("\r\n\r\n") - 4, Number(len[1]));
 	}
+});
+
+test("bodies are sent when Request.body is missing (Firefox)", async () => {
+	await withoutRequestBody(async () => {
+		for (const [input, init] of [
+			["http://localhost:8000/post", { method: "POST", body: "direct" }],
+			[new Request("http://localhost:8000/post", { method: "POST", body: "direct" }), undefined],
+		] as Array<[string | Request, RequestInit | undefined]>) {
+			const f = fake(async (c) => {
+				await c.head();
+				await tick(10);
+				c.send("HTTP/1.1 204 No Content\r\n\r\n");
+				c.end();
+			});
+			const res = await fetchOver(f.connect, input, init);
+			assert.equal(res.status, 204);
+			await tick();
+			const t = f.conns[0]!.text;
+			assert.match(t, /\r\nContent-Length: 6\r\n/i);
+			assert.ok(t.endsWith("\r\n\r\ndirect"), t);
+		}
+
+		const f = fake(async (c) => {
+			await c.head();
+			await Promise.race([c.until((t) => t.endsWith("0\r\n\r\n")), tick(1000)]);
+			c.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+			c.end();
+		});
+		const body = new ReadableStream<Uint8Array>({
+			start(ctl) {
+				ctl.enqueue(enc.encode("abc"));
+				ctl.close();
+			},
+		});
+		const res = await fetchOver(f.connect, "http://localhost:8000/up", { method: "POST", body });
+		assert.equal(res.status, 200);
+		const t = f.conns[0]!.text;
+		assert.match(t, /\r\nTransfer-Encoding: chunked\r\n/i);
+		assert.equal(t.slice(t.indexOf("\r\n\r\n") + 4), "3\r\nabc\r\n0\r\n\r\n");
+
+		const g = fake();
+		const iterable = (async function* () {
+			yield enc.encode("abc");
+		})();
+		await assert.rejects(
+			fetchOver(g.connect, "http://localhost:8000/up", { method: "POST", body: iterable as unknown as BodyInit }),
+			/streaming request body is unavailable without Request\.body/,
+		);
+		assert.equal(g.conns.length, 0);
+	});
 });
 
 test("POST with a stream body is sent chunked", async () => {

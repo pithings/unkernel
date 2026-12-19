@@ -198,11 +198,18 @@ export async function fetchOver(connect: GuestConnect, input: string | URL | Req
 	if (signal.aborted) throw signalReason(signal);
 
 	// Body: bytes of known length, or a stream to send chunked.
+	const requestBody = req.body;
+	const hasBody = requestBody != null || init?.body != null || (input instanceof Request && method !== "GET" && method !== "HEAD");
 	let bodyBytes: Uint8Array | null = null;
 	let bodyStream: ReadableStream<Uint8Array> | null = null;
-	if (req.body) {
-		if (streaming) bodyStream = req.body;
-		else bodyBytes = new Uint8Array(await req.arrayBuffer());
+	if (streaming) {
+		// Firefox has no Request.body getter; take the caller's ReadableStream directly.
+		bodyStream = requestBody ?? (init?.body instanceof ReadableStream ? init.body : null);
+		if (!bodyStream) throw new TypeError("fetchOver: streaming request body is unavailable without Request.body");
+	} else if (hasBody) {
+		bodyBytes = new Uint8Array(await req.arrayBuffer());
+		// Without Request.body, an empty arrayBuffer from a bodiless Request must not become Content-Length: 0.
+		if (!bodyBytes.length && init?.body == null && requestBody == null) bodyBytes = null;
 	}
 
 	let head = `${method} ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${req.headers.get("host") ?? url.host}\r\n`;
