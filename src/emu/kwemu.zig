@@ -35,9 +35,21 @@ pub const Event = extern struct {
 const page_shift = 12;
 const page_size: u64 = 1 << page_shift;
 const page_mask: u64 = page_size - 1;
-/// Exec TLB sets.
-const tlb_bits = 8;
+/// Exec TLB sets: two ways each, so 8 MiB of code. A program whose hot
+/// code is larger keeps refilling entries, and every refill makes the
+/// page's blocks stale (a64/performance.md, Exec TLB).
+const tlb_bits = 10;
 const tlb_n = 1 << tlb_bits;
+/// The exec-TLB sets filled since the last `flushAll` are logged (`XLog`),
+/// up to this many, as the data TLBs' fills are (`DLog`): `flushAll` then
+/// clears only those sets instead of all 2 * tlb_n entries.
+pub const xlog_len = 128;
+/// The fill log: set indexes, a set logged when its first way is filled;
+/// `n` counts those up to xlog_len + 1 (overflowed: the whole exec TLB
+/// must be cleared).
+const XLog = extern struct { n: u64, e: [xlog_len]u16 };
+/// `flushRange` clears the whole TLBs instead for more pages than this.
+const flush_range_max = 256;
 /// Data TLB entries (read and write each). The JIT derives its index mask
 /// from the array length.
 const dtlb_bits = 14;
@@ -133,7 +145,7 @@ const ppn_mask: u64 = (1 << 44) - 1;
 pub const block_ways = 4;
 const nsets = 8192;
 const nblocks = block_ways * nsets;
-/// Op arena (16 bytes per op, 6.45 MiB). With 128K ops, node's startup
+/// Op arena (16 bytes per op, 6.37 MiB). With 128K ops, node's startup
 /// filled it every ~2M instructions (about 270 resets per `npx --version`,
 /// each freeing every compiled block); 384K ops cut npx by ~7%.
 /// Two parts: the nursery [0, Priv.nursery), where blocks are decoded, and
@@ -141,7 +153,10 @@ const nblocks = block_ways * nsets;
 /// compiled (`tenure`). A full nursery is reset without touching compiled
 /// code (`resetNursery`); the tenured part is a ring whose oldest blocks
 /// make room (their code is dropped).
-const nops = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops;
+const nops = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops - xtlb_extra_ops;
+/// Ops given up for the exec TLB beyond 256 sets and its fill log (48.3
+/// KiB: 3K ops), so that KW_CPU_SIZE stays. The nursery shrinks by as much.
+const xtlb_extra_ops = (2 * (tlb_n - 256) * @sizeOf(XTlb) + @sizeOf(XLog) + @sizeOf(Slot) - 1) / @sizeOf(Slot);
 /// Ops given up for the JIT transfer cache (`jc.xfer_n` 16-byte entries + log + page filter)
 /// so `KW_CPU_SIZE` stays unchanged.
 const xfer_extra_ops = if (jc.enabled) jc.xfer_n + 64 else 0;
@@ -152,7 +167,7 @@ const dtlb_extra_ops = blk: {
     const extra: usize = 2 * (dtlb_n - 1024) * @sizeOf(Tlb) + @sizeOf(DLog) + @sizeOf(WRmap);
     break :blk (extra + 16 * 1024 - 1) / (16 * 1024) * 1024;
 };
-/// The tenured ring's size in ops (the nursery has the rest, 285K): it holds
+/// The tenured ring's size in ops (the nursery has the rest, 280K): it holds
 /// the compiled set of one run of a Bun-based program, and a smaller
 /// nursery made npm slower (a64/performance.md, Tenured ring).
 pub const ten_default = 128 * 1024;
@@ -358,6 +373,7 @@ const Priv = extern struct {
     tlb_w: [dtlb_n]Tlb,
     dlog: DLog,
     wrmap: WRmap,
+    xlog: XLog,
     tlb_x: [2 * tlb_n]XTlb,
     marks: [nmarks]Mark,
     blocks: [nblocks]Block,
@@ -437,20 +453,35 @@ pub const Cpu = extern struct {
             for (0..dtlb_n) |i| h[i] = 0;
         }
         d.n = 0;
-        const x: [*]volatile XTlb = &self.priv.tlb_x;
-        for (0..2 * tlb_n) |i| {
-            x[i].tag = invalid_tag;
-            x[i].gen = 0;
+        // Only `translate` fills an exec-TLB entry, and it logs the set.
+        const xl = &self.priv.xlog;
+        if (xl.n <= xlog_len) {
+            for (xl.e[0..@intCast(xl.n)]) |set| {
+                for (self.priv.tlb_x[2 * @as(usize, set) ..][0..2]) |*x| {
+                    x.tag = invalid_tag;
+                    x.gen = 0;
+                }
+            }
+        } else {
+            const x: [*]volatile XTlb = &self.priv.tlb_x;
+            for (0..2 * tlb_n) |i| {
+                x[i].tag = invalid_tag;
+                x[i].gen = 0;
+            }
         }
+        xl.n = 0;
         if (jc.enabled) jc.clearXfer(self);
-        if (rmap_check) self.rmapCheck();
+        if (rmap_check) {
+            self.rmapCheck();
+            for (&self.priv.tlb_x) |*x| if (x.tag != invalid_tag or x.gen != 0) @panic("flushAll: an exec-TLB entry outside the logged sets");
+        }
     }
 
     pub fn flushRange(self: *Cpu, start: u64, end: u64) void {
         if (end <= start) return;
         const first = start >> page_shift;
         const last = (end - 1) >> page_shift;
-        if (last - first >= tlb_n) return self.flushAll();
+        if (last - first >= flush_range_max) return self.flushAll();
         var vpn = first;
         var xhit = false;
         while (true) : (vpn += 1) {
@@ -625,7 +656,15 @@ pub const Cpu = extern struct {
             },
             .exec => {
                 const x = self.priv.tlb_x[2 * i ..][0..2];
-                if (x[0].tag != invalid_tag) x[1] = x[0];
+                if (x[0].tag != invalid_tag) {
+                    x[1] = x[0];
+                } else if (x[1].tag == invalid_tag) {
+                    // The set's first fill since `flushAll` (or since
+                    // `flushRange` emptied it: then it is logged twice).
+                    const xl = &self.priv.xlog;
+                    if (xl.n < xlog_len) xl.e[@intCast(xl.n)] = @intCast(i);
+                    if (xl.n <= xlog_len) xl.n += 1;
+                }
                 x[0] = .{ .tag = vpn, .add = add, .gen = self.newGen() };
             },
         }
@@ -1242,6 +1281,7 @@ comptime {
     // DLog: 15-bit indices; WRmap: 1 + slot in a u16.
     std.debug.assert(dtlb_bits >= 10 and dtlb_bits <= 14);
     std.debug.assert(dlog_len < 1 << 16);
+    std.debug.assert(tlb_bits <= 16); // XLog: set indexes in a u16
     // harness.zig reads this layout
     std.debug.assert(@sizeOf(Stats) == (11 + 192 + (if (stats_on) 2 + 192 + 40 + 64 + 3 * gen_words_n else 0)) * 8);
     if (stats_on) std.debug.assert(jc.Jx.end <= 64);
@@ -1274,6 +1314,7 @@ pub fn cpuInit(cpu: *Cpu) void {
     cpu.priv.nursery = nops - ten_default;
     cpu.priv.ten_mask = ten_default - 1;
     cpu.priv.dlog.n = dlog_len + 1; // every entry may hold anything
+    cpu.priv.xlog.n = xlog_len + 1;
     cpu.flushAll();
     cpu.resetCache();
     if (jc.enabled) jc.init(cpu);

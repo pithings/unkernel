@@ -78,7 +78,9 @@ block is shaped is the ISA's (a64/tier.md).
   A pc is in at most one way of its set. The fast path compares pc in
   each way, then `tgen` against the generation of either entry of pc's
   exec-TLB set.
-  The exec TLB is 2-way (256 sets), and every fill gets a fresh 64-bit
+  The exec TLB is 2-way (1024 sets; the sets filled since the last
+  `flushAll` are logged, so an address-space switch clears only those:
+  a64/performance.md, Exec TLB), and every fill gets a fresh 64-bit
   generation. Both the 2-way exec TLB and that hash are needed: a 1-way
   exec TLB or a `pc >> 16` hash made an ash loop vary between 3 and 5 s
   (riscv64 guest). Five hot blocks in one set still thrash (Numbers,
@@ -122,10 +124,11 @@ block is shaped is the ISA's (a64/tier.md).
   An interpreted self-loop that an interrupt ends still counts its passes
   towards the compile threshold (`loopDone`): under a stream of IPIs a hot
   loop otherwise never got compiled.
-- **Cache.** 32K block slots, 413K op slots (6.45 MiB of the 9 MiB
+- **Cache.** 32K block slots, 408K op slots (6.37 MiB of the 9 MiB
   `KW_CPU_SIZE`; the data TLBs past 1024 entries each, their fill log
-  and the reverse map take 35K, the JIT's transfer cache about 2K). The op
-  arena has a nursery (about 283K slots) where blocks are decoded and a
+  and the reverse map take 35K, the exec TLB past 256 sets and its fill
+  log 3K, the JIT's transfer cache about 2K). The op
+  arena has a nursery (about 280K slots) where blocks are decoded and a
   tenured ring (128K, `ten_default`) where a block's ops are copied when
   it is compiled (after its module is emitted and fits, so members cut
   from an overflowing module evict nothing; the checked entries' op

@@ -231,7 +231,7 @@ A host without wasm SIMD is 2-13x slower than the integer paths would be;
 it could boot with `kw.isa=-sha512` or set `OPENSSL_armcap=0` (status.md).
 
 **Tenured ring** (`ten_default` 128K ops, measured beside a 320K-op
-nursery, which is 285K now; `KW_CPU_SIZE` 9 MiB). The 64K ring, which is FIFO, could not hold one
+nursery, which is 280K now; `KW_CPU_SIZE` 9 MiB). The 64K ring, which is FIFO, could not hold one
 run's compiled set of a Bun-based program, so every run compiled again;
 non-PIE binaries reuse what the ring keeps (Where the time goes, Compiled
 code across processes). Taking the 128K ring out of a 384K-op arena (a
@@ -265,6 +265,31 @@ MiB; twice that loss on 2 CPUs). Stats bundle, later npm runs: 41 nursery
 resets with the 320K nursery, 39-42 with the 64K ring, 57-59 with 256K (decodes
 670K, 651-679K, 752-762K; re-decodes 51%, 51%, 57%); the mixed sequence
 evicts 78-706 compiled blocks per step after the first.
+
+**Exec TLB** (1024 sets of two ways with a fill log, `tlb_bits` and
+`XLog` in kwemu.zig; 2026-12-18, Core Ultra 9 285K, Node 24.24.0, Debian
+on the work disk of `test/work-bench.mjs` plus g++, UP bundle inline, 5
+boots per bundle interleaved, medians). With 256 sets, 2 MiB of code, a
+compiler refilled entries all the time, and every refill makes the
+page's blocks stale: `g++ -O2` of a 70-line C++ file that uses `<regex>`
+(cc1plus, 21.3 G instructions) walked the page table for code 6.0 M
+times, revalidated 33.1 M blocks and left compiled regions at a stale
+member 57.2 M times. With 1024 sets: 0.26 M, 0.82 M and 8.2 M, and 91.4
+against 96.9 s (-5.7%). `gcc -O0` of sqlite3.c (cc1, 22.0 G
+instructions): 2.6 M, 20.8 M and 42.2 M against 0.14 M, 0.96 M and
+24.0 M, 62.3 against 64.6 s (-3.5%). Regions keep more members, so the
+modules are 7-11% larger in sum. `npm --version` did not show it (160K
+walks per command, time within noise with 1024 sets, 2026-11-21), and
+the Alpine rows, OpenSSL and `test/work-bench.mjs` stay within noise in
+sum (perl-start -5%, npm -3 to -4%): the gain needs more hot code than
+2 MiB. The fill log is needed: two processes passing a byte over pipes
+(400K address-space switches) take 0.92 s with 256 sets, 1.15 s with
+1024 sets cleared at every switch, and 0.82 s with the log. The scans of
+the whole exec TLB are four times as long (`retireAll`, `unmarkPage`,
+`staleMarks`, `icInvalidate` on a page with decoded code), and rare:
+`node cpu.js` and `bun cpu.js` on 2 CPUs do 700-1650 IC IVAU, up to 216
+`retireAll` and up to 40 code-store hits per run, the sqlite3.c compile
+217 mark evictions.
 
 **Sizes**: `kwemu.o` (wasm64, ReleaseFast) 234 KB, 199.6 KB with
 `-Dkwemu-a64-ref`; `kwemu-jit.o` about 600 KB.
@@ -525,7 +550,6 @@ bundle, boots interleaved.
 | Countdowns kept across arena resets with alternating-way replacement | npm 6.04 against 5.22 s: conflict evictions lost progress and evicted members failed checked entries; replacing the way with less progress fixed it |
 | A tenured part that frees every module when full | short apk commands 10-15% slower (~450 modules freed per command) |
 | `jc.enter` inlined into `run` | within noise |
-| Exec TLB of 1024 sets instead of 256 | npm exec-TLB walks 160K to 30K and revalidations 1.3M to 0.5M per command, time within noise: a revalidation is cheap |
 | A nursery beyond 320K with the 128K ring: 384K (`KW_CPU_SIZE` 10 MiB) or 512K (12 MiB); earlier 16 MiB (64K blocks, a 704K nursery) | 2026-11-21, against the 320K nursery (Tenured ring; UP 8 boots, 2 CPUs 5): `claude --help` later runs -1.0% and -1.5%, npm later runs -1.4% and -1.4%, the mixed sequence -0.1% and -1.2% (on 2 CPUs 512K -4.3%), bun cpu.js later runs +1.2% and +3.3%, the Alpine sum +1.5% and +2.0%: within noise or mixed, for 1 and 3 MiB more guest RAM per CPU. 16 MiB (2026-11-18/19, Alpine's node, single runs, before the ring change): npm decodes 880K to 565K, time within noise, `node -e 0` slower |
 | A 512K-op tenured ring with 4096 JIT slots (`KW_CPU_SIZE` 16 MiB), so that compiled code is almost never evicted (2026-11-21, `test/app-bench.mjs`, quiet host) | no faster, partly slower. One CPU, 5 boots: later runs of `claude --help` +3.0%, npm +4.5%, `bun cpu.js` -2.2%, `bun build` +24.5% (753 to 937 ms, ranges apart), the mixed pass +8.8%. Two CPUs, 4 boots: claude +9.8%, npm +2.1%, the mixed pass -0.1% (ranges overlapping). Compiles 6531 to 5504 per boot, compiled share 63.4% to 65.1%; the 512K ring alone only moves the evictions to the slot pool (Where the time goes, Why compiled modules are freed). Why it is slower is not traced |
 | A store of decoded ops keyed by physical page and shared by processes and CPUs, with position-independent ops, in memory from the kernel (no nursery, no ring; "as Rosetta keeps translations per binary"), not built (2026-11-21) | bounded first. Guest ASLR off (`randomize_va_space` 0: libraries and PIE programs at the same addresses in every process, which is what such a store would give) changed nothing on one CPU: 8.916M against 8.909M decodes and 6291 against 6522 compiles per `test/app-bench.mjs` boot, because node, bun and claude are non-PIE and already revalidate. Not evicting compiled code gains no time (the row above), not evicting decoded ops neither (the nursery row above). Persisted translations do not carry over: a wasm module cannot be mapped from a file, and V8 (Node 24.22.1) compiles the same 1.3 KiB module in a second thread as slowly as a new one (62-73 against 70-81 µs, `new WebAssembly.Module`, instantiate and first call). Sharing would also need a replacement for the per-CPU exec-TLB generations and code-page write marks, a compile window that no longer reads only its own `kw_cpu`, and a rule for ops freed while another CPU runs them |
