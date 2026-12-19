@@ -180,7 +180,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/Kbuild             |   11 +
  arch/wasm/include/asm/asm.h              |   44 +
  arch/wasm/include/asm/atomic.h           |   77 ++
- arch/wasm/include/asm/barrier.h          |   44 +
+ arch/wasm/include/asm/barrier.h          |   74 ++
  arch/wasm/include/asm/cache.h            |   12 +
  arch/wasm/include/asm/cacheflush.h       |   22 +
  arch/wasm/include/asm/cmpxchg.h          |  111 ++
@@ -279,7 +279,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  183 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10878 insertions(+)
+ 106 files changed, 10908 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -740,7 +740,7 @@ diff --git a/arch/wasm/include/asm/barrier.h b/arch/wasm/include/asm/barrier.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/barrier.h
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,74 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_BARRIER_H
@@ -755,6 +755,36 @@ new file mode 100644
 +#define __wmb()	__atomic_thread_fence(__ATOMIC_ACQ_REL)
 +
 +#if defined(CONFIG_SMP) && !defined(__ASSEMBLER__)
++/*
++ * Wasm atomic loads and stores are seq_cst, providing acquire and release
++ * directly (on x86-64: plain mov / xchg; on arm64: ldar / stlr) without a
++ * separate atomic.fence. Every Wasm atomic RMW is already seq_cst, so
++ * before/after_atomic only needs a compiler barrier.
++ */
++#define __smp_mb__before_atomic()	barrier()
++#define __smp_mb__after_atomic()	barrier()
++
++#define __smp_load_acquire(p)						\
++({									\
++	typeof(p) ___p = (p);						\
++	__unqual_scalar_typeof(*___p) ___v;				\
++	compiletime_assert_atomic_type(*___p);				\
++	___v = __atomic_load_n(						\
++		(const volatile __unqual_scalar_typeof(*___p) *)___p,	\
++		__ATOMIC_SEQ_CST);					\
++	(typeof(*___p))___v;						\
++})
++
++#define __smp_store_release(p, v)					\
++do {									\
++	typeof(p) ___p = (p);						\
++	compiletime_assert_atomic_type(*___p);				\
++	__atomic_store_n(						\
++		(volatile __unqual_scalar_typeof(*___p) *)___p,		\
++		(__unqual_scalar_typeof(*___p))(v),			\
++		__ATOMIC_SEQ_CST);					\
++} while (0)
++
 +/*
 + * SMP: a spin until another CPU changes memory (try_to_wake_up() waiting
 + * for a task to leave the other CPU, qrwlock, csd waits) steps through
