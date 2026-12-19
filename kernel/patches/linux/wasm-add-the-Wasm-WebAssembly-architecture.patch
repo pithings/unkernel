@@ -218,7 +218,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/syscall_wrapper.h  |   55 +
  arch/wasm/include/asm/thread_info.h      |   51 +
  arch/wasm/include/asm/time.h             |   19 +
- arch/wasm/include/asm/tlbflush.h         |   30 +
+ arch/wasm/include/asm/tlbflush.h         |   37 +
  arch/wasm/include/asm/uaccess.h          |  108 ++
  arch/wasm/include/asm/unistd.h           |   13 +
  arch/wasm/include/asm/vmalloc.h          |    6 +
@@ -271,15 +271,15 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/lib/delay.c                    |   20 +
  arch/wasm/lib/multi3.c                   |   25 +
  arch/wasm/mm/Makefile                    |    6 +
- arch/wasm/mm/fault.c                     |  367 +++++++
+ arch/wasm/mm/fault.c                     |  486 ++++++++
  arch/wasm/mm/init.c                      |   47 +
  arch/wasm/mm/sigpage.c                   |   63 ++
- arch/wasm/mm/tlb.c                       |  397 +++++++
+ arch/wasm/mm/tlb.c                       |  420 +++++++
  drivers/tty/hvc/Kconfig                  |   18 +
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  183 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10878 insertions(+)
+ 106 files changed, 11027 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -3413,7 +3413,7 @@ diff --git a/arch/wasm/include/asm/tlbflush.h b/arch/wasm/include/asm/tlbflush.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/tlbflush.h
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,37 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_TLBFLUSH_H
@@ -3430,6 +3430,13 @@ new file mode 100644
 +void flush_tlb_page(struct vm_area_struct *vma, unsigned long addr);
 +void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 +		     unsigned long end);
++
++bool kw_is_loaded_mm(struct mm_struct *mm);
++void kw_uaccess_flush_all(void);
++void kw_uaccess_flush_range(unsigned long start, unsigned long end);
++#ifdef CONFIG_SMP
++void kw_uaccess_flush_cpu(int cpu);
++#endif
 +
 +/* wasm_yield() from task context; SMP: flushes do not wait for it (tlb.c). */
 +#ifdef CONFIG_SMP
@@ -10679,7 +10686,7 @@ diff --git a/arch/wasm/mm/fault.c b/arch/wasm/mm/fault.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/mm/fault.c
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,486 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Page faults and user memory access.
@@ -10910,6 +10917,91 @@ new file mode 100644
 +/* ---------------------------------------------------------------------- */
 +
 +/*
++ * Per-CPU direct-mapped cache for kw_user_addr(), avoiding the 4-level
++ * software page-table walk on repeated user accesses to hot pages.
++ * Coherent with the same TLB invalidation points that keep kwemu's TLB
++ * coherent (switch_mm, kw_flush_local / flush_tlb_*, kw_yield_to_host,
++ * kw_mm_release, and kw_flush_later's jit_busy deferred flush).
++ *
++ * A 12-bit generation (1..4095) is packed into the low page-offset bits of
++ * each slot's virtual page tag, keeping slots 16 bytes while making
++ * whole-cache invalidation a single store (mm = NULL; gen++ on next fill).
++ */
++#define KW_UCACHE_BITS		3
++#define KW_UCACHE_SIZE		(1U << KW_UCACHE_BITS)
++#define KW_UCACHE_READ		1UL
++#define KW_UCACHE_WRITE		2UL
++
++struct kw_ucache_slot {
++	unsigned long tag;	/* va_page | gen (gen in 1..4095; 0 = invalid) */
++	unsigned long host;	/* host_page | KW_UCACHE_READ | KW_UCACHE_WRITE */
++};
++
++struct kw_ucache {
++	struct mm_struct *mm;	/* NULL when invalidated */
++	unsigned long gen;
++	struct kw_ucache_slot slot[KW_UCACHE_SIZE];
++} ____cacheline_aligned;
++
++static DEFINE_PER_CPU(struct kw_ucache, kw_ucache_pcpu);
++
++static inline void kw_ucache_bump_gen(struct kw_ucache *uc)
++{
++	unsigned long next = uc->gen + 1;
++
++	if (unlikely(next & PAGE_MASK)) {
++		memset(uc->slot, 0, sizeof(uc->slot));
++		next = 1;
++	}
++	uc->gen = next;
++}
++
++void kw_uaccess_flush_all(void)
++{
++	struct kw_ucache *uc = this_cpu_ptr(&kw_ucache_pcpu);
++
++	if (READ_ONCE(uc->mm))
++		WRITE_ONCE(uc->mm, NULL);
++}
++
++#ifdef CONFIG_SMP
++/*
++ * Remote invalidation used by kw_flush_later() when @cpu is inside a JIT
++ * compile (jit_busy == 1) and skipped the shootdown IPI: clearing mm before
++ * the Dekker smp_mb() guarantees @cpu's next kw_user_addr() misses and bumps
++ * its generation once kwemu clears jit_busy with a full barrier.
++ */
++void kw_uaccess_flush_cpu(int cpu)
++{
++	WRITE_ONCE(per_cpu(kw_ucache_pcpu, cpu).mm, NULL);
++}
++#endif
++
++void kw_uaccess_flush_range(unsigned long start, unsigned long end)
++{
++	struct kw_ucache *uc = this_cpu_ptr(&kw_ucache_pcpu);
++	unsigned long addr, gen;
++
++	if (!READ_ONCE(uc->mm))
++		return;
++	start &= PAGE_MASK;
++	if (!end || end <= start ||
++	    ((PAGE_ALIGN(end) - start) >> PAGE_SHIFT) >= KW_UCACHE_SIZE) {
++		WRITE_ONCE(uc->mm, NULL);
++		return;
++	}
++	end = PAGE_ALIGN(end);
++	gen = uc->gen;
++	for (addr = start; addr < end; addr += PAGE_SIZE) {
++		struct kw_ucache_slot *s =
++			&uc->slot[(addr >> PAGE_SHIFT) & (KW_UCACHE_SIZE - 1)];
++
++		if (s->tag == (addr | gen))
++			s->tag = 0;
++	}
++}
++
++/*
 + * The kernel address of @len bytes (within one page) at user @uaddr, faulted
 + * in. SMP: valid until the caller's next poll point (an interrupt enable,
 + * cpu_relax(), idle), which the copies below do not reach: a CPU that
@@ -10920,7 +11012,11 @@ new file mode 100644
 +void *kw_user_addr(const void __user *uaddr, size_t len, bool write)
 +{
 +	unsigned long addr = (unsigned long)uaddr;
++	unsigned long page = addr & PAGE_MASK;
++	unsigned int idx = (page >> PAGE_SHIFT) & (KW_UCACHE_SIZE - 1);
++	unsigned long need_bit = write ? KW_UCACHE_WRITE : KW_UCACHE_READ;
 +	struct mm_struct *mm = current->mm;
++	struct kw_ucache *uc;
 +	int rounds = 0, code;
 +
 +	/*
@@ -10941,6 +11037,14 @@ new file mode 100644
 +	if (!mm || addr >= TASK_SIZE || TASK_SIZE - addr < len)
 +		return NULL;
 +
++	uc = this_cpu_ptr(&kw_ucache_pcpu);
++	if (likely(READ_ONCE(uc->mm) == mm)) {
++		struct kw_ucache_slot *s = &uc->slot[idx];
++
++		if (likely(s->tag == (page | uc->gen) && (s->host & need_bit)))
++			return (void *)((s->host & PAGE_MASK) | (addr & ~PAGE_MASK));
++	}
++
 +	for (;;) {
 +		pte_t *ptep = kw_walk(mm, addr);
 +		unsigned long v = ptep ? pte_val(READ_ONCE(*ptep)) : 0;
@@ -10950,15 +11054,37 @@ new file mode 100644
 +		if ((v & need) == need) {
 +			unsigned long ad = _PAGE_ACCESSED |
 +					   (write ? _PAGE_DIRTY : 0);
++			unsigned long host_page;
 +
 +			if ((v & ad) != ad) {
 +				if (!kw_set_ad(ptep, v, ad))
 +					continue;	/* changed under us: walk again */
-+				kw_flush_tlb_range(wasm_kw_cpu, addr & PAGE_MASK,
-+						   (addr & PAGE_MASK) + PAGE_SIZE);
++				v |= ad;
++				kw_flush_tlb_range(wasm_kw_cpu, page,
++						   page + PAGE_SIZE);
 +			}
-+			return (void *)((__page_val_to_pfn(v) << PAGE_SHIFT) |
-+					(addr & ~PAGE_MASK));
++			host_page = __page_val_to_pfn(v) << PAGE_SHIFT;
++			if (likely(kw_is_loaded_mm(mm))) {
++				struct kw_ucache_slot *s;
++				unsigned long bits = 0;
++
++				if ((v & (_PAGE_READ | _PAGE_ACCESSED)) ==
++				    (_PAGE_READ | _PAGE_ACCESSED))
++					bits |= KW_UCACHE_READ;
++				if ((v & (_PAGE_WRITE | _PAGE_DIRTY)) ==
++				    (_PAGE_WRITE | _PAGE_DIRTY))
++					bits |= KW_UCACHE_WRITE;
++				/* Re-read current CPU's cache in case a fault migrated us. */
++				uc = this_cpu_ptr(&kw_ucache_pcpu);
++				if (READ_ONCE(uc->mm) != mm) {
++					kw_ucache_bump_gen(uc);
++					WRITE_ONCE(uc->mm, mm);
++				}
++				s = &uc->slot[idx];
++				s->tag = page | uc->gen;
++				s->host = host_page | bits;
++			}
++			return (void *)(host_page | (addr & ~PAGE_MASK));
 +		}
 +
 +		if (faulthandler_disabled())
@@ -11171,7 +11297,7 @@ diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/mm/tlb.c
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,420 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * The kwemu software CPU: one per kernel CPU. Its translation cache plays
@@ -11216,6 +11342,11 @@ new file mode 100644
 +/* The mm whose page table the emulator currently walks. */
 +static struct mm_struct *kw_loaded_mm;
 +#endif
++
++bool kw_is_loaded_mm(struct mm_struct *mm)
++{
++	return mm == kw_loaded_mm;
++}
 +
 +static int __init kw_cpu_setup(void)
 +{
@@ -11297,6 +11428,7 @@ new file mode 100644
 +		smp_mb();
 +		if (this_cpu_read(kw_tlb_stale)) {
 +			this_cpu_write(kw_tlb_stale, 0);
++			kw_uaccess_flush_all();
 +			kw_flush_tlb_all(wasm_kw_cpu);
 +		}
 +	}
@@ -11313,6 +11445,7 @@ new file mode 100644
 +			smp_mb();
 +			if (this_cpu_read(kw_tlb_stale)) {
 +				this_cpu_write(kw_tlb_stale, 0);
++				kw_uaccess_flush_all();
 +				kw_flush_tlb_all(wasm_kw_cpu);
 +			}
 +		}
@@ -11334,9 +11467,11 @@ new file mode 100644
 +	 * it stays cached here.
 +	 */
 +	cpumask_set_cpu(smp_processor_id(), mm_cpumask(next));
++	kw_uaccess_flush_all();
 +	kw_set_pgd(wasm_kw_cpu, __pa(next->pgd));
 +	cpumask_clear_cpu(smp_processor_id(), mm_cpumask(kw_loaded_mm));
 +#else
++	kw_uaccess_flush_all();
 +	kw_set_pgd(wasm_kw_cpu, __pa(next->pgd));
 +#endif
 +	kw_loaded_mm = next;
@@ -11354,10 +11489,13 @@ new file mode 100644
 +
 +	if (f->mm && f->mm != kw_loaded_mm)
 +		return;
-+	if (f->end)
++	if (f->end) {
++		kw_uaccess_flush_range(f->start, f->end);
 +		kw_flush_tlb_range(wasm_kw_cpu, f->start, f->end);
-+	else
++	} else {
++		kw_uaccess_flush_all();
 +		kw_flush_tlb_all(wasm_kw_cpu);
++	}
 +}
 +
 +/*
@@ -11387,6 +11525,7 @@ new file mode 100644
 +	}
 +	if (READ_ONCE(k->jit_busy)) {
 +		WRITE_ONCE(k->flush_all, 1);
++		kw_uaccess_flush_cpu(cpu);
 +		smp_mb();
 +		if (smp_load_acquire(&k->jit_busy))
 +			return true;
@@ -11496,27 +11635,35 @@ new file mode 100644
 +#else
 +void flush_tlb_all(void)
 +{
++	kw_uaccess_flush_all();
 +	kw_flush_tlb_all(wasm_kw_cpu);
 +}
 +
 +void flush_tlb_mm(struct mm_struct *mm)
 +{
-+	if (mm == kw_loaded_mm)
++	if (mm == kw_loaded_mm) {
++		kw_uaccess_flush_all();
 +		kw_flush_tlb_all(wasm_kw_cpu);
++	}
 +}
 +
 +void flush_tlb_page(struct vm_area_struct *vma, unsigned long addr)
 +{
-+	if (vma->vm_mm == kw_loaded_mm)
++	if (vma->vm_mm == kw_loaded_mm) {
++		kw_uaccess_flush_range(addr & PAGE_MASK,
++				       (addr & PAGE_MASK) + PAGE_SIZE);
 +		kw_flush_tlb_range(wasm_kw_cpu, addr & PAGE_MASK,
 +				   (addr & PAGE_MASK) + PAGE_SIZE);
++	}
 +}
 +
 +void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 +		     unsigned long end)
 +{
-+	if (vma->vm_mm == kw_loaded_mm)
++	if (vma->vm_mm == kw_loaded_mm) {
++		kw_uaccess_flush_range(start, end);
 +		kw_flush_tlb_range(wasm_kw_cpu, start, end);
++	}
 +}
 +
 +void update_mmu_cache_range(struct vm_fault *vmf, struct vm_area_struct *vma,
@@ -11555,6 +11702,7 @@ new file mode 100644
 +	int self = get_cpu();
 +
 +	if (mm == kw_loaded_mm) {
++		kw_uaccess_flush_all();
 +		kw_set_pgd(wasm_kw_cpu, __pa(swapper_pg_dir));
 +		cpumask_clear_cpu(self, mm_cpumask(mm));
 +		kw_loaded_mm = &init_mm;
@@ -11564,6 +11712,7 @@ new file mode 100644
 +	put_cpu();
 +#else
 +	if (mm == kw_loaded_mm) {
++		kw_uaccess_flush_all();
 +		kw_set_pgd(wasm_kw_cpu, __pa(swapper_pg_dir));
 +		kw_loaded_mm = &init_mm;
 +	}
