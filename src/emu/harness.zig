@@ -105,7 +105,7 @@ pub const Machine = struct {
 
     pub fn init(host: Host, opt: Options, mem: []align(4096) u8, cpu_block: *align(8) [kw.KW_CPU_SIZE]u8) Machine {
         var m: Machine = .{ .host = host, .opt = opt, .mem = mem, .cpu = @ptrCast(cpu_block) };
-        kw.kw_cpu_init(m.cpu);
+        kw.kw_cpu_init(m.cpu, kw.KW_CPU_SIZE);
         m.cpu.phys_base = @intFromPtr(mem.ptr) -% pa_base;
         m.root = m.allocFrame();
         kw.kw_set_pgd(m.cpu, m.root);

@@ -54,6 +54,8 @@ export interface WorkerBootSpec {
 	jit?: boolean;
 	/** CreateKernelOptions.aslr: `kw.aslr=1` on the command line. */
 	aslr?: boolean;
+	/** CreateKernelOptions.codeCacheMiB: `kw.cache=` on the command line. */
+	codeCacheMiB?: number;
 	/** CPUs for an SMP kernel (CreateKernelOptions.cpus); the worker starts their threads itself. */
 	cpus?: number;
 	consoleSize?: { cols: number; rows: number };

@@ -510,9 +510,8 @@ test "a64 jit: a run of grouped .4s FP ops behind the FP entry check matches the
 
 /// Bytes of the modules `m`'s CPU has installed.
 fn moduleBytes(m: *Machine) u64 {
-    const st = jitStats(m);
     var n: u64 = 0;
-    for (st.owner, st.size) |o, z| n += if (o != 0) z else 0;
+    for (jc.pool(m.cpu)) |e| n += if (e.owner != 0) e.size else 0;
     return n;
 }
 
@@ -1018,9 +1017,9 @@ test "a64 jit: a region whose grown module the host refuses keeps its code, clos
     try t.expectEqual(@as(u64, 1), st.exit_grows);
     try t.expectEqual(@as(u64, 1), st.frees);
     for ([_]u64{ 0x10000, 0x20000 }) |pc| {
-        const set = kwemu.blockSet(pc);
+        const set = ms[0].cpu.blockSet(pc);
         var found = false;
-        for (ms[0].cpu.priv.blocks[set..][0..kwemu.block_ways]) |*x| {
+        for (ms[0].cpu.blocks()[set..][0..kwemu.block_ways]) |*x| {
             if (x.pc == pc) found = x.jx.st >= jc.compiled;
         }
         try t.expect(found);
@@ -1103,6 +1102,41 @@ test "a64 jit: nursery resets and the tenured ring keep running the right code" 
     }
 }
 
+test "a64 jit: the largest struct kw_cpu runs and compiles like the default one" {
+    // One machine at a time: the slot pool is the wasm instance's.
+    var regs: [2]mach.Regs = undefined;
+    var compiles: [2]u64 = .{ 0, 0 };
+    for ([_]usize{ kwemu.cpu_size, kwemu.cpu_size_max }, 0..) |cpu_size, i| {
+        var m = try Machine.initCpuSize(t.allocator, 2 << 20, cpu_size);
+        defer m.deinit();
+        chainProgram(&m, 6);
+        try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(1 << 30));
+        regs[i] = m.regs;
+        if (jc.enabled) compiles[i] = jitStats(&m).compiles;
+        if (cpu_size == kwemu.cpu_size) continue;
+        try t.expectEqual(@as(usize, 1 << 16), m.cpu.blocks().len);
+        if (!jc.enabled) continue;
+        try t.expectEqual(jc.npool_max, jc.pool(m.cpu).len);
+        // A region names its members in 16 bits: the last block stays empty.
+        const last_set = m.cpu.blocks()[m.cpu.blocks().len - kwemu.block_ways ..][0..kwemu.block_ways];
+        for (0..kwemu.block_ways) |alt| try t.expect(jc.victim(m.cpu, last_set, @intCast(alt)) != kwemu.block_ways - 1);
+        // The same when every way that has a name holds a compiled block.
+        for (last_set[0 .. kwemu.block_ways - 1], 0..) |*way, k| {
+            way.pc = 0x1000 + 4 * k;
+            way.jx.st = jc.compiled;
+        }
+        for (0..kwemu.block_ways) |alt| try t.expect(jc.victim(m.cpu, last_set, @intCast(alt)) != kwemu.block_ways - 1);
+        for (last_set) |*way| {
+            way.pc = std.math.maxInt(u64);
+            way.jx.st = jc.never;
+        }
+    }
+    try t.expect(std.mem.eql(u8, std.mem.asBytes(&regs[0]), std.mem.asBytes(&regs[1])));
+    try t.expectEqual(@as(u64, 6 * 19 * chain_adds), regs[1].x[3]);
+    try t.expectEqual(compiles[0], compiles[1]);
+    if (jc.enabled) try t.expect(compiles[1] > 0);
+}
+
 test "a64 jit: a block decoded again after a nursery reset goes on counting" {
     if (!jc.enabled) return error.SkipZigTest;
     var m = try Machine.init(t.allocator);
@@ -1114,8 +1148,8 @@ test "a64 jit: a block decoded again after a nursery reset goes on counting" {
     // The first chain page (one block) ran 5 times, each pass decoded anew
     // after a reset: 5 passes charged in all, not just the last pass.
     const pc: u64 = 0x40000;
-    const set = kwemu.blockSet(pc);
-    const blk = for (m.cpu.priv.blocks[set..][0..kwemu.block_ways]) |*x| {
+    const set = m.cpu.blockSet(pc);
+    const blk = for (m.cpu.blocks()[set..][0..kwemu.block_ways]) |*x| {
         if (x.pc == pc) break x;
     } else return error.TestUnexpectedResult;
     try t.expectEqual(@as(u32, 1000 - 5 * (chain_adds + 1)), blk.jx.st);
@@ -2576,7 +2610,7 @@ test "a64 jit: scalar fused FMADD at FP level 1: overflow, underflow, inexact ze
 }
 
 fn blockAt(m: *Machine, pc: u64) ?*kwemu.Block {
-    for (&m.cpu.priv.blocks) |*blk| if (blk.pc == pc and blk.n != 0) return blk;
+    for (m.cpu.blocks()) |*blk| if (blk.pc == pc and blk.n != 0) return blk;
     return null;
 }
 

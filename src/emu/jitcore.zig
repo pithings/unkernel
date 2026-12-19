@@ -38,7 +38,7 @@
 //!   kw_host_jit_free(slot: u32)
 //!       Put the slot's original function back and drop the module.
 //!
-//! Slots: kwemu owns `npool` stub functions; their table indices are the
+//! Slots: kwemu owns `npool_max` stub functions; their table indices are the
 //! slots. A stub returns "handed back at op 0", so a slot whose code is not
 //! installed is harmless. The table never grows.
 //!
@@ -71,8 +71,14 @@ const Block = kwemu.Block;
 
 pub const enabled = options.jit and builtin.cpu.arch == .wasm64;
 
-/// Table slots (stub functions) owned by kwemu.
-pub const npool = 1024;
+/// Pool entries of the default `struct kw_cpu`, and the most a larger one has
+/// (kwemu.zig `Layout`): kwemu owns that many table slots (stub functions).
+pub const npool_default: u32 = 1024;
+pub const npool_max = kwemu.Layout.of(kwemu.cpu_size_max).npool;
+/// A region names its members as block index + 1 in 16 bits
+/// (`PoolEntry.members`), so the block with this index, the last one of the
+/// largest block table, has no name: `victim` leaves it empty.
+pub const nameless_block = std.math.maxInt(u16);
 /// 2-way set-associative transfer cache for chained inter-module exits (`chainOut`).
 pub const xfer_sets = 1024;
 pub const xfer_ways = 2;
@@ -293,7 +299,7 @@ pub const State = if (enabled) extern struct {
     zero: u32,
     /// Written by the stubs (their distinct side effect).
     last_stub: u32,
-    /// Clock hand over `owner`.
+    /// Clock hand over the pool entries.
     hand: u32,
     /// Largest module emitted so far (bytes).
     max_bytes: u32,
@@ -303,8 +309,6 @@ pub const State = if (enabled) extern struct {
     /// KiB of the region's module, after which that block joins the region
     /// (`noteHot`; -Dkwemu-jit-grow, tests change it).
     grow_threshold: u32,
-    /// The lowest table index of the pool's stubs (`askHost`).
-    slot_base: u32,
     /// Pool entry of the module that runs (or ran last): set by `enter` and
     /// by chained entries (`chainOut`), read by `noteExit`.
     cur_slot: u32,
@@ -312,8 +316,6 @@ pub const State = if (enabled) extern struct {
     xfer_log_n: u32,
     /// cap_chain is usable: compiled code enters other modules itself.
     chain: bool,
-    /// Per pool entry: its table index - slot_base.
-    slot_off: [npool]u16,
     /// Sets written into `xfer` since the last `clearXfer`.
     xfer_log: [xfer_log_cap]u16,
     /// 2-way MRU transfer cache for chained exits (keyed by target pc).
@@ -343,20 +345,6 @@ pub const State = if (enabled) extern struct {
     /// Blocks whose first op is not supported.
     skips: u64,
     evictions: u64,
-    /// Block index + 1 per pool entry, 0 = free.
-    owner: [npool]u32,
-    /// Per pool entry: block index + 1 of each region member (0: none).
-    /// A member that was re-decoded since is dead: its `st` no longer
-    /// names this entry, and the region's code never enters it again.
-    members: [npool][max_members]u16,
-    /// Per pool entry: the low 16 bits of each member's `op` when it was
-    /// compiled (its code is that decode; see `noteHot`).
-    member_op: [npool][max_members]u16,
-    /// Per pool entry: virtual page of the region (of the block it was
-    /// first compiled for); | page_closed when it takes no further members.
-    page: [npool]u64,
-    /// Per pool entry: module size in bytes.
-    size: [npool]u16,
     /// AES tables the compiled AES ops read cpu-relative (`AesTab`;
     /// A64's AESE/AESD/AESMC/AESIMC).
     aes: AesTab,
@@ -371,9 +359,6 @@ pub const State = if (enabled) extern struct {
     /// Set by a failed FP check before it hands an op back; `fpHandBack`
     /// clears it.
     fp_flag: u32,
-    /// FP level per pool entry (0: each op guarded) and its failed checks.
-    fp_level: [npool]u8,
-    fp_miss: [npool]u8,
     /// `~pc & ~3 | level`, the highest level of a block whose module failed
     /// its checks (`fpCap`; 0: empty).
     fp_cap: [fp_caps]u64,
@@ -390,15 +375,40 @@ pub const State = if (enabled) extern struct {
     /// Set before a hand-back that the page windows caused, read by
     /// `ivHandBack`.
     iv_flag: u32,
-    /// Per pool entry: the ops (bit k: op k) of a self-loop left without
-    /// windows below `iv_trip_min` that windows would take (`ivHandBack`).
-    iv_sites: [npool]u64,
-    /// Per pool entry: page-window hand-backs, and hand-backs at `iv_sites`
-    /// (`ivHandBack`).
-    iv_miss: [npool]u8,
-    iv_up: [npool]u8,
     buf: [buf_size]u8,
 } else extern struct {};
+
+/// One pool entry: a table slot and the region compiled into it. The entries
+/// lie after `Cpu` (kwemu.zig `Layout`).
+pub const PoolEntry = if (enabled) extern struct {
+    /// Virtual page of the region (of the block it was first compiled
+    /// for); | page_closed when it takes no further members.
+    page: u64,
+    /// The ops (bit k: op k) of a self-loop left without windows below
+    /// `iv_trip_min` that windows would take (`ivHandBack`).
+    iv_sites: u64,
+    /// Block index + 1, 0 = free.
+    owner: u32,
+    /// Module size in bytes.
+    size: u16,
+    /// FP level (0: each op guarded) and its failed checks (`fpHandBack`).
+    fp_level: u8,
+    fp_miss: u8,
+    /// Page-window hand-backs, and hand-backs at `iv_sites` (`ivHandBack`).
+    iv_miss: u8,
+    iv_up: u8,
+    /// Block index + 1 of each region member (0: none). A member that was
+    /// re-decoded since is dead: its `st` no longer names this entry, and
+    /// the region's code never enters it again.
+    members: [max_members]u16,
+    /// The low 16 bits of each member's `op` when it was compiled (its
+    /// code is that decode; see `noteHot`).
+    member_op: [max_members]u16,
+} else extern struct {};
+
+pub inline fn pool(cpu: *const Cpu) []PoolEntry {
+    return @as([*]PoolEntry, @ptrFromInt(@intFromPtr(cpu) + cpu.priv.lay.pool))[0..cpu.priv.lay.npool];
+}
 
 /// Room for the `Emit` of the module being emitted (`newEmit`), the last
 /// field of struct kw_cpu's private part (kwemu.zig `Priv.emit`), so that no
@@ -448,24 +458,25 @@ fn Stub(comptime id: u32) type {
     };
 }
 
-/// The stubs; pool entry i lives in table slot @intFromPtr(pool[i]).
-const pool: [npool]JitFn = blk: {
-    @setEvalBranchQuota(20 * npool);
-    var p: [npool]JitFn = undefined;
-    for (0..npool) |i| p[i] = &Stub(i).f;
+/// The stubs; pool entry i lives in table slot @intFromPtr(stubs[i]).
+const stubs: [npool_max]JitFn = blk: {
+    @setEvalBranchQuota(20 * npool_max);
+    var p: [npool_max]JitFn = undefined;
+    for (0..npool_max) |i| p[i] = &Stub(i).f;
     break :blk p;
 };
 
 inline fn tableSlot(i: usize) u32 {
-    return @intCast(@intFromPtr(pool[i]));
+    return @intCast(@intFromPtr(stubs[i]));
 }
 
 fn blockIndex(cpu: *Cpu, b: *const Block) u32 {
-    return @intCast((@intFromPtr(b) - @intFromPtr(&cpu.priv.blocks)) / @sizeOf(Block));
+    return @intCast((@intFromPtr(b) - @intFromPtr(cpu.blocks().ptr)) / @sizeOf(Block));
 }
 
 /// Ask the host what it offers and set the compile threshold from it.
-fn askHost(st: *State) void {
+fn askHost(cpu: *Cpu) void {
+    const st = &cpu.priv.jit;
     st.caps = kw_host_jit_caps();
     table_ok = st.caps & cap_available != 0 and st.caps & cap_table != 0;
     simd_ok = st.caps & cap_available != 0 and st.caps & cap_simd != 0;
@@ -476,18 +487,11 @@ fn askHost(st: *State) void {
         1
     else
         std.math.clamp(options.jit_threshold, 1, ref_bit - 1);
-    // Compiled code finds pool entry i's table index as slot_base +
-    // slot_off[i] (the linker places the stubs in no particular order).
-    var lo: u32 = std.math.maxInt(u32);
+    // A chained exit names a pool entry's table index in 16 bits (`enter`;
+    // the linker places the stubs in no particular order).
     var hi: u32 = 0;
-    for (0..npool) |i| {
-        lo = @min(lo, tableSlot(i));
-        hi = @max(hi, tableSlot(i));
-    }
-    st.slot_base = lo;
-    const fits = hi - lo <= std.math.maxInt(u16);
-    const off: *volatile [npool]u16 = &st.slot_off;
-    for (0..npool) |i| off[i] = if (fits) @intCast(tableSlot(i) - lo) else 0;
+    for (0..cpu.priv.lay.npool) |i| hi = @max(hi, tableSlot(i));
+    const fits = hi <= std.math.maxInt(u16);
     st.chain = fits and st.caps & cap_available != 0 and st.caps & cap_chain != 0 and st.caps & cap_tail != 0 and st.caps & cap_table != 0;
 }
 
@@ -507,19 +511,18 @@ pub fn costShift(st: *State, r: i32) void {
 pub fn forgetHost(cpu: *Cpu) void {
     const st = &cpu.priv.jit;
     // Volatile stores: no memset import in the wasm object.
-    const owner: *volatile [npool]u32 = &st.owner;
-    const members: *volatile [npool][max_members]u16 = &st.members;
-    for (0..npool) |i| {
-        owner[i] = 0;
-        for (0..max_members) |j| members[i][j] = 0;
+    const entries: []volatile PoolEntry = pool(cpu);
+    for (entries) |*e| {
+        e.owner = 0;
+        for (0..max_members) |j| e.members[j] = 0;
     }
     // No block may name a slot any more: re-decoding one would free it.
-    const bs: [*]volatile Block = &cpu.priv.blocks;
-    for (0..cpu.priv.blocks.len) |i| {
-        bs[i].jx.st = never;
-        bs[i].jx.hits = 0;
+    const bs: []volatile Block = cpu.blocks();
+    for (bs) |*b| {
+        b.jx.st = never;
+        b.jx.hits = 0;
     }
-    askHost(st);
+    askHost(cpu);
     st.xfer_log_n = xfer_log_cap + 1;
     clearXfer(cpu);
 }
@@ -576,7 +579,7 @@ inline fn dropXfer(cpu: *Cpu, pc: u64) void {
 /// Called by kw_cpu_init after the block has been zeroed.
 pub fn init(cpu: *Cpu) void {
     const st = &cpu.priv.jit;
-    askHost(st);
+    askHost(cpu);
     st.xfer_log_n = xfer_log_cap + 1;
     clearXfer(cpu);
     st.region_max = max_members;
@@ -612,6 +615,11 @@ pub inline fn newBlock(cpu: *Cpu) BlockState {
     return .{ .st = cpu.priv.jit.threshold };
 }
 
+/// Whether b is the block no region can name (`nameless_block`).
+inline fn nameless(cpu: *const Cpu, b: *const Block) bool {
+    return @intFromPtr(b) - @intFromPtr(cpu) == blocks_off + nameless_block * @sizeOf(Block);
+}
+
 /// Block-table replacement (kwemu lookupSlow): of a set's ways, the one
 /// with less to lose: an empty way, else the one with least countdown
 /// progress (compiled counts as more than any); `alt` breaks ties by rotating
@@ -625,6 +633,7 @@ pub fn victim(cpu: *Cpu, ways: *[kwemu.block_ways]Block, alt: u8) usize {
     var any_compiled = false;
     for (0..kwemu.block_ways) |k| {
         const i = (start + k) & (kwemu.block_ways - 1);
+        if (nameless(cpu, &ways[i])) continue;
         const h = heatOf(cpu, &ways[i]);
         if (h == std.math.maxInt(u32)) any_compiled = true;
         if (h < min_h) {
@@ -634,7 +643,7 @@ pub fn victim(cpu: *Cpu, ways: *[kwemu.block_ways]Block, alt: u8) usize {
     }
     if (min_h == std.math.maxInt(u32)) {
         if (kwemu.stats_on) kwemu.gx(cpu, kwemu.Gx.v_both_compiled, 1);
-        return start;
+        return if (nameless(cpu, &ways[start])) start ^ 1 else start;
     }
     if (ways[w].pc == std.math.maxInt(u64)) return w; // empty way: not an eviction
     if (kwemu.stats_on and any_compiled and min_h != 0) {
@@ -687,9 +696,9 @@ const Why = enum(u8) { grow, exit_grow, clock, ring, other };
 fn freeSlot(cpu: *Cpu, i: usize, why: Why) void {
     const st = &cpu.priv.jit;
     jx(cpu, Jx.free_why + @intFromEnum(why), 1);
-    for (&st.members[i]) |*m| {
+    for (&pool(cpu)[i].members) |*m| {
         if (m.* == 0) continue;
-        const b = &cpu.priv.blocks[m.* - 1];
+        const b = &cpu.blocks()[m.* - 1];
         if (slotOf(b) == i + 1) {
             dropXfer(cpu, b.pc);
             b.jx.st = st.threshold; // recompiled when hot again
@@ -697,7 +706,7 @@ fn freeSlot(cpu: *Cpu, i: usize, why: Why) void {
         }
         m.* = 0;
     }
-    st.owner[i] = 0;
+    pool(cpu)[i].owner = 0;
     kw_host_jit_free(tableSlot(i));
     st.frees += 1;
 }
@@ -725,16 +734,16 @@ noinline fn dropMember(cpu: *Cpu, b: *Block, why: Why) void {
     const i = b.jx.st & slot_mask;
     const me: u16 = @intCast(blockIndex(cpu, b) + 1);
     b.jx.st = never;
-    for (cpu.priv.jit.members[i]) |m| {
-        if (m != 0 and m != me and slotOf(&cpu.priv.blocks[m - 1]) == i + 1) return;
+    for (pool(cpu)[i].members) |m| {
+        if (m != 0 and m != me and slotOf(&cpu.blocks()[m - 1]) == i + 1) return;
     }
     freeSlot(cpu, i, why);
 }
 
 /// Free every slot in use (cache reset).
 pub fn releaseAll(cpu: *Cpu) void {
-    for (0..npool) |i| {
-        if (cpu.priv.jit.owner[i] != 0) freeSlot(cpu, i, .other);
+    for (pool(cpu), 0..) |e, i| {
+        if (e.owner != 0) freeSlot(cpu, i, .other);
     }
 }
 
@@ -742,9 +751,9 @@ pub fn releaseAll(cpu: *Cpu) void {
 /// since the last sweep; clears the referenced bits.
 fn referenced(cpu: *Cpu, i: usize) bool {
     var any = false;
-    for (cpu.priv.jit.members[i]) |m| {
+    for (pool(cpu)[i].members) |m| {
         if (m == 0) continue;
-        const b = &cpu.priv.blocks[m - 1];
+        const b = &cpu.blocks()[m - 1];
         if (slotOf(b) == i + 1 and b.jx.st & ref_bit != 0) {
             b.jx.st &= ~ref_bit;
             any = true;
@@ -759,10 +768,10 @@ fn allocSlot(cpu: *Cpu) usize {
     var tries: usize = 0;
     while (true) : (tries += 1) {
         const i = st.hand;
-        st.hand = (i + 1) % npool;
-        const o = st.owner[i];
+        st.hand = (i + 1) % cpu.priv.lay.npool;
+        const o = pool(cpu)[i].owner;
         if (o == 0) return i;
-        if (referenced(cpu, i) and tries < 2 * npool) continue; // second chance
+        if (referenced(cpu, i) and tries < 2 * cpu.priv.lay.npool) continue; // second chance
         freeSlot(cpu, i, .clock);
         st.evictions += 1;
         return i;
@@ -826,7 +835,7 @@ pub noinline fn enter(cpu: *Cpu, b: *Block, x: [*]u64, jl: u64) u64 {
     b.jx.st = s | ref_bit; // referenced (clock)
     const slot = s & slot_mask;
     const st = &cpu.priv.jit;
-    const tidx: u64 = @as(u64, st.slot_base) + st.slot_off[slot];
+    const tidx: u64 = tableSlot(slot);
     const boff: u64 = @intFromPtr(b) - @intFromPtr(cpu);
     if (tidx < (1 << 16) and boff < (1 << 24) and b.ninsn < 256) {
         const info = boff | (@as(u64, b.ninsn) << 24) | (@as(u64, slot) << 32) | (tidx << 48);
@@ -852,7 +861,7 @@ pub noinline fn enter(cpu: *Cpu, b: *Block, x: [*]u64, jl: u64) u64 {
     st.cur = @intFromPtr(b);
     st.cur_slot = slot;
     const irqp: u64 = if (cpu.irq_pending) |p| @intFromPtr(p) else @intFromPtr(&st.zero);
-    return pool[slot](@intFromPtr(x), @intFromPtr(cpu), irqp, jl);
+    return stubs[slot](@intFromPtr(x), @intFromPtr(cpu), irqp, jl);
 }
 
 /// Pool entry of the module whose code returned from `enter` (the entered
@@ -888,13 +897,13 @@ pub fn fpHandBack(cpu: *Cpu, s: u32) bool {
     const st = &cpu.priv.jit;
     if (st.fp_flag == 0) return false;
     st.fp_flag = 0;
-    if (st.owner[s] == 0 or st.fp_level[s] == 0) return true;
-    st.fp_miss[s] += 1;
-    if (st.fp_miss[s] < fp_miss_limit) return true;
-    const lower = st.fp_level[s] - 1;
-    for (st.members[s], st.member_op[s]) |m, o| {
+    if (pool(cpu)[s].owner == 0 or pool(cpu)[s].fp_level == 0) return true;
+    pool(cpu)[s].fp_miss += 1;
+    if (pool(cpu)[s].fp_miss < fp_miss_limit) return true;
+    const lower = pool(cpu)[s].fp_level - 1;
+    for (pool(cpu)[s].members, pool(cpu)[s].member_op) |m, o| {
         if (m == 0) continue;
-        const b = &cpu.priv.blocks[m - 1];
+        const b = &cpu.blocks()[m - 1];
         if (@as(u16, @truncate(b.op)) != o) continue; // the table entry holds another block now
         st.fp_cap[fpCapIdx(b.pc)] = (~b.pc & ~@as(u64, 3)) | @min(lower, fpCap(cpu, b.pc));
     }
@@ -922,17 +931,17 @@ pub fn ivHandBack(cpu: *Cpu, s: u32, b: *const Block, code: u32, fp: bool) void 
     st.fill_key = 0;
     // Only a self-loop's own module counts (a region's guest copy of the
     // loop hands its misses back, A64 mem.zig `loopHead`).
-    if (fp or st.owner[s] == 0 or slotOf(b) != s + 1) return;
+    if (fp or pool(cpu)[s].owner == 0 or slotOf(b) != s + 1) return;
     if (window) {
-        st.iv_miss[s] +|= 1;
-        if (st.iv_miss[s] < iv_miss_limit) return;
+        pool(cpu)[s].iv_miss +|= 1;
+        if (pool(cpu)[s].iv_miss < iv_miss_limit) return;
         ivEntry(st, b.pc).* = ivKey(b.pc) | iv_no | (ivFields(st, b.pc) & iv_passes);
         freeSlot(cpu, s, .other);
         return;
     }
-    if (st.iv_sites[s] >> @intCast(code) & 1 == 0) return;
-    st.iv_up[s] +|= 1;
-    if (st.iv_up[s] < iv_up_limit) return;
+    if (pool(cpu)[s].iv_sites >> @intCast(code) & 1 == 0) return;
+    pool(cpu)[s].iv_up +|= 1;
+    if (pool(cpu)[s].iv_up < iv_up_limit) return;
     ivEntry(st, b.pc).* = ivKey(b.pc) | iv_force | (ivFields(st, b.pc) & iv_passes);
     freeSlot(cpu, s, .other);
 }
@@ -1196,7 +1205,7 @@ pub const tlb_w_off = priv_off + @offsetOf(@FieldType(Cpu, "priv"), "tlb_w");
 /// Data-TLB index mask applied to va >> 8: (entries - 1) * 16-byte entries.
 const dtlb_mask: u64 = (@typeInfo(@FieldType(@FieldType(Cpu, "priv"), "tlb_r")).array.len - 1) << 4;
 
-const blocks_off = priv_off + @offsetOf(@FieldType(Cpu, "priv"), "blocks");
+const blocks_off = kwemu.Layout.blocks;
 const tlb_x_off = priv_off + @offsetOf(@FieldType(Cpu, "priv"), "tlb_x");
 const XTlb = @typeInfo(@FieldType(@FieldType(Cpu, "priv"), "tlb_x")).array.child;
 /// Exec-TLB sets (2 ways each).
@@ -1285,7 +1294,7 @@ pub const Error = error{ Unsupported, Overflow };
 // evicts it, when it is grown (replaced) or on a cache reset; a nursery
 // reset leaves it alone.
 
-/// The blocks of a region being compiled (indices into cpu.priv.blocks;
+/// The blocks of a region being compiled (indices into cpu.blocks();
 /// [0] is the block that got hot) and its emission state.
 pub const Region = struct {
     cpu: *Cpu,
@@ -1306,7 +1315,7 @@ pub const Region = struct {
     op_patch: [max_members]usize = undefined,
 
     pub fn block(rg: *const Region, m: usize) *const Block {
-        return &rg.cpu.priv.blocks[rg.idx[m]];
+        return &rg.cpu.blocks()[rg.idx[m]];
     }
     /// Member whose block starts at pc.
     pub fn memberAt(rg: *const Region, pc: u64) ?usize {
@@ -1317,7 +1326,7 @@ pub const Region = struct {
     }
 };
 
-/// State.page flag: the region takes no further members (it did not fit,
+/// PoolEntry.page flag: the region takes no further members (it did not fit,
 /// or it is a self-loop's module of its own).
 const page_closed: u64 = 1 << 63;
 
@@ -1331,16 +1340,16 @@ inline fn memberSt(i: usize, m: usize) u32 {
 /// chaining, one with a single live member or stale code in b's slot.
 fn findRegion(cpu: *Cpu, b: *const Block, limit: usize) ?usize {
     const st = &cpu.priv.jit;
-    for (0..npool) |i| {
-        if (st.owner[i] == 0 or st.page[i] != b.pc >> 12) continue;
+    for (0..cpu.priv.lay.npool) |i| {
+        if (pool(cpu)[i].owner == 0 or pool(cpu)[i].page != b.pc >> 12) continue;
         var n: usize = 0;
         var live: usize = 0;
         var same = true;
         var stale = false;
-        for (st.members[i]) |m| {
+        for (pool(cpu)[i].members) |m| {
             if (m == 0) continue;
             n += 1;
-            const o = &cpu.priv.blocks[m - 1];
+            const o = &cpu.blocks()[m - 1];
             // b is not compiled: a member in its slot is stale code
             stale = stale or o == b;
             if (slotOf(o) != i + 1) continue;
@@ -1458,8 +1467,6 @@ pub fn Jit(comptime I: type) type {
             tail: bool = false,
             /// cap_chain usable (State.chain): `chainOut` at every exit.
             chain: bool = false,
-            /// Base index in `__indirect_function_table` (constant for this CPU instance).
-            slot_base: u32 = 0,
             /// Where the body of function 0 starts (its locals) while that
             /// body is emitted, else 0: only its `if`s are hinted.
             body: usize = 0,
@@ -1481,7 +1488,6 @@ pub fn Jit(comptime I: type) type {
                     .wide_mul = st.caps & cap_wide_mul != 0,
                     .rg = region,
                     .chain = st.chain,
-                    .slot_base = st.slot_base,
                 };
             }
 
@@ -2131,11 +2137,11 @@ pub fn Jit(comptime I: type) type {
                     e.open(W.@"if", W.void_t);
                     e.get(l_cpu);
                     e.get(own);
-                    e.k64(3);
-                    e.op(W.i64_shl);
+                    e.k64(@sizeOf(PoolEntry));
+                    e.op(W.i64_mul);
                     e.op(W.i64_add);
                     e.addr();
-                    e.mem(W.i64_load, 3, jit_off + @offsetOf(State, "page"));
+                    e.mem(W.i64_load, 3, e.cpu().priv.lay.pool + @offsetOf(PoolEntry, "page"));
                     e.k64(page_closed);
                     e.op(W.i64_and);
                     e.op(W.i64_eqz);
@@ -2158,11 +2164,11 @@ pub fn Jit(comptime I: type) type {
                     // max(1, size >> 10)
                     e.get(l_cpu);
                     e.get(own);
-                    e.k64(1);
-                    e.op(W.i64_shl);
+                    e.k64(@sizeOf(PoolEntry));
+                    e.op(W.i64_mul);
                     e.op(W.i64_add);
                     e.addr();
-                    e.mem(W.i64_load16_u, 1, jit_off + @offsetOf(State, "size"));
+                    e.mem(W.i64_load16_u, 1, e.cpu().priv.lay.pool + @offsetOf(PoolEntry, "size"));
                     e.k64(10);
                     e.op(W.i64_shr_u);
                     e.set(own);
@@ -2272,7 +2278,7 @@ pub fn Jit(comptime I: type) type {
                 st.skips += 1;
                 return false;
             }
-            // Compiled blocks' ops live in the tenured ring (kwemu.zig, `nops`),
+            // Compiled blocks' ops live in the tenured ring (kwemu.zig, `Layout`),
             // numbered on for good; when the numbers run out, everything
             // compiled goes (b's ops may go with it: look it up again).
             if (cpu.tenuredWorn()) {
@@ -2307,7 +2313,7 @@ pub fn Jit(comptime I: type) type {
         /// (`windowOpen`).
         fn install(cpu: *Cpu, rg: *Region, page: u64, grow: ?u32, min_grow_n: usize) void {
             const st = &cpu.priv.jit;
-            const b: *Block = &cpu.priv.blocks[rg.idx[0]];
+            const b: *Block = &cpu.blocks()[rg.idx[0]];
             const hot = grow == null;
             // A module that does not fit the buffer is emitted again with less in
             // it: a region drops the members found last, down to b alone, and then
@@ -2350,7 +2356,7 @@ pub fn Jit(comptime I: type) type {
                                     rg.n = @max(min_grow_n, rg.n - 1);
                                     continue;
                                 }
-                                st.page[g] |= page_closed;
+                                pool(cpu)[g].page |= page_closed;
                                 return;
                             }
                             if (rg.n > 1) {
@@ -2368,13 +2374,13 @@ pub fn Jit(comptime I: type) type {
                     }
                 };
                 for (rg.idx[0..rg.n]) |x| {
-                    const m = &cpu.priv.blocks[x];
+                    const m = &cpu.blocks()[x];
                     cpu.tenure(m, I.slots(m));
                 }
                 if (b.op == kwemu.op_gone) return;
                 var kept: usize = 0;
                 for (rg.idx[0..rg.n]) |x| {
-                    if (cpu.priv.blocks[x].op == kwemu.op_gone) continue;
+                    if (cpu.blocks()[x].op == kwemu.op_gone) continue;
                     rg.idx[kept] = x;
                     kept += 1;
                 }
@@ -2385,7 +2391,7 @@ pub fn Jit(comptime I: type) type {
             }
             if (rg.n > 1) {
                 for (0..rg.n) |m| {
-                    Emit.patchSleb32(&st.buf, rg.op_patch[m], @bitCast(cpu.priv.blocks[rg.idx[m]].op));
+                    Emit.patchSleb32(&st.buf, rg.op_patch[m], @bitCast(cpu.blocks()[rg.idx[m]].op));
                 }
             }
             // (This may take the region being grown, or making room in the
@@ -2395,18 +2401,18 @@ pub fn Jit(comptime I: type) type {
             // guests). The members at home in the region being grown move here.
             var home = false;
             for (rg.idx[0..rg.n]) |x| {
-                const m = &cpu.priv.blocks[x];
+                const m = &cpu.blocks()[x];
                 home = home or m.jx.st < compiled or (grow != null and slotOf(m) == grow.? + 1);
             }
             if (!home) return;
             st.max_bytes = @max(st.max_bytes, @as(u32, @intCast(len)));
             // What a region's size decides (`noteHot`) is its code: the branch
             // hints, which an engine may skip, do not count.
-            st.size[i] = @intCast(len - @as(*const Emit, @ptrCast(&cpu.priv.emit)).hint_len);
+            pool(cpu)[i].size = @intCast(len - @as(*const Emit, @ptrCast(&cpu.priv.emit)).hint_len);
             const r = kw_host_jit_compile(&st.buf, len, tableSlot(i), compile_warm);
             if (r < 0) {
                 if (grow) |g| {
-                    st.page[g] |= page_closed;
+                    pool(cpu)[g].page |= page_closed;
                 } else if (hot) {
                     b.jx.st = never;
                 }
@@ -2414,27 +2420,27 @@ pub fn Jit(comptime I: type) type {
                 return;
             }
             if (grow) |g| {
-                if (st.owner[g] != 0) freeSlot(cpu, g, .exit_grow);
+                if (pool(cpu)[g].owner != 0) freeSlot(cpu, g, .exit_grow);
                 st.exit_grows += 1;
             }
             costShift(st, r);
-            st.owner[i] = rg.idx[0] + 1;
-            st.fp_level[i] = st.fp_emit_level;
-            st.fp_miss[i] = 0;
-            st.iv_miss[i] = 0;
-            st.iv_up[i] = 0;
-            st.iv_sites[i] = if (@hasDecl(I, "ivSites")) I.ivSites(@ptrCast(&cpu.priv.emit)) else 0;
+            pool(cpu)[i].owner = rg.idx[0] + 1;
+            pool(cpu)[i].fp_level = st.fp_emit_level;
+            pool(cpu)[i].fp_miss = 0;
+            pool(cpu)[i].iv_miss = 0;
+            pool(cpu)[i].iv_up = 0;
+            pool(cpu)[i].iv_sites = if (@hasDecl(I, "ivSites")) I.ivSites(@ptrCast(&cpu.priv.emit)) else 0;
             // A self-loop's own module takes no members either: `findRegion` would
             // otherwise pull it into the next region of its page (kbench fp's dgemm
             // loop: 457 MIPS as a member, 540 on its own).
             if (rg.n == 1 and selfLoop(cpu, b)) closed = true;
             if (rg.n >= @min(st.region_max, max_members)) closed = true;
-            st.page[i] = page | (if (closed) page_closed else 0);
+            pool(cpu)[i].page = page | (if (closed) page_closed else 0);
             for (0..max_members) |m| {
-                st.members[i][m] = if (m < rg.n) @intCast(rg.idx[m] + 1) else 0;
+                pool(cpu)[i].members[m] = if (m < rg.n) @intCast(rg.idx[m] + 1) else 0;
                 if (m >= rg.n) continue;
-                const x = &cpu.priv.blocks[rg.idx[m]];
-                st.member_op[i][m] = @truncate(x.op);
+                const x = &cpu.blocks()[rg.idx[m]];
+                pool(cpu)[i].member_op[m] = @truncate(x.op);
                 if (x.jx.st < compiled) {
                     x.jx.st = memberSt(i, m) | ref_bit;
                     x.jx.hits = 0; // `ivCount`'s; from now on `noteHot`'s
@@ -2451,7 +2457,7 @@ pub fn Jit(comptime I: type) type {
         pub inline fn noteExit(cpu: *Cpu, s: u32, b: *Block) bool {
             if (b.jx.st < compiled or b.jx.st & slot_mask == s) return false;
             // noteHot's first test, inline: most such exits leave closed regions.
-            if (cpu.priv.jit.page[s] & page_closed != 0) return false;
+            if (pool(cpu)[s].page & page_closed != 0) return false;
             return noteHot(cpu, s, b);
         }
 
@@ -2468,8 +2474,8 @@ pub fn Jit(comptime I: type) type {
         /// Compiled, valid, usable block at pc `t` that can join a growing region
         /// as a guest member (excluding self-loops so their own module stays hot).
         fn hotGuest(cpu: *Cpu, t: u64) ?u32 {
-            const set = kwemu.blockSet(t);
-            for (cpu.priv.blocks[set..][0..kwemu.block_ways], set..) |*c, i| {
+            const set = cpu.blockSet(t);
+            for (cpu.blocks()[set..][0..kwemu.block_ways], set..) |*c, i| {
                 if (c.pc != t) continue;
                 if (c.jx.st < compiled or !usable(cpu, c) or !current(cpu, c) or selfLoop(cpu, c)) return null;
                 return @intCast(i);
@@ -2480,26 +2486,26 @@ pub fn Jit(comptime I: type) type {
         noinline fn noteHot(cpu: *Cpu, s: u32, b: *Block) bool {
             const st = &cpu.priv.jit;
             // Called on every such exit: only the cheap tests before counting.
-            if (st.page[s] & page_closed != 0) return false;
+            if (pool(cpu)[s].page & page_closed != 0) return false;
             b.jx.hits += 1;
             // A grow recompiles the whole region: the bigger it is, the more exits
             // it takes (grow_threshold per KiB of module).
-            const need = st.grow_threshold *| @max(1, st.size[s] >> 10);
+            const need = st.grow_threshold *| @max(1, pool(cpu)[s].size >> 10);
             if (b.jx.hits < need) return false;
             b.jx.hits = 0;
             // Already a member with this decode: the region stopped before it
             // (budget, interrupt, a page revalidated since).
             const me = blockIndex(cpu, b) + 1;
-            for (st.members[s], st.member_op[s]) |m, o| {
+            for (pool(cpu)[s].members, pool(cpu)[s].member_op) |m, o| {
                 if (m == me and o == @as(u16, @truncate(b.op))) return false;
             }
             const limit = @min(st.region_max, max_members);
             var rg: Region = .{ .cpu = cpu };
-            for (st.members[s]) |m| {
-                if (m != 0 and usable(cpu, &cpu.priv.blocks[m - 1])) addMember(&rg, m - 1);
+            for (pool(cpu)[s].members) |m| {
+                if (m != 0 and usable(cpu, &cpu.blocks()[m - 1])) addMember(&rg, m - 1);
             }
             if (rg.n == 0 or rg.n >= limit) {
-                st.page[s] |= page_closed; // full: stop counting its exits
+                pool(cpu)[s].page |= page_closed; // full: stop counting its exits
                 return false;
             }
             const orig_n = rg.n;
@@ -2517,7 +2523,7 @@ pub fn Jit(comptime I: type) type {
                     for (I.targets(o, m)) |t| {
                         if (rg.n >= batch_cap) break;
                         if (t) |pc| if (hotGuest(cpu, pc)) |ci| {
-                            const c = &cpu.priv.blocks[ci];
+                            const c = &cpu.blocks()[ci];
                             if (c.jx.hits >= warm_hits) {
                                 c.jx.hits = 0;
                                 addMember(&rg, ci);
@@ -2533,14 +2539,14 @@ pub fn Jit(comptime I: type) type {
                     for (I.targets(o, m)) |t| {
                         if (rg.n >= batch_cap) break;
                         if (t) |pc| if (hotGuest(cpu, pc)) |ci| {
-                            cpu.priv.blocks[ci].jx.hits = 0;
+                            cpu.blocks()[ci].jx.hits = 0;
                             addMember(&rg, ci);
                         };
                     }
                 }
             }
             windowOpen(cpu);
-            install(cpu, &rg, st.page[s], s, min_grow_n);
+            install(cpu, &rg, pool(cpu)[s].page, s, min_grow_n);
             // Making room in the tenured ring may have dropped b's ops.
             return windowClose(cpu) or b.op == kwemu.op_gone;
         }
@@ -2608,12 +2614,12 @@ pub fn Jit(comptime I: type) type {
                 const st = &cpu.priv.jit;
                 const nc: Nx = if (s == slot)
                     .same_region
-                else if (st.members[s][1] == 0 and selfLoop(cpu, b))
+                else if (pool(cpu)[s].members[1] == 0 and selfLoop(cpu, b))
                     .selfloop
                 else full: {
                     var n: usize = 0;
-                    for (st.members[slot]) |m| n += @intFromBool(m != 0);
-                    break :full if (st.page[slot] & page_closed != 0 or n >= st.region_max) .other_full else .other;
+                    for (pool(cpu)[slot].members) |m| n += @intFromBool(m != 0);
+                    break :full if (pool(cpu)[slot].page & page_closed != 0 or n >= st.region_max) .other_full else .other;
                 };
                 if (kind != Jx.exit_stop) switch (nc) {
                     .same_region => jx(cpu, Jx.next_same_region, 1),
@@ -3013,8 +3019,8 @@ pub fn Jit(comptime I: type) type {
         /// the current fill of its page (on b's page: also on b's host page), not
         /// compiled, compilable, no self-loop.
         fn candidate(cpu: *Cpu, b: *const Block, t: u64) ?u32 {
-            const set = kwemu.blockSet(t);
-            for (cpu.priv.blocks[set..][0..kwemu.block_ways], set..) |*c, i| {
+            const set = cpu.blockSet(t);
+            for (cpu.blocks()[set..][0..kwemu.block_ways], set..) |*c, i| {
                 if (c.pc != t) continue;
                 if ((t ^ b.pc) >> 12 == 0) {
                     if (c.tgen != b.tgen or c.host >> 12 != b.host >> 12) continue;
@@ -3042,8 +3048,8 @@ pub fn Jit(comptime I: type) type {
             rg.n = 1;
             if (limit <= 1 or selfLoop(cpu, b)) return;
             if (findRegion(cpu, b, limit)) |i| {
-                for (st.members[i]) |m| {
-                    if (m != 0 and usable(cpu, &cpu.priv.blocks[m - 1])) addMember(rg, m - 1);
+                for (pool(cpu)[i].members) |m| {
+                    if (m != 0 and usable(cpu, &cpu.blocks()[m - 1])) addMember(rg, m - 1);
                 }
                 freeSlot(cpu, i, .grow);
                 st.grows += 1;
@@ -3073,7 +3079,7 @@ pub fn Jit(comptime I: type) type {
             var pc = base;
             while (pc < base + 4096 and rg.n < limit) : (pc += 4) {
                 const i = candidate(cpu, b, pc) orelse continue;
-                if (heatOf(cpu, &cpu.priv.blocks[i]) >= min) addMember(rg, i);
+                if (heatOf(cpu, &cpu.blocks()[i]) >= min) addMember(rg, i);
             }
         }
 

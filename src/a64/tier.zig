@@ -650,7 +650,7 @@ pub fn fpForm(raw: u32) usize {
 pub fn axReset(cpu: *Cpu) void {
     if (!kwemu.stats_on) return;
     ar(cpu, Ar.nursery_resets, 1);
-    for (&cpu.priv.blocks) |*b| {
+    for (cpu.blocks()) |*b| {
         if (b.pc == std.math.maxInt(u64) or b.op == kwemu.op_gone) continue;
         const n = @as(u64, b.n) + (@as(u64, b.ninsn) + 3) / 4;
         if (b.op < cpu.priv.nursery) {

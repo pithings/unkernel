@@ -96,7 +96,7 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
 | SMP: CPU bring-up, `kw_host_call()`; IPIs; waits | `arch/wasm/kernel/smp.c`, `irq.c`, `wait.c` |
 | WASI wrappers, `wasi_ptr()` | `arch/wasm/kernel/wasi.c` |
 | sync IRQ | `arch/wasm/kernel/sync.c` |
-| kwemu glue, ABI check, `kw_cpu_storage` | `arch/wasm/mm/tlb.c` |
+| kwemu glue, ABI check, `kw.cache=`, `kw_cpu_alloc()` | `arch/wasm/mm/tlb.c` |
 | software uaccess and the fault path | `arch/wasm/mm/fault.c` |
 | flat vmalloc | `mm/vmalloc-flat.c` (`CONFIG_VMALLOC_FLAT`) |
 | arm64 syscall table | `arch/wasm/kernel/Makefile.syscalls`, `syscall_table.c` |
@@ -115,7 +115,7 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
 warns if they differed, so a header change also needs a kernel commit and
 a patch re-export.
 
-- `KW_ABI_VERSION` is 8. `tlb.c` compares it with `kw_abi_version()` at
+- `KW_ABI_VERSION` is 9. `tlb.c` compares it with `kw_abi_version()` at
   boot and panics on a mismatch. Bump it in both copies on any change to
   the layout or the semantics; the header describes the current contract
   only. A new `KW_ISA_*` bit is an ABI change; implementing an extension
@@ -134,8 +134,14 @@ a patch re-export.
   belongs to a new module instance, so kwemu forgets its JIT slots without
   `kw_host_jit_free`, asks `kw_host_jit_caps` again and drops all decoded
   code.
-- `KW_CPU_SIZE` is 9 MiB, reserved statically (`kw_cpu_storage`), so it
-  comes out of guest RAM; about 9 KiB of it is spare with the JIT, whose
+- A `struct kw_cpu` is `KW_CPU_SIZE` (9 MiB) unless `kw.cache=MiB` on the
+  command line says more, up to `KW_CPU_SIZE_MAX` (24 MiB; `tlb.c`,
+  `kw_cpu_size`; another value is ignored with a `kw.cache:` message; the
+  SDK's `codeCacheMiB`, the CLI's `--code-cache`). `setup_arch()` takes
+  every CPU's from memblock, so it comes out of guest RAM, and
+  `kw_cpu_init()` gets the size: what is beyond the default goes to
+  kwemu's caches of decoded and compiled code (kwemu.md, Interpreter
+  machinery, Cache size). About 9 KiB of the default is spare with the JIT, whose
   emission state (8 KiB, jitcore.zig `EmitArea`) lives there rather than
   on the 16 KiB kernel stack (kwemu.md, Numbers, Sizes). Zig checks its layouts against the header at compile
   time through translate-c.
@@ -179,7 +185,7 @@ a patch re-export.
   part of the ABI version (a host takes a missing `flags` argument of
   `compile` as 0), and the kernel never calls them. Only a kwemu built with
   `-Dkwemu-jit=true` (build.sh's default; `KWEMU_JIT=0` leaves it out)
-  imports them, and it then owns 1024 stub functions in the kernel's
+  imports them, and it then owns 4096 stub functions in the kernel's
   exported `__indirect_function_table` (kwemu.md; a64/jit.md). A host
   that returns 0 from `kw_host_jit_caps` gets the interpreter only.
 

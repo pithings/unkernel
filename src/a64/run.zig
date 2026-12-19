@@ -109,8 +109,8 @@ pub fn runRef(cpu: *Cpu, regs: *Regs) u32 {
     }
 }
 
-pub fn cpuInit(cpu: *Cpu) void {
-    kwemu.cpuInit(cpu);
+pub fn cpuInit(cpu: *Cpu, size: usize) void {
+    kwemu.cpuInit(cpu, size);
     cpu.priv.a64.isa = c.implemented;
     tier.epochInit(cpu);
 }
@@ -167,8 +167,8 @@ fn kw_debug_stats(cpu: *Cpu, out: *kwemu.Stats) callconv(.c) void {
     for (0..n) |i| dst[i] = src[i];
 }
 
-fn kw_cpu_init(cpu: *Cpu) callconv(.c) void {
-    cpuInit(cpu);
+fn kw_cpu_init(cpu: *Cpu, size: u64) callconv(.c) void {
+    cpuInit(cpu, @intCast(size));
 }
 fn kw_run(cpu: *Cpu, regs: *Regs) callconv(.c) u32 {
     return run(cpu, regs);

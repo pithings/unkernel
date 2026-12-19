@@ -198,8 +198,8 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/irq.h              |   62 ++
  arch/wasm/include/asm/irq_work.h         |   15 +
  arch/wasm/include/asm/irqflags.h         |   98 ++
- arch/wasm/include/asm/kw_emu.h           |  257 +++++
- arch/wasm/include/asm/kwcpu.h            |   23 +
+ arch/wasm/include/asm/kw_emu.h           |  262 +++++
+ arch/wasm/include/asm/kwcpu.h            |   30 +
  arch/wasm/include/asm/kwprof.h           |  106 ++
  arch/wasm/include/asm/linkage.h          |   15 +
  arch/wasm/include/asm/mmu.h              |   10 +
@@ -259,7 +259,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/ptrace.c                |  264 +++++
  arch/wasm/kernel/random.c                |   19 +
  arch/wasm/kernel/reboot.c                |   46 +
- arch/wasm/kernel/setup.c                 |   70 ++
+ arch/wasm/kernel/setup.c                 |   72 ++
  arch/wasm/kernel/signal.c                |  324 ++++++
  arch/wasm/kernel/smp.c                   |  314 ++++++
  arch/wasm/kernel/sync.c                  |   75 ++
@@ -277,12 +277,12 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/mm/fault.c                     |  367 +++++++
  arch/wasm/mm/init.c                      |   47 +
  arch/wasm/mm/sigpage.c                   |   63 ++
- arch/wasm/mm/tlb.c                       |  397 +++++++
+ arch/wasm/mm/tlb.c                       |  436 ++++++++
  drivers/tty/hvc/Kconfig                  |   18 +
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  183 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 11103 insertions(+)
+ 106 files changed, 11156 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -1532,7 +1532,7 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/kw_emu.h
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,262 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
 + * Contract between the wasm Linux kernel (arch side) and the guest CPU
@@ -1617,7 +1617,7 @@ new file mode 100644
 +extern "C" {
 +#endif
 +
-+#define KW_ABI_VERSION 8
++#define KW_ABI_VERSION 9
 +
 +/*
 + * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
@@ -1673,14 +1673,19 @@ new file mode 100644
 +};
 +
 +/*
-+ * Bytes the kernel must reserve for a struct kw_cpu (8-byte aligned): TLBs,
-+ * the decoded-block cache and its op arena, JIT bookkeeping.
++ * Bytes the kernel reserves for a struct kw_cpu (8-byte aligned): TLBs, the
++ * decoded-block cache and its op arena, JIT bookkeeping. The kernel chooses
++ * the size, a multiple of 1 MiB from KW_CPU_SIZE (the default) to
++ * KW_CPU_SIZE_MAX: what is beyond the default goes to the caches of decoded
++ * and compiled code (the block table, the op arena and the JIT's slots);
++ * the TLBs keep their size.
 + */
 +#define KW_CPU_SIZE (9 * 1024 * 1024)
++#define KW_CPU_SIZE_MAX (24 * 1024 * 1024)
 +
 +/*
-+ * Only the leading fields are public. The rest of the KW_CPU_SIZE bytes
-+ * (TLBs, exclusive monitor, caches) belong to the emulator.
++ * Only the leading fields are public. The rest of the bytes (TLBs,
++ * exclusive monitor, caches) belong to the emulator.
 + */
 +struct kw_cpu {
 +	uint64_t phys_base;            /* linear address of physical address 0 */
@@ -1695,8 +1700,8 @@ new file mode 100644
 +	uint32_t flush_all;            /* set by other CPUs, cleared by kwemu */
 +};
 +
-+/* Zero and initialise the whole KW_CPU_SIZE block. */
-+void kw_cpu_init(struct kw_cpu *cpu);
++/* Zero and initialise the whole block of `size` bytes (see KW_CPU_SIZE). */
++void kw_cpu_init(struct kw_cpu *cpu, uint64_t size);
 +
 +/*
 + * Run guest code from regs until an event. Returns enum kw_event_kind and
@@ -1794,7 +1799,7 @@ diff --git a/arch/wasm/include/asm/kwcpu.h b/arch/wasm/include/asm/kwcpu.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/kwcpu.h
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,30 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * The kwemu software CPU of the running CPU (arch/wasm/mm/tlb.c), and the
@@ -1807,14 +1812,21 @@ new file mode 100644
 +#include <linux/smp.h>
 +#include <asm/kw_emu.h>
 +
++/* Bytes of each CPU's struct kw_cpu: KW_CPU_SIZE, or what kw.cache= says (tlb.c). */
++extern unsigned long kw_cpu_size;
++/* A struct kw_cpu from memblock, not initialised; NULL without memory. */
++struct kw_cpu *kw_cpu_alloc(void);
++/* CPU 0's (setup_arch()). */
++void kw_cpu_alloc_boot(void);
++
 +#ifdef CONFIG_SMP
-+/* CPU 0's is static (tlb.c); the others' come from memblock (setup.c). */
++/* The other CPUs' come from kw_smp_init_cpus() (smp.c). */
 +extern struct kw_cpu *kw_cpus[NR_CPUS];
 +#define wasm_kw_cpu (kw_cpus[raw_smp_processor_id()])
 +/* A secondary CPU sets up its kwemu (tlb.c). */
 +void kw_cpu_start(void);
 +#else
-+extern struct kw_cpu *const wasm_kw_cpu;
++extern struct kw_cpu *wasm_kw_cpu;
 +#endif
 +
 +#endif /* _ASM_WASM_KWCPU_H */
@@ -6137,9 +6149,9 @@ new file mode 100644
 +#include <linux/string.h>
 +#include <asm/kw_emu.h>
 +
-+void kw_cpu_init(struct kw_cpu *cpu)
++void kw_cpu_init(struct kw_cpu *cpu, uint64_t size)
 +{
-+	memset(cpu, 0, KW_CPU_SIZE);
++	memset(cpu, 0, size);
 +}
 +
 +uint32_t kw_run(struct kw_cpu *cpu, struct kw_regs *regs)
@@ -8678,7 +8690,7 @@ diff --git a/arch/wasm/kernel/setup.c b/arch/wasm/kernel/setup.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/setup.c
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#include <linux/init.h>
@@ -8687,6 +8699,7 @@ new file mode 100644
 +#include <linux/module.h>
 +#include <linux/mm.h>
 +#include <linux/sched/task.h>
++#include <asm/kwcpu.h>
 +#include <asm/processor.h>
 +#include <asm/random.h>
 +#include <asm/sections.h>
@@ -8747,6 +8760,7 @@ new file mode 100644
 +
 +	paging_init();
 +	setup_boot_rng();
++	kw_cpu_alloc_boot();
 +	kw_smp_init_cpus();
 +}
 diff --git a/arch/wasm/kernel/signal.c b/arch/wasm/kernel/signal.c
@@ -9228,8 +9242,8 @@ new file mode 100644
 +	int n = min_t(int, wasm_cpu_count(), nr_cpu_ids), cpu;
 +
 +	for (cpu = 1; cpu < n; cpu++) {
-+		/* kwemu's state (KW_CPU_SIZE, 9 MiB) for each further CPU. */
-+		kw_cpus[cpu] = memblock_alloc_raw(KW_CPU_SIZE, SMP_CACHE_BYTES);
++		/* kwemu's state (kw_cpu_size) for each further CPU. */
++		kw_cpus[cpu] = kw_cpu_alloc();
 +		if (!kw_cpus[cpu]) {
 +			pr_warn("smp: no memory for CPU%d's kwemu state\n", cpu);
 +			break;
@@ -11399,7 +11413,7 @@ diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/mm/tlb.c
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,436 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * The kwemu software CPU: one per kernel CPU. Its translation cache plays
@@ -11419,6 +11433,7 @@ new file mode 100644
 + */
 +
 +#include <linux/init.h>
++#include <linux/memblock.h>
 +#include <linux/mm.h>
 +#include <linux/sched.h>
 +#include <linux/smp.h>
@@ -11430,20 +11445,58 @@ new file mode 100644
 +#include <asm/tlbflush.h>
 +#include <asm/wasm.h>
 +
-+static u64 kw_cpu_storage[KW_CPU_SIZE / sizeof(u64)] __aligned(64);
++unsigned long kw_cpu_size = KW_CPU_SIZE;
++
++/*
++ * kw.cache=MiB: the size of each CPU's struct kw_cpu, from KW_CPU_SIZE (the
++ * default) to KW_CPU_SIZE_MAX. What is beyond the default goes to kwemu's
++ * caches of decoded and compiled code.
++ */
++static int __init kw_cache_param(char *arg)
++{
++	unsigned long mib;
++
++	if (!arg || kstrtoul(arg, 10, &mib) || mib < KW_CPU_SIZE >> 20 ||
++	    mib > KW_CPU_SIZE_MAX >> 20) {
++		pr_warn("kw.cache: ignoring '%s': not a size in MiB from %d to %d\n",
++			arg ?: "", KW_CPU_SIZE >> 20, KW_CPU_SIZE_MAX >> 20);
++		return 0;
++	}
++	kw_cpu_size = mib << 20;
++	return 0;
++}
++early_param("kw.cache", kw_cache_param);
++
++struct kw_cpu *__init kw_cpu_alloc(void)
++{
++	return memblock_alloc_raw(kw_cpu_size, SMP_CACHE_BYTES);
++}
 +
 +#ifdef CONFIG_SMP
-+struct kw_cpu *kw_cpus[NR_CPUS] = { (struct kw_cpu *)kw_cpu_storage };
++struct kw_cpu *kw_cpus[NR_CPUS];
 +
 +/* The mm whose page table this CPU's kwemu walks. */
 +static DEFINE_PER_CPU(struct mm_struct *, kw_loaded_mm_pcpu);
 +#define kw_loaded_mm (*this_cpu_ptr(&kw_loaded_mm_pcpu))
 +#else
-+struct kw_cpu *const wasm_kw_cpu = (struct kw_cpu *)kw_cpu_storage;
++struct kw_cpu *wasm_kw_cpu;
 +
 +/* The mm whose page table the emulator currently walks. */
 +static struct mm_struct *kw_loaded_mm;
 +#endif
++
++void __init kw_cpu_alloc_boot(void)
++{
++	struct kw_cpu *cpu = kw_cpu_alloc();
++
++	if (!cpu)
++		panic("no memory for kwemu's state (%lu MiB)", kw_cpu_size >> 20);
++#ifdef CONFIG_SMP
++	kw_cpus[0] = cpu;
++#else
++	wasm_kw_cpu = cpu;
++#endif
++}
 +
 +static int __init kw_cpu_setup(void)
 +{
@@ -11452,7 +11505,7 @@ new file mode 100644
 +	if (kw_abi_version() != KW_ABI_VERSION)
 +		panic("kwemu ABI version %u, kernel expects %u",
 +		      kw_abi_version(), KW_ABI_VERSION);
-+	kw_cpu_init(cpu);
++	kw_cpu_init(cpu, kw_cpu_size);
 +	kw_isa_init(cpu);
 +	cpu->phys_base = 0;
 +	cpu->irq_pending = &wasm_host_irqs;
@@ -11468,7 +11521,7 @@ new file mode 100644
 +{
 +	struct kw_cpu *cpu = wasm_kw_cpu;
 +
-+	kw_cpu_init(cpu);
++	kw_cpu_init(cpu, kw_cpu_size);
 +	kw_set_isa(cpu, kw_isa_enabled());
 +	cpu->phys_base = 0;
 +	cpu->irq_pending = kw_irq_word_of(smp_processor_id());

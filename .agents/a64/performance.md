@@ -291,6 +291,40 @@ the whole exec TLB are four times as long (`retireAll`, `unmarkPage`,
 `retireAll` and up to 40 code-store hits per run, the sqlite3.c compile
 217 mark evictions.
 
+**Cache size** (2026-12-19; `kw.cache=`, the SDK's `codeCacheMiB`:
+kwemu.md, Cache size). The fixed 9 MiB `struct kw_cpu` that preceded it
+("before" below) against this layout at 9 (the default), 16
+and 24 MiB per CPU; Core Ultra 9 285K, efficiency cores, Node 24.24.0,
+the Debian image, one boot per round with the bundles in an order
+rotated per round; a change is against "before" in the same round (a
+busy neighbour cluster costs up to 8%, so medians over rounds mislead).
+At 24 MiB a compiler gains, and nothing measured loses:
+
+| | default | 16 MiB | 24 MiB |
+| --- | ---: | ---: | ---: |
+| `g++ -O2 -c tu.cpp` (70 lines, `<regex>`, `<map>`; before 89-104 s), 1 CPU | -0.6% to +1.6% | -4% to -1% | -12% to -5% |
+| `gcc -O0 -c sqlite3.c` (before 59-70 s), 1 CPU | -0.9% to +2.3% | -12% to -7% | -11% to -5% |
+| Lua 5.4.8 `make -j4`, 4 CPUs (before 49-57 s; 8 rounds of 2 builds) | -7% to +7%, median +0.3% | -2% to +3% | -18% to -11%, median -16% |
+| `test/work-bench.mjs`, 20 rows, later runs, 1 / 2 CPUs (3 boots) | -0.1% / -1.4% | | -2.8% / -1.5% |
+| Alpine `guest-bench.sh`, 20-row sum (before 10.7-10.9 s) | +0.0% to +0.6% | -0.2% | +0.1% to +0.6% |
+| kbench, 11 rows (5 boots) | -1.1% to +1.0% | -1.3% to +2.1% | -0.9% to +0.6% |
+| MuJoCo `mj_step`, 4 CPUs | +0.3% to +2.9% | -0.3% | +0.2% to +2.0% |
+| pipe ping-pong, 200,000 round trips (before 0.93 s) | -1% | -1% | -2% |
+
+The compiles are the rounds with a steady neighbour (4 of 6; 2 for 16
+MiB). At 24 MiB the C++ unit compiles 4.7K modules instead of 7.6K and
+sqlite3.c 3.0K instead of 7.8K, and V8's compiler threads take 17 s
+instead of 32 s and 10 s instead of 27 s of CPU. A Python loop and the
+Node and Bun rows vary by more between boots than between sizes. The
+price is memory: `MemTotal` falls by the size per CPU (15 MiB at 24),
+and the host process, which keeps more modules alive, was 115 MiB
+larger after the C++ unit (650-670 to 760-780 MiB) and 320 MiB after
+two Lua builds on 4 CPUs (790 to 1110 MiB): 80 to 120 MiB per busy CPU.
+The kernel with the stubs of the largest pool is 240 KiB larger (bundle
+13.07 to 13.31 MiB) and takes 16 KiB more of the guest's memory. The
+exec TLB had 256 sets for these measurements; its size does not follow
+the caches' (Exec TLB, above).
+
 **Sizes**: `kwemu.o` (wasm64, ReleaseFast) 234 KB, 199.6 KB with
 `-Dkwemu-a64-ref`; `kwemu-jit.o` about 600 KB.
 
@@ -551,7 +585,7 @@ bundle, boots interleaved.
 | A tenured part that frees every module when full | short apk commands 10-15% slower (~450 modules freed per command) |
 | `jc.enter` inlined into `run` | within noise |
 | A nursery beyond 320K with the 128K ring: 384K (`KW_CPU_SIZE` 10 MiB) or 512K (12 MiB); earlier 16 MiB (64K blocks, a 704K nursery) | 2026-11-21, against the 320K nursery (Tenured ring; UP 8 boots, 2 CPUs 5): `claude --help` later runs -1.0% and -1.5%, npm later runs -1.4% and -1.4%, the mixed sequence -0.1% and -1.2% (on 2 CPUs 512K -4.3%), bun cpu.js later runs +1.2% and +3.3%, the Alpine sum +1.5% and +2.0%: within noise or mixed, for 1 and 3 MiB more guest RAM per CPU. 16 MiB (2026-11-18/19, Alpine's node, single runs, before the ring change): npm decodes 880K to 565K, time within noise, `node -e 0` slower |
-| A 512K-op tenured ring with 4096 JIT slots (`KW_CPU_SIZE` 16 MiB), so that compiled code is almost never evicted (2026-11-21, `test/app-bench.mjs`, quiet host) | no faster, partly slower. One CPU, 5 boots: later runs of `claude --help` +3.0%, npm +4.5%, `bun cpu.js` -2.2%, `bun build` +24.5% (753 to 937 ms, ranges apart), the mixed pass +8.8%. Two CPUs, 4 boots: claude +9.8%, npm +2.1%, the mixed pass -0.1% (ranges overlapping). Compiles 6531 to 5504 per boot, compiled share 63.4% to 65.1%; the 512K ring alone only moves the evictions to the slot pool (Where the time goes, Why compiled modules are freed). Why it is slower is not traced |
+| A 512K-op tenured ring with 4096 JIT slots (`KW_CPU_SIZE` 16 MiB) as the default, so that compiled code is almost never evicted (2026-11-21, `test/app-bench.mjs`, quiet host; a boot can ask for it since, with the 64K-block table: Cache size) | no faster, partly slower. One CPU, 5 boots: later runs of `claude --help` +3.0%, npm +4.5%, `bun cpu.js` -2.2%, `bun build` +24.5% (753 to 937 ms, ranges apart), the mixed pass +8.8%. Two CPUs, 4 boots: claude +9.8%, npm +2.1%, the mixed pass -0.1% (ranges overlapping). Compiles 6531 to 5504 per boot, compiled share 63.4% to 65.1%; the 512K ring alone only moves the evictions to the slot pool (Where the time goes, Why compiled modules are freed). Why it is slower is not traced |
 | A store of decoded ops keyed by physical page and shared by processes and CPUs, with position-independent ops, in memory from the kernel (no nursery, no ring; "as Rosetta keeps translations per binary"), not built (2026-11-21) | bounded first. Guest ASLR off (`randomize_va_space` 0: libraries and PIE programs at the same addresses in every process, which is what such a store would give) changed nothing on one CPU: 8.916M against 8.909M decodes and 6291 against 6522 compiles per `test/app-bench.mjs` boot, because node, bun and claude are non-PIE and already revalidate. Not evicting compiled code gains no time (the row above), not evicting decoded ops neither (the nursery row above). Persisted translations do not carry over: a wasm module cannot be mapped from a file, and V8 (Node 24.22.1) compiles the same 1.3 KiB module in a second thread as slowly as a new one (62-73 against 70-81 µs, `new WebAssembly.Module`, instantiate and first call). Sharing would also need a replacement for the per-CPU exec-TLB generations and code-page write marks, a compile window that no longer reads only its own `kw_cpu`, and a rule for ops freed while another CPU runs them |
 | Chaining interpreted blocks inside `runOps` | the `run` loop is 12% of npm's host time, but every node row got 2-4% slower: the chain code in each branch kind costs more than the returns it saves |
 | Shorter blocks: `max_block` 32, 48 or 16 instead of 64 (2026-11-20, UP bundle) | 32 with the 128K ring, the profile disk (6 boots): `claude --help` +0.8% / -15.9% (first / later runs; the ring alone -15.7%), npm -4.9% / -2.8%, bun cpu.js 0.0% / -9.0%, the mixed sequence -4.8%; the Alpine 20-row sum -3.3% and -5.6% in two sessions (gzip -32%, sha256sum +4-6%); but OpenSSL (5 boots, two sessions) chacha20-poly1305 -25%, sha512 -10%, aes-128-gcm -5..-9%, aes-256-ctr -6%. 32 alone (an earlier round, 6 boots): claude +0.9% / -12.1%, npm -3.4% / -1.8%, bun cpu.js -4.3% / -5.0%; hot guests (`kwemu-harness-jit.wasm`) -0.9..+3.7% (noise ±4%). 48 with the ring: OpenSSL chacha20-poly1305 -11%, aes-256-ctr -6%, sha512 -5%, aes-128-gcm -5%, and no gzip gain. 16: claude +10.9% / -2.9%, hot sha -15.8%, interp -6.0%. The OpenSSL losses are not traced; a length rule that does not cut OpenSSL's blocks might keep the gains (untested) |
