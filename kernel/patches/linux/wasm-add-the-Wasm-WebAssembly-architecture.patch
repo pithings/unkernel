@@ -192,7 +192,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/futex.h            |   70 ++
  arch/wasm/include/asm/hwcap.h            |   25 +
  arch/wasm/include/asm/io.h               |   23 +
- arch/wasm/include/asm/irq.h              |   62 ++
+ arch/wasm/include/asm/irq.h              |   64 ++
  arch/wasm/include/asm/irq_work.h         |   15 +
  arch/wasm/include/asm/irqflags.h         |   98 ++
  arch/wasm/include/asm/kw_emu.h           |  252 +++++
@@ -247,7 +247,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/cpu.c                   |  199 ++++
  arch/wasm/kernel/entry.S                 |  174 +++
  arch/wasm/kernel/head.S                  |   45 +
- arch/wasm/kernel/irq.c                   |  387 +++++++
+ arch/wasm/kernel/irq.c                   |  406 +++++++
  arch/wasm/kernel/irqflags.c              |   10 +
  arch/wasm/kernel/kwemu_stub.c            |   51 +
  arch/wasm/kernel/park.c                  | 1277 ++++++++++++++++++++++
@@ -265,7 +265,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/time.c                  |  126 +++
  arch/wasm/kernel/traps.c                 |  248 +++++
  arch/wasm/kernel/vmlinux.lds.S           |  110 ++
- arch/wasm/kernel/wait.c                  |  268 +++++
+ arch/wasm/kernel/wait.c                  |  267 +++++
  arch/wasm/kernel/wasi.c                  |  382 +++++++
  arch/wasm/lib/Makefile                   |    4 +
  arch/wasm/lib/delay.c                    |   20 +
@@ -279,7 +279,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  183 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10878 insertions(+)
+ 106 files changed, 10898 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -1296,7 +1296,7 @@ diff --git a/arch/wasm/include/asm/irq.h b/arch/wasm/include/asm/irq.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/irq.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,64 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_IRQ_H
@@ -1353,6 +1353,8 @@ new file mode 100644
 +u32 *kw_irq_word_of(int cpu);
 +/* Set @bits in @cpu's word and wake it (any context, any CPU). */
 +void kw_irq_raise(int cpu, u32 bits);
++/* Block this CPU on its pending word until it differs from @cur or @timeout_ns elapses. */
++void kw_irq_wait(u32 *word, u32 cur, long long timeout_ns);
 +/* smp.c: run the IPIs in @bits (in interrupt context). */
 +void kw_handle_ipis(u32 bits);
 +#endif
@@ -5639,7 +5641,7 @@ diff --git a/arch/wasm/kernel/irq.c b/arch/wasm/kernel/irq.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/irq.c
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,406 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Interrupts. There is no asynchronous delivery: pending "interrupts" (the
@@ -5682,9 +5684,13 @@ new file mode 100644
 +static u8 kw_irq0_pad[KW_IRQ_WORD_ALIGN - sizeof(u32)] __used __section(".data..kw_irq0");
 +
 +#ifdef CONFIG_SMP
-+/* The other CPUs' words (index 0 is unused: CPU 0's is wasm_host_irqs). */
++/*
++ * The other CPUs' words (index 0's pending is unused: CPU 0's is
++ * wasm_host_irqs, while sleeping[0] tracks CPU 0's idle/wait state).
++ */
 +static struct {
 +	u32 pending;
++	u32 sleeping;
 +} __aligned(KW_IRQ_WORD_ALIGN) kw_irq_words[NR_CPUS];
 +
 +u32 *kw_irq_word_of(int cpu)
@@ -5697,8 +5703,20 @@ new file mode 100644
 +	u32 *word = kw_irq_word_of(cpu);
 +
 +	atomic_or(bits, (atomic_t *)word);
-+	/* Ends an idle wait: memory.atomic.wait32 there, Atomics.waitAsync on CPU 0. */
-+	__builtin_wasm_memory_atomic_notify((int *)word, ~0U);
++	/* Only enter the host futex wake when the target CPU is blocked. */
++	if (__atomic_load_n(&kw_irq_words[cpu].sleeping, __ATOMIC_SEQ_CST))
++		__builtin_wasm_memory_atomic_notify((int *)word, ~0U);
++}
++
++void kw_irq_wait(u32 *word, u32 cur, long long timeout_ns)
++{
++	int cpu = smp_processor_id();
++
++	__atomic_store_n(&kw_irq_words[cpu].sleeping, 1, __ATOMIC_SEQ_CST);
++	if (__atomic_load_n(word, __ATOMIC_SEQ_CST) == cur)
++		__builtin_wasm_memory_atomic_wait32((int *)word, (int)cur,
++						    timeout_ns);
++	__atomic_store_n(&kw_irq_words[cpu].sleeping, 0, __ATOMIC_RELAXED);
 +}
 +
 +/*
@@ -5970,12 +5988,15 @@ new file mode 100644
 +	/* Stacks of tasks that moved away: dropped before this CPU sleeps. */
 +	kw_stack_drain();
 +	if (!kw_irq_pending() && timeout != 0) {
-+		if (smp_processor_id() == 0)
-+			kw_idle(timeout);	/* the host's devices may wake it too */
-+		else
++		if (smp_processor_id() == 0) {
++			__atomic_store_n(&kw_irq_words[0].sleeping, 1, __ATOMIC_SEQ_CST);
++			if (!__atomic_load_n(kw_this_irq_word(), __ATOMIC_SEQ_CST))
++				kw_idle(timeout);	/* the host's devices may wake it too */
++			__atomic_store_n(&kw_irq_words[0].sleeping, 0, __ATOMIC_RELAXED);
++		} else {
 +			/* Until an IPI (kw_irq_raise()) or the timer; no JSPI needed. */
-+			__builtin_wasm_memory_atomic_wait32((int *)kw_this_irq_word(),
-+							    0, timeout);
++			kw_irq_wait(kw_this_irq_word(), 0, timeout);
++		}
 +	}
 +#else
 +	if (!READ_ONCE(wasm_host_irqs) && timeout != 0)
@@ -6940,7 +6961,7 @@ new file mode 100644
 +			if (timer > 0 && timer < wait)
 +				wait = timer;
 +		}
-+		__builtin_wasm_memory_atomic_wait32((int *)word, (int)cur, wait);
++		kw_irq_wait(word, cur, wait);
 +	}
 +	WRITE_ONCE(*slot, 0);
 +	return true;
@@ -9944,7 +9965,7 @@ diff --git a/arch/wasm/kernel/wait.c b/arch/wasm/kernel/wait.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/wait.c
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,267 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * SMP: how a CPU waits for another. A guest CPU is a host thread that the
@@ -10082,8 +10103,7 @@ new file mode 100644
 +		return;
 +	if (cur && arch_local_save_flags() == ARCH_IRQ_ENABLED)
 +		return;
-+	__builtin_wasm_memory_atomic_wait32((int *)word, (int)cur,
-+			(u64)READ_ONCE(kw_spin_sleep_us) * NSEC_PER_USEC);
++	kw_irq_wait(word, cur, (long long)READ_ONCE(kw_spin_sleep_us) * NSEC_PER_USEC);
 +}
 +
 +/*
