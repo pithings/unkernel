@@ -1460,6 +1460,16 @@ pub fn Jit(comptime I: type) type {
             chain: bool = false,
             /// Base index in `__indirect_function_table` (constant for this CPU instance).
             slot_base: u32 = 0,
+            /// Where the body of function 0 starts (its locals) while that
+            /// body is emitted, else 0: only its `if`s are hinted.
+            body: usize = 0,
+            /// The `if`s of that body hinted unlikely so far. Their offsets in
+            /// the body wait as u16 at the end of `buf`, the first one last,
+            /// until `hintSection` builds the section from them; a module
+            /// whose code grows into them goes without hints.
+            nhints: usize = 0,
+            /// Bytes of the module's branch hint section.
+            hint_len: usize = 0,
 
             fn init(st: *State, region: ?*Region) Emit {
                 return .{
@@ -1651,6 +1661,59 @@ pub fn Jit(comptime I: type) type {
                 e.brExit();
             }
 
+            /// The `if` emitted next is rarely taken: note it for the module's
+            /// branch hint section (`hintSection`).
+            fn hintUnlikely(e: *Emit) void {
+                comptime std.debug.assert(buf_size <= 1 << 16);
+                if (e.body == 0) return;
+                const at = buf_size - 2 * (e.nhints + 1);
+                if (at < e.pos) return;
+                std.mem.writeInt(u16, e.buf[at..][0..2], @intCast(e.pos - e.body), .little);
+                e.nhints += 1;
+            }
+            fn hint(e: *const Emit, i: usize) usize {
+                return std.mem.readInt(u16, e.buf[buf_size - 2 * (i + 1) ..][0..2], .little);
+            }
+            /// Insert the custom section `metadata.code.branch_hint` (the
+            /// branch hinting proposal, part of WebAssembly 3.0) in front of
+            /// the code section, whose id byte is at `code_at`: every noted
+            /// `if` of function 0 is unlikely. An engine lays such an arm out
+            /// of the hot path; without hints V8 leaves half or more of the
+            /// data-TLB miss arms in it. Engines that do not know the section
+            /// skip it, and it is left out when the buffer has no room for it.
+            /// Returns the number of bytes the code section moved by.
+            fn hintSection(e: *Emit, code_at: usize) usize {
+                const name = "metadata.code.branch_hint";
+                const n = e.nhints;
+                const room = buf_size - 2 * n;
+                if (n == 0 or e.pos > room) return 0;
+                // name, one function: index 0 and its hints (offset, size 1, value 0)
+                var payload: usize = 1 + name.len + 1 + 1 + ulebLen(n);
+                for (0..n) |i| payload += ulebLen(e.hint(i)) + 2;
+                const len = 1 + ulebLen(payload) + payload;
+                if (e.pos + len > room) return 0;
+                std.mem.copyBackwards(u8, e.buf[code_at + len .. e.pos + len], e.buf[code_at..e.pos]);
+                const end = e.pos + len;
+                e.pos = code_at;
+                e.op(0x00);
+                e.uleb(payload);
+                e.op(name.len);
+                e.ops(name);
+                e.ops(&.{ 0x01, 0x00 });
+                e.uleb(n);
+                for (0..n) |i| {
+                    e.uleb(e.hint(i));
+                    e.ops(&.{ 0x01, 0x00 });
+                }
+                std.debug.assert(e.pos == code_at + len);
+                e.pos = end;
+                e.hint_len = len;
+                return len;
+            }
+            fn ulebLen(v: usize) usize {
+                return if (v < 1 << 7) 1 else if (v < 1 << 14) 2 else 3;
+            }
+
             /// Push the tag of the data-TLB entry for the address in `I.l_va`
             /// (TLB at `tlb_off`) and keep the entry's address in `I.l_e`. On
             /// a memory32 kernel the address is summed as i32: the same
@@ -1715,6 +1778,7 @@ pub fn Jit(comptime I: type) type {
                 e.k64(12);
                 e.op(W.i64_shr_u);
                 e.op(W.i64_ne);
+                e.hintUnlikely();
                 e.open(W.@"if", W.void_t);
                 e.handBack(k, pc);
                 e.close();
@@ -1739,6 +1803,7 @@ pub fn Jit(comptime I: type) type {
                 e.k64(12);
                 e.op(W.i64_shr_u);
                 e.op(W.i64_ne);
+                e.hintUnlikely();
                 e.open(W.@"if", if (e.mem32) W.i32_t else W.i64_t);
                 e.get(l_x);
                 e.get(l_cpu);
@@ -2326,7 +2391,9 @@ pub fn Jit(comptime I: type) type {
             for (rg.idx[0..rg.n]) |x| home = home or cpu.priv.blocks[x].jx.st < compiled;
             if (!home and grow == null) return;
             st.max_bytes = @max(st.max_bytes, @as(u32, @intCast(len)));
-            st.size[i] = @intCast(len);
+            // What a region's size decides (`noteHot`) is its code: the branch
+            // hints, which an engine may skip, do not count.
+            st.size[i] = @intCast(len - @as(*const Emit, @ptrCast(&cpu.priv.emit)).hint_len);
             const r = kw_host_jit_compile(&st.buf, len, tableSlot(i), compile_warm);
             if (r < 0) {
                 if (grow) |g| {
@@ -2632,10 +2699,12 @@ pub fn Jit(comptime I: type) type {
             if (nfn > 1) e.ops(&.{ 0x06, 0x06, 0x01, 0x7f, 0x01, W.i32_const, 0x00, W.end });
             // export "f"
             e.ops(&.{ 0x07, 0x05, 0x01, 0x01, 'f', 0x00, 0x00 });
+            const code_at = e.pos;
             e.op(0x0a);
             const code_sec = e.reserve();
             e.uleb(nfn);
             const body = e.reserve();
+            e.body = e.pos;
             I.locals(e, rg != null);
 
             // cpu == 0 (never from `run`): return at once. The host calls f so
@@ -2687,9 +2756,15 @@ pub fn Jit(comptime I: type) type {
             e.op(W.i64_or);
             e.op(W.end);
             e.patch(body);
+            e.body = 0;
             I.emitHelpers(e);
             e.patch(code_sec);
             if (!e.ok) return error.Overflow;
+            const moved = e.hintSection(code_at);
+            // `install` patches the members' op numbers in afterwards.
+            if (rg) |r| for (r.op_patch[0..r.n]) |*at| {
+                at.* += moved;
+            };
             return e.pos;
         }
 

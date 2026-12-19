@@ -174,7 +174,14 @@ path on the same `tlb_r`/`tlb_w` arrays; a miss hands the op back before
 it executes, which covers faults, straddles and stores into code pages,
 so SMC detection is unchanged (an ISA may let a load run on after a miss
 or across a page end through `Cpu.jitLoadSplit`, `tlbCheckSplit`, which
-fills the TLB as the interpreter's load would; A64: vector loads). A self-loop becomes a wasm `loop` that
+fills the TLB as the interpreter's load would; A64: vector loads).
+The miss arms are marked unlikely in a `metadata.code.branch_hint` section
+(branch hinting, WebAssembly 3.0; `Emit.hintSection`, format v1 only), so
+that the engine lays them out of the hot path: V8 reads the section from
+13.7 on (Chrome 137, Node 25; Node 24 with
+`--experimental-wasm-branch-hinting`), and an engine that does not know it
+skips it. A module within about 2% of the emit buffer has no room for the
+section and goes without. A self-loop becomes a wasm `loop` that
 polls `*irqp` and checks `jl` at each back edge. The result is `(jl_left
 << 8) | code`: 0..63 = handed back before op k, 64..127 = done
 (terminator retired, or a stop; `code_retry`: enter the block again at
@@ -846,7 +853,13 @@ fewer module bytes, the transfer cache, the inline FP conversions, the
 larger data TLB. Branch hints added to the modules by a post-processor
 (V8's branch-hinting flag on, 4 paired rounds): compiled bytes -9% and
 -22%, tag stalls -23% and -12% (4 of 4), cycles +0.6% on perl-k2 and
--4.0% on perl-k4 (3 of 4, one noisy base round): not decided.
+-4.0% on perl-k4 (3 of 4, one noisy base round): not decided. Hints
+from the emitter on the data-TLB miss arms alone (2026-12-19, V8 13.6
+with its branch-hinting flag, 5 boots each, wall time): every miss arm
+out of line (31% of them without hints, in the kbench modules), MuJoCo's
+`mj_step` +7%, the FP rows of kbench -2 to -4%, two compiles -1%, the
+work-bench and Alpine sums within their spread; without the flag every
+row within its spread, for 1.9% more module bytes.
 
 **The data TLB** (2026-12-04, 16 rows, main-thread cycles). 16384
 entries per data TLB with the fill log and the reverse map, together
@@ -1069,8 +1082,8 @@ The evidence is in Numbers (2026-12-02 to 12-04, one x64 host, V8).
    stands is not that (Rejected designs). Also open: growth that does
    not free and recompile the region (most later-run recompiles with
    guest ASLR off), code that survives a move to another address (most
-   of them with ASLR on), and branch hints from the emitter (fewer
-   bytes, cycles not decided).
+   of them with ASLR on), and branch hints on cold arms other than the
+   data-TLB misses.
 
    Known constraints: one wasm function per member with registers
    through memory cost the hop-heavy harness guests 23-30%;
