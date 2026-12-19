@@ -68,9 +68,9 @@ but SVC, UDF and unallocated space) are handed back without a call.
 - Compiled code polls (`emit.zig` `poll`) at every self-loop back edge and
   checked member entry: `*irqp` (`i32.atomic.load` on shared memory) and,
   where several CPUs exist (`tier.multi_cpu`: atomics builds and the unit
-  tests), the code epoch: `*a64.epoch_ptr` (the address of tier.zig's
-  `code_epoch`, stored by kw_cpu_init and kw_host_reset, since compiled
-  code addresses memory only cpu-relative) against `a64.seen_epoch`.
+  tests), the code epoch: the constant address of tier.zig's `code_epoch`
+  (`tier.epochAddr()`, or `*a64.epoch_ptr` in unit tests so tests can point
+  at a fake epoch after compilation) against `a64.seen_epoch`.
   Either stops the code at the block's start (`code_done_stop`). So a
   compiled loop on one CPU sees another CPU's IC IVAU within one pass. A
   UP kernel's modules have no epoch poll.
