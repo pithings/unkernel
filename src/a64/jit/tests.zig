@@ -1231,6 +1231,51 @@ test "a64 jit: growing the caches between any two slices of a run changes nothin
     }
 }
 
+test "a64 jit: caches whose reserve is lent out ask for it and grow once they have it" {
+    if (!jc.enabled or forced_growth) return error.SkipZigTest;
+    var ms: [2]Machine = .{ try growingMachine(2 << 20), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    const iters = 400;
+    for (&ms) |*m| {
+        chainProgram(m, iters);
+        shrinkArena(m, 600, 512);
+    }
+    ms[0].cpu.cache_hold = 1;
+    var asked_at: ?u64 = null;
+    var compiles_at_release: ?u64 = null;
+    while (true) {
+        const kt = ms[0].run(777);
+        const kr = ms[1].runRef(777);
+        try t.expectEqual(kr, kt);
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+        try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+        if (kr == mach.EV_SYSCALL) break;
+        if (compiles_at_release) |before| {
+            if (jitStats(&ms[0]).compiles > before) try t.expectEqual(kwemu.cpu_size_max, ms[0].cpu.cache_size);
+        }
+        if (ms[0].cpu.cache_hold == 0) continue;
+        // Held: nothing past the start is written, however often it asks.
+        try t.expectEqual(kwemu.cpu_size, ms[0].cpu.cache_size);
+        const reserve: [*]const u8 = @ptrCast(ms[0].cpu);
+        try t.expect(std.mem.allEqual(u8, reserve[kwemu.cpu_size .. kwemu.cpu_size_max - @sizeOf([kwemu.Grow.dropped_n]u32)], 0xa5));
+        if (ms[0].cpu.cache_ask == 0) continue;
+        asked_at = asked_at orelse ms[0].cpu.icount;
+        ms[0].cpu.cache_ask = 0;
+        // The caller frees the reserve a while after the first request. A
+        // snapshot restored right then (kw_host_reset) loses no request:
+        // the next compile that would install a module grows instead.
+        if (ms[0].cpu.icount > asked_at.? + 20 * 777) {
+            ms[0].cpu.cache_hold = 0;
+            ms[0].cpu.resetCache();
+            compiles_at_release = jitStats(&ms[0]).compiles;
+        }
+    }
+    try t.expect(asked_at != null);
+    try t.expectEqual(@as(u32, 0), ms[0].cpu.cache_hold);
+    try t.expectEqual(kwemu.cpu_size_max, ms[0].cpu.cache_size);
+    try t.expectEqual(@as(u64, iters * 19 * chain_adds), ms[0].regs.x[3]);
+}
+
 test "a64 jit: a block decoded again after a nursery reset goes on counting" {
     if (!jc.enabled) return error.SkipZigTest;
     var m = try Machine.init(t.allocator);

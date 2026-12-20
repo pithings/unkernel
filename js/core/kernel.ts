@@ -1506,7 +1506,8 @@ export class Kernel {
 
 		// The kernel copies the initrd into memory it allocates (top-down);
 		// refuse to boot early if that cannot leave the kernel 32 MiB beside
-		// CPU 0's kwemu state (9 MiB, or the last kw.cache= the kernel takes).
+		// CPU 0's kwemu state (the last kw.cache= the kernel takes; without one
+		// 9 MiB: the kernel's default is more only where far more is free).
 		if (initrd?.length) {
 			const kernelArgs = cmdline.split(/\s+/);
 			if (kernelArgs.includes("--")) kernelArgs.length = kernelArgs.indexOf("--");

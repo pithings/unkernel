@@ -360,7 +360,10 @@ grows, the host process is as large as with 9 MiB (445 MiB after boot
 on 4 CPUs, against 506 MiB with 24 MiB from the start, whose structs
 `kw_cpu_init` zeroes); after it, as large as with 24 MiB (the C++ unit
 +110 MiB, sqlite3.c +55 MiB, two Lua builds +320 MiB on 4 CPUs,
-`mj.mjs` +30 to +45 MiB). `MemTotal` is that of 24 MiB either way.
+`mj.mjs` +30 to +45 MiB). `MemTotal` was that of 24 MiB either way
+then; the kernel now lends a CPU's reserve to the guest until that CPU
+grows, and 24 MiB is the default maximum (kernel.md, Lending the
+reserve).
 
 **Sizes**: `kwemu.o` (wasm64, ReleaseFast) 234 KB, 199.6 KB with
 `-Dkwemu-a64-ref`; `kwemu-jit.o` about 600 KB.

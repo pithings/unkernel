@@ -2310,9 +2310,14 @@ pub fn Jit(comptime I: type) type {
             // take the larger layout, and b is gone with every other block.
             const forced = options.cache_grow_after != 0 and st.compiles >= options.cache_grow_after and cpu.cache_size < cpu.priv.grow.max;
             if (cpu.growDue() or forced) {
-                cpu.grow();
-                _ = windowClose(cpu);
-                return true;
+                // (Another CPU's kernel may clear cache_hold: a plain load of
+                // a word, read again at the next compile.)
+                if (@atomicLoad(u32, &cpu.cache_hold, .monotonic) == 0) {
+                    cpu.grow();
+                    _ = windowClose(cpu);
+                    return true;
+                }
+                cpu.cache_ask = 1;
             }
             var rg: Region = .{ .cpu = cpu };
             gatherRegion(cpu, b, &rg);

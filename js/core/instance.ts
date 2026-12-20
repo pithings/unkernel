@@ -196,12 +196,14 @@ export interface CreateKernelOptions {
 	aslr?: boolean;
 	/**
 	 * The most kwemu's caches of decoded and compiled guest code may
-	 * grow to, in MiB per guest CPU: a whole number from 9 (the default) to
-	 * 24, which appends `kw.cache=` to the command line. They start at 9,
+	 * grow to, in MiB per guest CPU: a whole number from 9 to 24, which
+	 * appends `kw.cache=` to the command line. Default: the kernel's, 24
+	 * unless the guest's memory is small for its CPUs. They start at 9,
 	 * and a CPU whose program keeps compiling code they have just dropped
-	 * (a compiler) takes the rest. The memory is reserved in the guest's
-	 * (`memoryMiB`); the host commits it, and keeps more compiled code,
-	 * only for a CPU that grew (docs/1.sdk/16.options.md, Code cache).
+	 * (a compiler) takes the rest; 9 keeps them as they start. The memory
+	 * is part of the guest's (`memoryMiB`), which uses it for files and
+	 * programs until a CPU grows; a CPU that grew also keeps more compiled
+	 * code in the host (docs/1.sdk/16.options.md, Code cache).
 	 */
 	codeCacheMiB?: number;
 	/**

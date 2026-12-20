@@ -524,6 +524,10 @@ pub const Cpu = extern struct {
     /// The size whose layout the caches have: `cpu_size`, and kw_cpu_init's
     /// `size` once they have grown.
     cache_size: u64,
+    /// Set by the caller while the bytes past `cache_size` are lent out
+    /// (kw_emu.h, "Lending the reserve"): `cache_ask` instead of `grow`.
+    cache_hold: u32,
+    cache_ask: u32,
     priv: Priv,
 
     // ---- the arrays after the struct (`Layout`) -------------------------------
@@ -1064,10 +1068,11 @@ pub const Cpu = extern struct {
         return .{ @intCast(key >> (64 - @ctz(@as(usize, Grow.dropped_n)))), @as(u32, @truncate(key)) | 1 };
     }
 
+    /// (`due` stays: a host reset between the request for the reserve and
+    /// the growth must not leave the reserve taken and unused.)
     fn clearDropped(self: *Cpu) void {
         self.priv.grow.drops = 0;
         self.priv.grow.regens = 0;
-        self.priv.grow.due = 0;
         if (self.cache_size == self.priv.grow.max) return;
         // Volatile stores: no memset import in the wasm object.
         const tags: [*]volatile u32 = self.dropped();
@@ -1557,7 +1562,7 @@ comptime {
     std.debug.assert(abi_version == c.KW_ABI_VERSION);
     std.debug.assert(@alignOf(Cpu) == 8);
     std.debug.assert(@sizeOf(Slot) == 16);
-    for (.{ "phys_base", "pgd", "irq_pending", "budget", "icount", "ev", "jit_busy", "flush_all", "cache_size" }) |f|
+    for (.{ "phys_base", "pgd", "irq_pending", "budget", "icount", "ev", "jit_busy", "flush_all", "cache_size", "cache_hold", "cache_ask" }) |f|
         std.debug.assert(@offsetOf(Cpu, f) == @offsetOf(c.struct_kw_cpu, f));
     std.debug.assert(@offsetOf(Cpu, "priv") >= @sizeOf(c.struct_kw_cpu));
     std.debug.assert(@sizeOf(Event) == @sizeOf(c.struct_kw_event));

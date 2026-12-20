@@ -165,6 +165,9 @@ struct kw_cpu {
 	uint32_t flush_all;            /* set by other CPUs, cleared by kwemu */
 	uint64_t cache_size;           /* the size the caches have now:
 					  KW_CPU_SIZE, then kw_cpu_init's */
+	/* see "Lending the reserve" below */
+	uint32_t cache_hold;           /* written by the caller only */
+	uint32_t cache_ask;            /* set by kwemu, cleared by the caller */
 };
 
 /*
@@ -174,6 +177,13 @@ struct kw_cpu {
  * dropped. Until then kwemu writes only the first KW_CPU_SIZE bytes and
  * the last 64 KiB; it takes all at once if that holds no more compiled
  * code (see cache_size).
+ *
+ * Lending the reserve: a caller may use the bytes kwemu does not write yet
+ * for something else. It sets cache_hold after kw_cpu_init, while
+ * cache_size is KW_CPU_SIZE; kwemu then sets cache_ask instead of taking
+ * the rest, at every compile that would. The caller frees the bytes (their
+ * content does not matter), clears cache_hold, from any CPU, and the next
+ * such compile takes them. If it cannot, the caches stay as they are.
  */
 void kw_cpu_init(struct kw_cpu *cpu, uint64_t size);
 

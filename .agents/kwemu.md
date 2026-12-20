@@ -125,8 +125,9 @@ block is shaped is the ISA's (a64/tier.md).
   towards the compile threshold (`loopDone`): under a stream of IPIs a hot
   loop otherwise never got compiled.
 - **Cache size.** The kernel chooses the size of `struct kw_cpu`
-  (`kw_cpu_init`; kernel.md, `kw.cache=`), from 9 MiB, the default, which
-  everything in this file describes unless it says otherwise, to 24 MiB.
+  (`kw_cpu_init`; kernel.md, `kw.cache=`), from 9 MiB, which the caches
+  start with and everything in this file describes unless it says
+  otherwise, to 24 MiB, the kernel's default.
   The arrays that grow lie after the fixed part of `Cpu`, at offsets
   `Cpu.priv.lay` holds (`kwemu.Layout`: the block table first, at a fixed
   offset, so that compiled code still names a block by a 24-bit offset
@@ -137,7 +138,7 @@ block is shaped is the ISA's (a64/tier.md).
 
   | Size | Tenured ring | JIT slots | Block table | Nursery |
   | --- | ---: | ---: | ---: | ---: |
-  | 9 MiB (default) | 128K ops | 1024 | 32K blocks | 278K ops |
+  | 9 MiB (the start) | 128K ops | 1024 | 32K blocks | 278K ops |
   | 12 MiB | 256K | 2048 | 32K | 336K |
   | 16 MiB | 256K | 2048 | 64K | 479K |
   | 24 MiB | 512K | 4096 | 64K | 723K |
@@ -169,7 +170,12 @@ block is shaped is the ISA's (a64/tier.md).
   and only a full flush would free the modules. Each CPU decides for
   itself, like everything else in its `struct kw_cpu`. Until a CPU
   grows, kwemu writes only the default's bytes and the tags, so the
-  host commits no memory for the rest. A reserved size whose ring is no
+  kernel lends the rest to the guest as a CMA area and sets
+  `Cpu.cache_hold`: `compile` then sets `cache_ask` instead of growing,
+  every time it is due, until the kernel has taken the area back and
+  cleared `cache_hold` (kw_emu.h, "Lending the reserve"; kernel.md).
+  The host commits memory for the rest only as the guest or the grown
+  caches write it. A reserved size whose ring is no
   larger than the default's (10 and 11 MiB) is used in full from the
   start, and without the JIT nothing reaches the ring, so the caches keep
   the default's layout (a larger nursery was no faster: Cache, below).
@@ -272,7 +278,7 @@ Perl kernels (`work.pl 1`) compile about 1% of their time and moved only
 within their noise (about ±8%).
 
 **Slots.** kwemu owns 4096 stub functions in the function table, of
-which a CPU uses as many as its pool has entries (1024 by default;
+which a CPU uses as many as its pool has entries (1024 until it grows;
 Cache size): no table growth and no allocator. A stub returns "handed back at op 0", so
 an empty slot is harmless. When all are in use a clock (second chance)
 evicts one. Slots are freed only from `run` between entries, never from

@@ -972,7 +972,7 @@ as `"max"`, `"module-not-smp"` or `"not-isolated"`.
 On a server, `worker: true` keeps the event loop free at no cost in speed,
 and `cpus: 4` gets most of what more CPUs give (about 3x on parallel work;
 8 or 16 add little, and each CPU adds to boot time and takes 9 MiB of
-guest memory, or what `codeCacheMiB` says). `node test/profile.ts` measures your host, and the page's
+guest memory, 24 once its code cache grew: `codeCacheMiB`). `node test/profile.ts` measures your host, and the page's
 `/profile.html` a browser.
 
 ### Boot options and helpers

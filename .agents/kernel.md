@@ -134,15 +134,48 @@ a patch re-export.
   belongs to a new module instance, so kwemu forgets its JIT slots without
   `kw_host_jit_free`, asks `kw_host_jit_caps` again and drops all decoded
   code.
-- A `struct kw_cpu` is `KW_CPU_SIZE` (9 MiB) unless `kw.cache=MiB` on the
-  command line says more, up to `KW_CPU_SIZE_MAX` (24 MiB; `tlb.c`,
+- A `struct kw_cpu` is what `kw.cache=MiB` on the command line says, from
+  `KW_CPU_SIZE` (9 MiB) to `KW_CPU_SIZE_MAX` (24 MiB; `tlb.c`,
   `kw_cpu_size`; another value is ignored with a `kw.cache:` message; the
-  SDK's `codeCacheMiB`, the CLI's `--code-cache`). `setup_arch()` takes
-  every CPU's from memblock, so it comes out of guest RAM, and
+  SDK's `codeCacheMiB`, the CLI's `--code-cache`). Without one it is
+  `KW_CPU_SIZE_MAX`, or `KW_CPU_SIZE` where the reserves of all CPUs (15
+  MiB each) are more than an eighth of the memory that is free at boot
+  (`kw_cache_default()`: 1 CPU below about 140 MiB, 4 below 500, 8 below
+  980). `setup_arch()` takes every CPU's from memblock, and
   `kw_cpu_init()` gets the size: kwemu's caches of decoded and compiled
   code start with what `KW_CPU_SIZE` holds and take what is beyond it
-  when the guest needs it (kwemu.md, Interpreter machinery, Cache size). `/proc/cpuinfo` has each CPU's
-  current size (`kw cache`, from `cpu->cache_size`). About 9 KiB of the default is spare with the JIT, whose
+  when the guest needs it (kwemu.md, Interpreter machinery, Cache size).
+  `/proc/cpuinfo` has each CPU's current size (`kw cache`, from
+  `cpu->cache_size`).
+  **Lending the reserve** (`tlb.c`, `kw_cache_lend()`; `select CMA`):
+  while a CPU's caches can still grow, the whole pageblocks between
+  `KW_CPU_SIZE` and the last 64 KiB of its struct (kwemu's tags) are a
+  CMA area (`kwcacheN`; `CMA_AREAS` is `NR_CPUS` in `kw_smp.config`), so
+  the page allocator uses them for movable pages (page cache, anonymous
+  memory; not slab or page tables, hence the eighth above) and MemTotal
+  counts them: a CPU that never grows costs 256 KiB, not 15 MiB
+  (MemTotal at 512 MiB: 504,852 kB on 1 CPU and 474,616 on 4, against
+  505,132 and 475,656 before; 2026-12-20). The CPU has `cache_hold` set,
+  so kwemu sets `cache_ask` instead of growing; `user_mode_loop()` sees
+  it after `kw_run()` (`kw_cache_ask()`), and a work item takes the area
+  with `cma_alloc()`, which drops the clean page cache in it and
+  migrates the rest, and clears `cache_hold`: the next compile that is
+  due grows. Nothing is taken while the area is more than an eighth of
+  `MemAvailable` (118 MiB: the caches only save time, and a guest that
+  short of memory needs the 15 MiB more), and a take fails when a page
+  of the area cannot move right then (a folio under I/O); the caches
+  then stay as they are, and a request a second or more later tries
+  again. kwemu keeps `Grow.due` across `kw_host_reset()`, so a snapshot
+  taken between the take and the growth loses neither.
+  Pageblocks are 256 KiB on UP too for this (`kw_defconfig`; config.md).
+  Measured 2026-12-20 at 512 MiB with memory full of page cache and 127
+  MiB of anonymous memory (`MemFree` 4 to 8 MiB, `CmaFree` 0), sqlite3.c
+  on 1 CPU and a Lua build on 4, where every CPU grew: the work item ran
+  0.03 to 0.25 ms after the request and took the 14.75 MiB in 2 to 27
+  ms (15 takes, 10 of them timed, none failed), the object files were
+  the same as without, and nothing was killed. With 81 MiB available a
+  CPU asked and stayed at 9 MiB, and the build finished.
+  About 9 KiB of the default is spare with the JIT, whose
   emission state (8 KiB, jitcore.zig `EmitArea`) lives there rather than
   on the 16 KiB kernel stack (kwemu.md, Numbers, Sizes). Zig checks its layouts against the header at compile
   time through translate-c.
