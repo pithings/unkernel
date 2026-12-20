@@ -146,7 +146,7 @@ const ppn_mask: u64 = (1 << 44) - 1;
 /// cutting 3-way conflict thrashing that drops region members).
 pub const block_ways = 4;
 const nsets_default: u32 = 8192;
-/// Op arena (16 bytes per op, 6.34 MiB). With 128K ops, node's startup
+/// Op arena (16 bytes per op, 6.31 MiB). With 128K ops, node's startup
 /// filled it every ~2M instructions (about 270 resets per `npx --version`,
 /// each freeing every compiled block); 384K ops cut npx by ~7%.
 /// Two parts: the nursery [0, Priv.nursery), where blocks are decoded, and
@@ -154,10 +154,13 @@ const nsets_default: u32 = 8192;
 /// compiled (`tenure`). A full nursery is reset without touching compiled
 /// code (`resetNursery`); the tenured part is a ring whose oldest blocks
 /// make room (their code is dropped).
-const nops_default = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops - fp_extra_ops - iv_extra_ops - pool_extra_ops - xtlb_extra_ops;
+const nops_default = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops - fp_extra_ops - iv_extra_ops - pool_extra_ops - xtlb_extra_ops - members_extra_ops;
 /// Ops given up for the exec TLB beyond 256 sets and its fill log (48.3
 /// KiB: 3K ops), so that KW_CPU_SIZE stays. The nursery shrinks by as much.
 const xtlb_extra_ops = (2 * (tlb_n - 256) * @sizeOf(XTlb) + @sizeOf(XLog) + @sizeOf(Slot) - 1) / @sizeOf(Slot);
+/// Ops given up for region members as 32-bit block indexes instead of 16-bit
+/// ones (jitcore.zig `PoolEntry.members`), so `KW_CPU_SIZE` stays unchanged.
+const members_extra_ops = if (jc.enabled) jc.npool_default * jc.max_members * 2 / @sizeOf(Slot) else 0;
 /// Ops given up for the JIT transfer cache (`jc.xfer_n` 16-byte entries + log + page filter)
 /// so `KW_CPU_SIZE` stays unchanged.
 const xfer_extra_ops = if (jc.enabled) jc.xfer_n + 64 else 0;
@@ -177,7 +180,7 @@ const dtlb_extra_ops = blk: {
     const extra: usize = 2 * (dtlb_n - 1024) * @sizeOf(Tlb) + @sizeOf(DLog) + @sizeOf(WRmap);
     break :blk (extra + 16 * 1024 - 1) / (16 * 1024) * 1024;
 };
-/// The tenured ring's size in ops (the nursery has the rest, 278K): it holds
+/// The tenured ring's size in ops (the nursery has the rest, 276K): it holds
 /// the compiled set of one run of a Bun-based program, and a smaller
 /// nursery made npm slower (a64/performance.md, Tenured ring).
 pub const ten_default = 128 * 1024;
@@ -450,9 +453,8 @@ pub const Layout = extern struct {
 
     /// The tenured ring is the largest power of two of ops within a third
     /// of the size, and the JIT's pool grows with it (128 ops per entry).
-    /// The block table doubles once, at 16 MiB: region members are 16-bit
-    /// block indexes (jitcore.zig `PoolEntry.members`). What is left goes
-    /// to the nursery. The exec TLB keeps its size (.agents/a64/performance.md,
+    /// The block table doubles once, at 16 MiB. What is left goes to the
+    /// nursery. The exec TLB keeps its size (.agents/a64/performance.md,
     /// Exec TLB).
     pub fn of(size: usize) Layout {
         const log2 = std.math.log2_int;
@@ -1547,7 +1549,7 @@ comptime {
         const l = Layout.of(mib << 20);
         std.debug.assert(l.ops + @as(usize, l.nops) * @sizeOf(Slot) <= mib << 20);
         std.debug.assert(l.nops - l.ring >= nops_default - ten_default);
-        std.debug.assert(l.nblocks - 1 <= jc.nameless_block and l.npool <= jc.npool_max);
+        std.debug.assert(l.npool <= jc.npool_max);
     }
     // Compiled code names a block by its offset from the cpu in 24 bits (jitcore.zig `enter`).
     std.debug.assert(Layout.of(cpu_size_max).pool <= 1 << 24);

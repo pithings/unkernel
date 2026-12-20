@@ -75,10 +75,6 @@ pub const enabled = options.jit and builtin.cpu.arch == .wasm64;
 /// (kwemu.zig `Layout`): kwemu owns that many table slots (stub functions).
 pub const npool_default: u32 = 1024;
 pub const npool_max = kwemu.Layout.of(kwemu.cpu_size_max).npool;
-/// A region names its members as block index + 1 in 16 bits
-/// (`PoolEntry.members`), so the block with this index, the last one of the
-/// largest block table, has no name: `victim` leaves it empty.
-pub const nameless_block = std.math.maxInt(u16);
 /// 2-way set-associative transfer cache for chained inter-module exits (`chainOut`).
 pub const xfer_sets = 1024;
 pub const xfer_ways = 2;
@@ -400,7 +396,7 @@ pub const PoolEntry = if (enabled) extern struct {
     /// Block index + 1 of each region member (0: none). A member that was
     /// re-decoded since is dead: its `st` no longer names this entry, and
     /// the region's code never enters it again.
-    members: [max_members]u16,
+    members: [max_members]u32,
     /// The low 16 bits of each member's `op` when it was compiled (its
     /// code is that decode; see `noteHot`).
     member_op: [max_members]u16,
@@ -629,11 +625,6 @@ pub inline fn newBlock(cpu: *Cpu) BlockState {
     return .{ .st = cpu.priv.jit.threshold };
 }
 
-/// Whether b is the block no region can name (`nameless_block`).
-inline fn nameless(cpu: *const Cpu, b: *const Block) bool {
-    return @intFromPtr(b) - @intFromPtr(cpu) == blocks_off + nameless_block * @sizeOf(Block);
-}
-
 /// Block-table replacement (kwemu lookupSlow): of a set's ways, the one
 /// with less to lose: an empty way, else the one with least countdown
 /// progress (compiled counts as more than any); `alt` breaks ties by rotating
@@ -647,7 +638,6 @@ pub fn victim(cpu: *Cpu, ways: *[kwemu.block_ways]Block, alt: u8) usize {
     var any_compiled = false;
     for (0..kwemu.block_ways) |k| {
         const i = (start + k) & (kwemu.block_ways - 1);
-        if (nameless(cpu, &ways[i])) continue;
         const h = heatOf(cpu, &ways[i]);
         if (h == std.math.maxInt(u32)) any_compiled = true;
         if (h < min_h) {
@@ -657,7 +647,7 @@ pub fn victim(cpu: *Cpu, ways: *[kwemu.block_ways]Block, alt: u8) usize {
     }
     if (min_h == std.math.maxInt(u32)) {
         if (kwemu.stats_on) kwemu.gx(cpu, kwemu.Gx.v_both_compiled, 1);
-        return if (nameless(cpu, &ways[start])) start ^ 1 else start;
+        return start;
     }
     if (ways[w].pc == std.math.maxInt(u64)) return w; // empty way: not an eviction
     if (kwemu.stats_on and any_compiled and min_h != 0) {
@@ -746,7 +736,7 @@ pub fn evict(cpu: *Cpu, b: *Block) void {
 noinline fn dropMember(cpu: *Cpu, b: *Block, why: Why) void {
     dropXfer(cpu, b.pc);
     const i = b.jx.st & slot_mask;
-    const me: u16 = @intCast(blockIndex(cpu, b) + 1);
+    const me = blockIndex(cpu, b) + 1;
     b.jx.st = never;
     for (pool(cpu)[i].members) |m| {
         if (m != 0 and m != me and slotOf(&cpu.blocks()[m - 1]) == i + 1) return;

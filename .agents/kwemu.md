@@ -138,17 +138,16 @@ block is shaped is the ISA's (a64/tier.md).
 
   | Size | Tenured ring | JIT slots | Block table | Nursery |
   | --- | ---: | ---: | ---: | ---: |
-  | 9 MiB (the start) | 128K ops | 1024 | 32K blocks | 278K ops |
-  | 12 MiB | 256K | 2048 | 32K | 336K |
-  | 16 MiB | 256K | 2048 | 64K | 479K |
-  | 24 MiB | 512K | 4096 | 64K | 723K |
+  | 9 MiB (the start) | 128K ops | 1024 | 32K blocks | 276K ops |
+  | 12 MiB | 256K | 2048 | 32K | 332K |
+  | 16 MiB | 256K | 2048 | 64K | 475K |
+  | 24 MiB | 512K | 4096 | 64K | 715K |
 
   The ring is the largest power of two of ops within a third of the
   size, with one slot per 128 ops of it; the block table doubles once,
-  at 16 MiB (64K blocks is the most region members can name, and of
-  those `victim` leaves the last one empty: a member is a block index + 1
-  in 16 bits; `blockSet` keeps its shift of 15, so only its mask is read
-  from the cpu); the rest is nursery, so a size between two rows only has
+  at 16 MiB (a region names a member as a block index + 1 in 32 bits;
+  `blockSet` keeps its shift of 15, so only its mask is read from the
+  cpu); the rest is nursery, so a size between two rows only has
   a larger nursery than the row before it. The exec TLB does not grow
   (a64/performance.md, Exec TLB). The stubs of the largest pool are
   always in the kernel's table.
@@ -181,13 +180,12 @@ block is shaped is the ISA's (a64/tier.md).
   the default's layout (a larger nursery was no faster: Cache, below).
   `-Dkwemu-cache-grow-after=N` grows every CPU after N compiles
   instead, for tests.
-- **Cache.** 32K block slots, 406K op slots (6.34 MiB of the 9 MiB
+- **Cache.** 32K block slots, 404K op slots (6.31 MiB of the 9 MiB
   `KW_CPU_SIZE`; the data TLBs past 1024 entries each, their fill log
   and the reverse map take 35K, the exec TLB past 256 sets and its fill
   log 3K, the JIT's transfer cache about 2K, its FP levels and page-window
-  bookkeeping 2K). The op
-  arena has a nursery (about 278K slots) where blocks are decoded and a
-  tenured ring (128K, `ten_default`) where a block's ops are copied when
+  bookkeeping 2K, region members as 32-bit indexes 2K). The op arena has a
+  nursery (about 276K slots) where blocks are decoded and a tenured ring (128K, `ten_default`) where a block's ops are copied when
   it is compiled (after its module is emitted and fits, so members cut
   from an overflowing module evict nothing; the checked entries' op
   numbers are patched in then). When the nursery fills, only its ops
@@ -201,9 +199,7 @@ block is shaped is the ISA's (a64/tier.md).
   mistakes a later copy for the one it was emitted from. The table
   replaces the way with less countdown progress (compiled counts as most);
   the survivor loses half its progress. Only kw_cpu_init, kw_set_isa,
-  kw_host_reset and a cache that grows drop everything. Why so: a64/tier.md, The op arena. The
-  block table cannot grow past 64K entries (region members are u16 block
-  indexes); a larger nursery was no faster (measured beyond 320K ops;
+  kw_host_reset and a cache that grows drop everything. Why so: a64/tier.md, The op arena. A larger nursery was no faster (measured beyond 320K ops;
   a64/performance.md, Tenured ring).
 - **FP** (`fpu.zig`). All five rounding modes and flags exact. RNE uses
   host-float fast paths with exact inexact detection. f64 FMA uses Boldo
@@ -693,8 +689,9 @@ JIT: no errors, and each CPU still collects what it frees.
 
 **Sizes** (2026-11-23). `struct kw_cpu` with the JIT leaves 11,840 bytes
 of `KW_CPU_SIZE` spare, 3,312 in a `-Dkwemu-stats` build (`jc.State` and the
-default's 1024 pool entries are 117,376 bytes, of them the 32 KiB emit
-buffer and `members` and `member_op` 64 KiB at 16 members; every block carries an 8-byte `jx`):
+default's 1024 pool entries were 117,376 bytes, of them the 32 KiB emit
+buffer and `members` and `member_op` 64 KiB at 16 members, 96 KiB since
+members are 32-bit block indexes; every block carries an 8-byte `jx`):
 check the headroom before growing JIT tables. A table can take its room
 from the op nursery instead, with no change to `KW_CPU_SIZE` or the ABI
 (a 32 KiB table costs 2048 ops; the data TLBs past 1024 entries,

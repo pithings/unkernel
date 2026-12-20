@@ -1118,24 +1118,49 @@ test "a64 jit: the largest struct kw_cpu runs and compiles like the default one"
         try t.expectEqual(@as(usize, 1 << 16), m.cpu.blocks().len);
         if (!jc.enabled) continue;
         try t.expectEqual(jc.npool_max, jc.pool(m.cpu).len);
-        // A region names its members in 16 bits: the last block stays empty.
-        const last_set = m.cpu.blocks()[m.cpu.blocks().len - kwemu.block_ways ..][0..kwemu.block_ways];
-        for (0..kwemu.block_ways) |alt| try t.expect(jc.victim(m.cpu, last_set, @intCast(alt)) != kwemu.block_ways - 1);
-        // The same when every way that has a name holds a compiled block.
-        for (last_set[0 .. kwemu.block_ways - 1], 0..) |*way, k| {
-            way.pc = 0x1000 + 4 * k;
-            way.jx.st = jc.compiled;
-        }
-        for (0..kwemu.block_ways) |alt| try t.expect(jc.victim(m.cpu, last_set, @intCast(alt)) != kwemu.block_ways - 1);
-        for (last_set) |*way| {
-            way.pc = std.math.maxInt(u64);
-            way.jx.st = jc.never;
-        }
     }
     try t.expect(std.mem.eql(u8, std.mem.asBytes(&regs[0]), std.mem.asBytes(&regs[1])));
     try t.expectEqual(@as(u64, 6 * 19 * chain_adds), regs[1].x[3]);
     try t.expectEqual(compiles[0], compiles[1]);
     if (jc.enabled) try t.expect(compiles[1] > 0);
+}
+
+test "a64 jit: the last block of the largest block table is a region member like any other" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var m = try Machine.initCpuSize(t.allocator, 2 << 20, kwemu.cpu_size_max);
+    defer m.deinit();
+    m.cpu.grow();
+    const blocks = m.cpu.blocks();
+    // One block per way of the last set, each a branch in the last word of
+    // its page, in a loop that x2 counts.
+    var pcs: [kwemu.block_ways]u64 = undefined;
+    var found: usize = 0;
+    var page: u64 = 0x20;
+    while (found < pcs.len) : (page += 1) {
+        const pc = (page << 12) + 0xffc;
+        if (m.cpu.blockSet(pc) != blocks.len - kwemu.block_ways) continue;
+        pcs[found] = pc;
+        found += 1;
+    }
+    const tail = pcs[0] - 0xffc - 0x1000;
+    for (pcs, 0..) |pc, k| {
+        m.code(pc & ~@as(u64, 0xfff), &.{svc});
+        std.mem.writeInt(u32, m.at(pc)[0..4], b(pc, if (k + 1 < pcs.len) pcs[k + 1] else tail), .little);
+    }
+    const iters = 2000;
+    const add_x3_1: u32 = 0x9100_0463;
+    const subs_x2_1: u32 = 0xf100_0442;
+    m.code(tail, &.{ add_x3_1, subs_x2_1, 0x5400_0000 | ((@as(u32, @truncate((pcs[0] -% (tail + 8)) >> 2)) & 0x7ffff) << 5) | 1, svc });
+    m.regs.x[2] = iters;
+    m.regs.pc = pcs[0];
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(1 << 30));
+    try t.expectEqual(@as(u64, iters), m.regs.x[3]);
+    // Its index + 1 does not fit 16 bits.
+    const last = &blocks[blocks.len - 1];
+    try t.expect(std.mem.indexOfScalar(u64, &pcs, last.pc) != null);
+    const slot = jc.slotOf(last);
+    try t.expect(slot != 0);
+    try t.expect(std.mem.indexOfScalar(u32, &jc.pool(m.cpu)[slot - 1].members, @intCast(blocks.len)) != null);
 }
 
 /// -Dkwemu-cache-grow-after grows every cache that can after a fixed number of compiles, whatever these tests set up.
