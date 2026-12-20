@@ -198,8 +198,8 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/irq.h              |   62 ++
  arch/wasm/include/asm/irq_work.h         |   15 +
  arch/wasm/include/asm/irqflags.h         |   98 ++
- arch/wasm/include/asm/kw_emu.h           |  262 +++++
- arch/wasm/include/asm/kwcpu.h            |   30 +
+ arch/wasm/include/asm/kw_emu.h           |  271 +++++
+ arch/wasm/include/asm/kwcpu.h            |   32 +
  arch/wasm/include/asm/kwprof.h           |  106 ++
  arch/wasm/include/asm/linkage.h          |   15 +
  arch/wasm/include/asm/mmu.h              |   10 +
@@ -247,12 +247,12 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/Makefile                |   31 +
  arch/wasm/kernel/Makefile.syscalls       |    6 +
  arch/wasm/kernel/asm-offsets.c           |   20 +
- arch/wasm/kernel/cpu.c                   |  215 ++++
+ arch/wasm/kernel/cpu.c                   |  219 ++++
  arch/wasm/kernel/entry.S                 |  174 +++
  arch/wasm/kernel/head.S                  |   45 +
  arch/wasm/kernel/irq.c                   |  396 +++++++
  arch/wasm/kernel/irqflags.c              |   10 +
- arch/wasm/kernel/kwemu_stub.c            |   51 +
+ arch/wasm/kernel/kwemu_stub.c            |   52 +
  arch/wasm/kernel/park.c                  | 1275 ++++++++++++++++++++++
  arch/wasm/kernel/process.c               |  545 +++++++++
  arch/wasm/kernel/prof.c                  |  314 ++++++
@@ -277,12 +277,12 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/mm/fault.c                     |  367 +++++++
  arch/wasm/mm/init.c                      |   47 +
  arch/wasm/mm/sigpage.c                   |   63 ++
- arch/wasm/mm/tlb.c                       |  436 ++++++++
+ arch/wasm/mm/tlb.c                       |  437 ++++++++
  drivers/tty/hvc/Kconfig                  |   18 +
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  183 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 11156 insertions(+)
+ 106 files changed, 11173 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -1532,7 +1532,7 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/kw_emu.h
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,271 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
 + * Contract between the wasm Linux kernel (arch side) and the guest CPU
@@ -1698,9 +1698,18 @@ new file mode 100644
 +	/* see "jit_busy / flush_all" above */
 +	uint32_t jit_busy;             /* written by kwemu only */
 +	uint32_t flush_all;            /* set by other CPUs, cleared by kwemu */
++	uint64_t cache_size;           /* the size the caches have now:
++					  KW_CPU_SIZE, then kw_cpu_init's */
 +};
 +
-+/* Zero and initialise the whole block of `size` bytes (see KW_CPU_SIZE). */
++/*
++ * Initialise the block of `size` bytes (see KW_CPU_SIZE). The caches of
++ * decoded and compiled code start with what KW_CPU_SIZE bytes hold and
++ * take all of it, once, when the guest keeps compiling code they have just
++ * dropped. Until then kwemu writes only the first KW_CPU_SIZE bytes and
++ * the last 64 KiB; it takes all at once if that holds no more compiled
++ * code (see cache_size).
++ */
 +void kw_cpu_init(struct kw_cpu *cpu, uint64_t size);
 +
 +/*
@@ -1799,7 +1808,7 @@ diff --git a/arch/wasm/include/asm/kwcpu.h b/arch/wasm/include/asm/kwcpu.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/kwcpu.h
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,32 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * The kwemu software CPU of the running CPU (arch/wasm/mm/tlb.c), and the
@@ -1823,10 +1832,12 @@ new file mode 100644
 +/* The other CPUs' come from kw_smp_init_cpus() (smp.c). */
 +extern struct kw_cpu *kw_cpus[NR_CPUS];
 +#define wasm_kw_cpu (kw_cpus[raw_smp_processor_id()])
++#define kw_cpu_of(cpu) (kw_cpus[cpu])
 +/* A secondary CPU sets up its kwemu (tlb.c). */
 +void kw_cpu_start(void);
 +#else
 +extern struct kw_cpu *wasm_kw_cpu;
++#define kw_cpu_of(cpu) wasm_kw_cpu
 +#endif
 +
 +#endif /* _ASM_WASM_KWCPU_H */
@@ -5276,7 +5287,7 @@ diff --git a/arch/wasm/kernel/cpu.c b/arch/wasm/kernel/cpu.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/cpu.c
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,219 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#include <linux/bits.h>
@@ -5289,6 +5300,7 @@ new file mode 100644
 +#include <linux/string.h>
 +#include <asm/hwcap.h>
 +#include <asm/kw_emu.h>
++#include <asm/kwcpu.h>
 +
 +/*
 + * The arm64 features user space can detect: AT_HWCAP and the "Features"
@@ -5479,7 +5491,10 @@ new file mode 100644
 +	seq_puts(m, "CPU architecture: 8\n");
 +	seq_printf(m, "CPU variant\t: 0x%x\n", (KW_MIDR >> 20) & 0xf);
 +	seq_printf(m, "CPU part\t: 0x%03x\n", (KW_MIDR >> 4) & 0xfff);
-+	seq_printf(m, "CPU revision\t: %d\n\n", KW_MIDR & 0xf);
++	seq_printf(m, "CPU revision\t: %d\n", KW_MIDR & 0xf);
++	/* What kwemu's caches of this CPU have now, of what kw.cache= reserved. */
++	seq_printf(m, "kw cache\t: %llu of %lu MiB\n\n",
++		   READ_ONCE(kw_cpu_of(cpu_id)->cache_size) >> 20, kw_cpu_size >> 20);
 +
 +	return 0;
 +}
@@ -6141,7 +6156,7 @@ diff --git a/arch/wasm/kernel/kwemu_stub.c b/arch/wasm/kernel/kwemu_stub.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/kwemu_stub.c
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Placeholder kwemu (include/kw_emu.h) used when building without KWEMU=. */
 +
@@ -6152,6 +6167,7 @@ new file mode 100644
 +void kw_cpu_init(struct kw_cpu *cpu, uint64_t size)
 +{
 +	memset(cpu, 0, size);
++	cpu->cache_size = size;
 +}
 +
 +uint32_t kw_run(struct kw_cpu *cpu, struct kw_regs *regs)
@@ -11413,7 +11429,7 @@ diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/mm/tlb.c
-@@ -0,0 +1,436 @@
+@@ -0,0 +1,437 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * The kwemu software CPU: one per kernel CPU. Its translation cache plays
@@ -11449,8 +11465,9 @@ new file mode 100644
 +
 +/*
 + * kw.cache=MiB: the size of each CPU's struct kw_cpu, from KW_CPU_SIZE (the
-+ * default) to KW_CPU_SIZE_MAX. What is beyond the default goes to kwemu's
-+ * caches of decoded and compiled code.
++ * default) to KW_CPU_SIZE_MAX. kwemu's caches of decoded and compiled code
++ * start with what KW_CPU_SIZE holds and take what is beyond it when the
++ * guest keeps compiling code they dropped (kw_cpu_init()).
 + */
 +static int __init kw_cache_param(char *arg)
 +{

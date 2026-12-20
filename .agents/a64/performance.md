@@ -325,6 +325,43 @@ The kernel with the stubs of the largest pool is 240 KiB larger (bundle
 exec TLB had 256 sets for these measurements; its size does not follow
 the caches' (Exec TLB, above).
 
+**Growing caches** (2026-12-20; `kwemu.Grow`, kwemu.md, Cache size; the
+same host and method, 3 boots per row, a change against the fixed 9 MiB
+struct in the same round). A CPU whose caches may grow to 24 MiB
+(`kw.cache=24`) against one that has them from the start (an experiment
+build whose `kw.cache=` also took the size to start with):
+
+| | 24 MiB from the start | growing to 24 MiB | grew |
+| --- | ---: | ---: | --- |
+| `g++ -O2 -c tu.cpp` (94-101 s), 1 CPU | -10% to -1% | -6% | at 15% of the compile |
+| `gcc -O0 -c sqlite3.c` (62-67 s), 1 CPU | -14% to -11% | -16% to -13% | at 20% |
+| Lua 5.4.8 `make -j4`, first / second build in a boot (51-56 s) | -13% / -21% | -8% / -21% | every CPU, at 11 to 25% of its part of the first build |
+| `mj.mjs`: `mj_step` / the benchmark process / the hash process | within the spread / -6% / -6% | within the spread / -4% / -11% | 1 or 2 of 4 CPUs, in the model's set-up |
+| `test/work-bench.mjs`, 20 rows, first / later runs (2 boots) | -0.6% / -2.4% | -0.6% / -3.3% | in `py-compile` |
+| a Python loop; `node -e 0` 3 times and `npm --version` twice; Python, `node` and `npm` in turn | within the spread | within the spread | no |
+| kbench, 11 rows; Alpine `guest-bench.sh` | within 2%; +0.6% | within 2%; +0.4% | no |
+
+What decides is whether the ring drops code that gets hot again, not
+the kind of program. Counted through whole runs (a build that never
+grows): of the blocks the ring dropped, 49% came back on the C++ unit,
+64% on sqlite3.c, 42 to 60% per CPU on the Lua build, and 55% in MuJoCo's
+Python processes, nearly all of it while they import and set the model
+up (the stepping itself drops almost nothing); the Python loop, the
+`node` and `npm` starts, kbench and the Alpine rows fill no ring at all.
+(With 24 MiB from the start the `node` and `npm` rows compile more
+modules, 470 instead of 350 and 730 instead of 470, for no gain: the
+larger block table lets more blocks reach the threshold.)
+In `test/work-bench.mjs` the rows before `py-compile` regenerate 1% of
+3,200 drops, `py-compile` 32%, and a C build only in its third run
+(1,331 of 2,026). A window of 256 drops had at most 99 such blocks
+before the two compiles grew (the threshold is 64), and sqlite3.c went
+through 22 windows of another program's leftovers first. Until a CPU
+grows, the host process is as large as with 9 MiB (445 MiB after boot
+on 4 CPUs, against 506 MiB with 24 MiB from the start, whose structs
+`kw_cpu_init` zeroes); after it, as large as with 24 MiB (the C++ unit
++110 MiB, sqlite3.c +55 MiB, two Lua builds +320 MiB on 4 CPUs,
+`mj.mjs` +30 to +45 MiB). `MemTotal` is that of 24 MiB either way.
+
 **Sizes**: `kwemu.o` (wasm64, ReleaseFast) 234 KB, 199.6 KB with
 `-Dkwemu-a64-ref`; `kwemu-jit.o` about 600 KB.
 

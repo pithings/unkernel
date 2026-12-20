@@ -139,9 +139,10 @@ a patch re-export.
   `kw_cpu_size`; another value is ignored with a `kw.cache:` message; the
   SDK's `codeCacheMiB`, the CLI's `--code-cache`). `setup_arch()` takes
   every CPU's from memblock, so it comes out of guest RAM, and
-  `kw_cpu_init()` gets the size: what is beyond the default goes to
-  kwemu's caches of decoded and compiled code (kwemu.md, Interpreter
-  machinery, Cache size). About 9 KiB of the default is spare with the JIT, whose
+  `kw_cpu_init()` gets the size: kwemu's caches of decoded and compiled
+  code start with what `KW_CPU_SIZE` holds and take what is beyond it
+  when the guest needs it (kwemu.md, Interpreter machinery, Cache size). `/proc/cpuinfo` has each CPU's
+  current size (`kw cache`, from `cpu->cache_size`). About 9 KiB of the default is spare with the JIT, whose
   emission state (8 KiB, jitcore.zig `EmitArea`) lives there rather than
   on the 16 KiB kernel stack (kwemu.md, Numbers, Sizes). Zig checks its layouts against the header at compile
   time through translate-c.

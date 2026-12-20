@@ -487,6 +487,13 @@ fn askHost(cpu: *Cpu) void {
         1
     else
         std.math.clamp(options.jit_threshold, 1, ref_bit - 1);
+    stubRange(cpu);
+}
+
+/// The table indices of the pool's stubs, and with them whether compiled
+/// code may enter other modules itself.
+fn stubRange(cpu: *Cpu) void {
+    const st = &cpu.priv.jit;
     // A chained exit names a pool entry's table index in 16 bits (`enter`;
     // the linker places the stubs in no particular order).
     var hi: u32 = 0;
@@ -608,6 +615,13 @@ pub fn init(cpu: *Cpu) void {
             ct.t[p][k][b] = ct.t[p][0][v & 0xff] ^ (v >> 8);
         };
     }
+}
+
+/// The pool has more entries than it had (kwemu.zig `Cpu.grow`, which has
+/// freed every slot and zeroed the entries).
+pub fn poolResized(cpu: *Cpu) void {
+    cpu.priv.jit.hand = 0;
+    stubRange(cpu);
 }
 
 /// Initial JIT state of a newly decoded block.
@@ -2291,6 +2305,14 @@ pub fn Jit(comptime I: type) type {
             // block runs interpreted this pass, and its next pass compiles it.
             if (cpu.irq_pending) |p| {
                 if (p.* != 0) return windowClose(cpu);
+            }
+            // The ring keeps dropping blocks that get hot again: the caches
+            // take the larger layout, and b is gone with every other block.
+            const forced = options.cache_grow_after != 0 and st.compiles >= options.cache_grow_after and cpu.cache_size < cpu.priv.grow.max;
+            if (cpu.growDue() or forced) {
+                cpu.grow();
+                _ = windowClose(cpu);
+                return true;
             }
             var rg: Region = .{ .cpu = cpu };
             gatherRegion(cpu, b, &rg);

@@ -163,9 +163,18 @@ struct kw_cpu {
 	/* see "jit_busy / flush_all" above */
 	uint32_t jit_busy;             /* written by kwemu only */
 	uint32_t flush_all;            /* set by other CPUs, cleared by kwemu */
+	uint64_t cache_size;           /* the size the caches have now:
+					  KW_CPU_SIZE, then kw_cpu_init's */
 };
 
-/* Zero and initialise the whole block of `size` bytes (see KW_CPU_SIZE). */
+/*
+ * Initialise the block of `size` bytes (see KW_CPU_SIZE). The caches of
+ * decoded and compiled code start with what KW_CPU_SIZE bytes hold and
+ * take all of it, once, when the guest keeps compiling code they have just
+ * dropped. Until then kwemu writes only the first KW_CPU_SIZE bytes and
+ * the last 64 KiB; it takes all at once if that holds no more compiled
+ * code (see cache_size).
+ */
 void kw_cpu_init(struct kw_cpu *cpu, uint64_t size);
 
 /*

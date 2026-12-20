@@ -99,10 +99,11 @@ sets kernel.randomize_va_space to 0, so a program gets the same addresses in
 every run. --aslr turns it on (Linux's default, 2), appending kw.aslr=1 to the
 command line.
 
---code-cache sets the size of kwemu's caches of decoded and compiled guest
-code in MiB per guest CPU, from 9 (the default) to 24, appending kw.cache=MiB
-to the command line. Compilers and other programs with much hot code run
-faster with 24; the memory comes out of --mem.
+--code-cache sets the most kwemu's caches of decoded and compiled guest code
+may grow to in MiB per guest CPU, from 9 (the default) to 24, appending
+kw.cache=MiB to the command line. They start at 9, and a CPU that runs a
+compiler or another program with much hot code takes the rest; the memory is
+reserved in --mem.
 
 --kernel (or a positional path) replaces the kernel: a bundle, or a plain build
 (vendor/build/kernel/vmlinux32.wasm, or the wasm64 reference build

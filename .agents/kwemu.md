@@ -151,6 +151,30 @@ block is shaped is the ISA's (a64/tier.md).
   a larger nursery than the row before it. The exec TLB does not grow
   (a64/performance.md, Exec TLB). The stubs of the largest pool are
   always in the kernel's table.
+- **Growing caches.** The size `kw_cpu_init` gets is a maximum: the
+  caches start with the default's layout (`Cpu.cache_size`) and switch to
+  the reserved size's, once, when the program runs more hot code than the
+  ring holds (`kwemu.Grow`). The sign is regeneration: the ring remembers
+  every block it drops (`Cpu.dropped`: a tag of its pc and host address, 16K tags in the last 64
+  KiB of the reserved size) and counts the blocks copied to it that it
+  had dropped before; 64 of them within 256 drops set `Grow.due`, and
+  the next `compile` calls `Cpu.grow`. A compiler regenerates more than
+  half of what the ring drops, an interpreter, Node or `mj_step` a tenth
+  or less (a64/performance.md, Cache size). Every array after `Cpu`
+  moves or changes its length, so `grow` drops all decoded and compiled
+  code like `resetCache` and `run` looks its block up again; the block
+  table's countdowns go with it (a table that kept them would have to
+  split every set in place under the ops it then overwrites). Nothing
+  shrinks: the host cannot take the pages back from the guest's memory,
+  and only a full flush would free the modules. Each CPU decides for
+  itself, like everything else in its `struct kw_cpu`. Until a CPU
+  grows, kwemu writes only the default's bytes and the tags, so the
+  host commits no memory for the rest. A reserved size whose ring is no
+  larger than the default's (10 and 11 MiB) is used in full from the
+  start, and without the JIT nothing reaches the ring, so the caches keep
+  the default's layout (a larger nursery was no faster: Cache, below).
+  `-Dkwemu-cache-grow-after=N` grows every CPU after N compiles
+  instead, for tests.
 - **Cache.** 32K block slots, 406K op slots (6.34 MiB of the 9 MiB
   `KW_CPU_SIZE`; the data TLBs past 1024 entries each, their fill log
   and the reverse map take 35K, the exec TLB past 256 sets and its fill
@@ -170,8 +194,8 @@ block is shaped is the ISA's (a64/tier.md).
   good (ring position = number modulo size), so a module's member check never
   mistakes a later copy for the one it was emitted from. The table
   replaces the way with less countdown progress (compiled counts as most);
-  the survivor loses half its progress. Only kw_cpu_init, kw_set_isa and
-  kw_host_reset drop everything. Why so: a64/tier.md, The op arena. The
+  the survivor loses half its progress. Only kw_cpu_init, kw_set_isa,
+  kw_host_reset and a cache that grows drop everything. Why so: a64/tier.md, The op arena. The
   block table cannot grow past 64K entries (region members are u16 block
   indexes); a larger nursery was no faster (measured beyond 320K ops;
   a64/performance.md, Tenured ring).

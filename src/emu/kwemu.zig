@@ -353,7 +353,16 @@ pub const Gx = struct {
     /// (`staleMarks`): checked, and of those, marks dropped.
     pub const miss_checks = cd_hist + cd_n;
     pub const mark_drops = miss_checks + 1;
-    pub const end = mark_drops + 1;
+    /// While the caches can grow (`Grow`): blocks the tenured ring dropped,
+    /// blocks copied to it that it had dropped before, and the most of
+    /// those in one window; switches to the larger layout (`grow`), and
+    /// `icount` at the last one.
+    pub const ring_drops = mark_drops + 1;
+    pub const ring_regens = ring_drops + 1;
+    pub const window_regens_max = ring_regens + 1;
+    pub const grows = window_regens_max + 1;
+    pub const grow_icount = grows + 1;
+    pub const end = grow_icount + 1;
 };
 
 pub inline fn gx(cpu: *Cpu, i: usize, n: u64) void {
@@ -388,6 +397,7 @@ const Priv = extern struct {
     marks: [nmarks]Mark,
     /// Where the arrays after `Cpu` lie and how long they are.
     lay: Layout,
+    grow: Grow,
     /// The bytes of a compiled load that crossed a page end (`jitLoadSplit`).
     split: [jc.split_max / 8]u64,
     /// JIT tier bookkeeping (-Dkwemu-jit); empty otherwise.
@@ -472,6 +482,34 @@ pub const Layout = extern struct {
     }
 };
 
+/// Growing the caches at run time. The kernel reserves `max` bytes and the
+/// caches start with the layout of `cpu_size` (`Cpu.cache_size`). A
+/// program whose hot code the tenured ring cannot hold keeps compiling
+/// blocks the ring has just dropped; one whose code fits drops another
+/// program's leftovers and never asks for them again. So the ring counts,
+/// per `window` blocks it drops, how many blocks arrive that it dropped
+/// before (it remembers a dropped block in `Cpu.dropped`), and at
+/// `regens_to_grow` or more of them the CPU switches to the layout of `max`
+/// (`Cpu.grow`), once and for good (.agents/a64/performance.md, Cache size,
+/// has the ratios measured).
+pub const Grow = extern struct {
+    /// kw_cpu_init's `size`.
+    max: u64,
+    /// In the current window: blocks dropped, and dropped blocks that came back.
+    drops: u32,
+    regens: u32,
+    /// A window reached `regens_to_grow`: `grow` at the next compile.
+    due: u32,
+    _: u32 = 0,
+
+    pub const window = 256;
+    pub const regens_to_grow = window / 4;
+    /// Entries of `Cpu.dropped`: a block comes back a few thousand drops
+    /// after its own on a compile, and an entry lasts until another dropped
+    /// block takes it.
+    pub const dropped_n = 16 * 1024;
+};
+
 pub const Cpu = extern struct {
     phys_base: u64,
     pgd: u64,
@@ -483,6 +521,9 @@ pub const Cpu = extern struct {
     /// `flush_all` instead of waiting for this one's flush.
     jit_busy: u32,
     flush_all: u32,
+    /// The size whose layout the caches have: `cpu_size`, and kw_cpu_init's
+    /// `size` once they have grown.
+    cache_size: u64,
     priv: Priv,
 
     // ---- the arrays after the struct (`Layout`) -------------------------------
@@ -1002,6 +1043,100 @@ pub const Cpu = extern struct {
     /// Drop every decoded block and all compiled code (kw_cpu_init,
     /// kw_set_isa, kw_host_reset, tests).
     pub fn resetCache(self: *Cpu) void {
+        self.clearDropped();
+        self.dropCache();
+    }
+
+    /// The blocks the tenured ring dropped, by `droppedAt`, while the caches
+    /// can still grow: in the last bytes of the reserved size, which the
+    /// layout in use does not reach.
+    fn dropped(self: *Cpu) *[Grow.dropped_n]u32 {
+        std.debug.assert(self.cache_size + @sizeOf([Grow.dropped_n]u32) <= self.priv.grow.max);
+        return @ptrFromInt(@intFromPtr(self) + self.priv.grow.max - @sizeOf([Grow.dropped_n]u32));
+    }
+
+    /// Where `dropped` keeps b, and what it keeps of it (never 0: an empty
+    /// entry). A block is its pc and its host address: another program's
+    /// code at the same pc is not the block that was dropped, the same
+    /// binary's in another process is.
+    inline fn droppedAt(b: *const Block) struct { usize, u32 } {
+        const key = (b.pc >> block_pc_shift) *% 0x9e37_79b9_7f4a_7c15 ^ (b.host >> block_pc_shift) *% 0xc2b2_ae3d_27d4_eb4f;
+        return .{ @intCast(key >> (64 - @ctz(@as(usize, Grow.dropped_n)))), @as(u32, @truncate(key)) | 1 };
+    }
+
+    fn clearDropped(self: *Cpu) void {
+        self.priv.grow.drops = 0;
+        self.priv.grow.regens = 0;
+        self.priv.grow.due = 0;
+        if (self.cache_size == self.priv.grow.max) return;
+        // Volatile stores: no memset import in the wasm object.
+        const tags: [*]volatile u32 = self.dropped();
+        for (0..Grow.dropped_n) |i| tags[i] = 0;
+    }
+
+    /// The tenured ring drops b's ops.
+    fn noteDropped(self: *Cpu, b: *const Block) void {
+        const g = &self.priv.grow;
+        if (self.cache_size == g.max) return;
+        gx(self, Gx.ring_drops, 1);
+        const at, const tag = droppedAt(b);
+        self.dropped()[at] = tag;
+        g.drops += 1;
+        if (g.drops < Grow.window) return;
+        if (stats_on) {
+            const most = &self.priv.stats.jit.hb[Gx.base + Gx.window_regens_max];
+            most.* = @max(most.*, g.regens);
+        }
+        if (g.regens >= Grow.regens_to_grow) g.due = 1;
+        g.drops = 0;
+        g.regens = 0;
+    }
+
+    /// b's ops are copied to the tenured ring.
+    fn noteTenured(self: *Cpu, b: *const Block) void {
+        const g = &self.priv.grow;
+        if (self.cache_size == g.max) return;
+        const at, const tag = droppedAt(b);
+        if (self.dropped()[at] != tag) return;
+        self.dropped()[at] = 0;
+        gx(self, Gx.ring_regens, 1);
+        g.regens += 1;
+    }
+
+    /// Whether the caches should switch to the larger layout now (jitcore.zig `compile`).
+    pub inline fn growDue(self: *const Cpu) bool {
+        return self.priv.grow.due != 0;
+    }
+
+    /// Switch to the layout of the reserved size. Every array after `Cpu`
+    /// moves or changes its length (the block table's sets split, compiled
+    /// code names pool entries and blocks by their offsets), so every
+    /// decoded block and all compiled code go, as in `resetCache`: `run`
+    /// calls this between blocks and looks its block up again. It touches
+    /// only struct kw_cpu (jitcore.zig, the compile window).
+    pub fn grow(self: *Cpu) void {
+        std.debug.assert(self.cache_size < self.priv.grow.max);
+        gx(self, Gx.grows, 1);
+        // (`run` adds a slice's instructions when it returns: as of its start.)
+        if (stats_on) self.priv.stats.jit.hb[Gx.base + Gx.grow_icount] = self.icount;
+        self.dropCache();
+        self.setLayout(@intCast(self.priv.grow.max));
+        // The block table and the pool entries now lie where ops did.
+        const words: [*]volatile u64 = @ptrFromInt(@intFromPtr(self) + Layout.blocks);
+        for (0..(self.priv.lay.ops - Layout.blocks) / 8) |i| words[i] = 0;
+        self.dropCache();
+        if (jc.enabled) jc.poolResized(self);
+    }
+
+    fn setLayout(self: *Cpu, size: usize) void {
+        self.cache_size = size;
+        self.priv.lay = .of(size);
+        self.priv.nursery = self.priv.lay.nops - self.priv.lay.ring;
+        self.priv.ten_mask = self.priv.lay.ring - 1;
+        self.priv.grow.due = 0;
+    }
+
+    fn dropCache(self: *Cpu) void {
         count(self, "resets", 1);
         if (stats_on) for (self.blocks()) |*b| a64_tier.axLost(self, b, true);
         if (jc.enabled) {
@@ -1127,6 +1262,7 @@ pub const Cpu = extern struct {
             if (r.block != no_block) {
                 const b = &self.blocks()[r.block];
                 if (b.op == self.priv.ten_tail + 1) {
+                    self.noteDropped(b);
                     if (stats_on) a64_tier.axTenEvict(self, b);
                     if (jc.enabled) jc.evict(self, b);
                     b.op = op_gone;
@@ -1165,6 +1301,7 @@ pub const Cpu = extern struct {
         for (0..slots) |i| dst[i] = src[i];
         self.priv.ten_head = head + need;
         b.op = @intCast(head + 1);
+        self.noteTenured(b);
     }
 
     // ---- memory interface used by the ISA's instructions ----------------------
@@ -1420,7 +1557,7 @@ comptime {
     std.debug.assert(abi_version == c.KW_ABI_VERSION);
     std.debug.assert(@alignOf(Cpu) == 8);
     std.debug.assert(@sizeOf(Slot) == 16);
-    for (.{ "phys_base", "pgd", "irq_pending", "budget", "icount", "ev", "jit_busy", "flush_all" }) |f|
+    for (.{ "phys_base", "pgd", "irq_pending", "budget", "icount", "ev", "jit_busy", "flush_all", "cache_size" }) |f|
         std.debug.assert(@offsetOf(Cpu, f) == @offsetOf(c.struct_kw_cpu, f));
     std.debug.assert(@offsetOf(Cpu, "priv") >= @sizeOf(c.struct_kw_cpu));
     std.debug.assert(@sizeOf(Event) == @sizeOf(c.struct_kw_event));
@@ -1437,16 +1574,20 @@ comptime {
 
 // ---- C ABI -----------------------------------------------------------------------
 
-/// kw_cpu_init: `size` is between `cpu_size` and `cpu_size_max`.
+/// kw_cpu_init: `size` is whole MiB from `cpu_size` to `cpu_size_max`. The
+/// caches start with the layout of `cpu_size`, and only its bytes and
+/// `dropped` are written before they grow, so a host commits no memory for
+/// the rest until then. A `size` whose ring is no larger than `cpu_size`'s
+/// is used in full at once: what `Grow` measures is what the ring cannot hold.
 pub fn cpuInit(cpu: *Cpu, size: usize) void {
-    std.debug.assert(size >= cpu_size and size <= cpu_size_max);
+    std.debug.assert(size >= cpu_size and size <= cpu_size_max and size % (1 << 20) == 0);
+    const first = if (Layout.of(size).ring > Layout.of(cpu_size).ring) cpu_size else size;
     const words: [*]volatile u64 = @ptrCast(cpu);
-    for (0..size / 8) |i| words[i] = 0;
+    for (0..first / 8) |i| words[i] = 0;
     cpu.priv.hart = .{}; // no exclusive monitor open
     cpu.priv.gen = 1;
-    cpu.priv.lay = .of(size);
-    cpu.priv.nursery = cpu.priv.lay.nops - cpu.priv.lay.ring;
-    cpu.priv.ten_mask = cpu.priv.lay.ring - 1;
+    cpu.priv.grow.max = size;
+    cpu.setLayout(first);
     cpu.priv.dlog.n = dlog_len + 1; // every entry may hold anything
     cpu.priv.xlog.n = xlog_len + 1;
     cpu.flushAll();

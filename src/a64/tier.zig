@@ -292,7 +292,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
     };
     const h = &cpu.priv.hart;
     const s: c.St = .{ .r = regs, .h = h, .m = cpu };
-    const arena = cpu.opArena(Op);
+    var arena = cpu.opArena(Op);
     // JIT: pool entry of the region entered last, and whether its code left
     // through an exit (not a hand-back) towards the block looked up next.
     var xs: u32 = 0;
@@ -342,7 +342,8 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         }
         kwemu.count(cpu, "blocks", 1);
         kwemu.count(cpu, "block_insns", b.ninsn);
-        left -= b.ninsn;
+        const charged = b.ninsn;
+        left -= charged;
         var blk = b;
         var first: [*]const Op = arena + cpu.opIndex(blk.op);
         var o = first;
@@ -352,10 +353,13 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         if (jc.enabled) {
             const go = jit.C.ready(cpu, blk);
             if (go == .again) {
-                // It compiled, and a flush came during the compile: blk may
-                // be gone. Nothing of it ran; take it back and look it up
-                // again (jitcore.zig, windowClose).
-                left += blk.ninsn;
+                // It compiled, and a flush came during the compile, or the
+                // caches grew instead (the block table and the op arena
+                // moved): blk may be gone. Nothing of it ran; take it back
+                // and look it up again (jitcore.zig, windowClose and
+                // `compile`).
+                left += charged;
+                arena = cpu.opArena(Op);
                 continue;
             }
             if (go == .compiled) {
