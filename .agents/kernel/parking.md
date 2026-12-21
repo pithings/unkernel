@@ -20,7 +20,7 @@ kernel (SMP, below).
   restore the MADV_WIPEONFORK ranges it wiped, below).
 - **Phases**: user tasks first (`kw_park_users`), while kernel threads still
   run, so a user task in a D-state wait for a journal commit or writeback
-  finishes it; on SMP, until busy workqueue workers are idle (Settling,
+  finishes it; then until busy workqueue workers are idle (Settling,
   below); then kernel threads (`kw_park_kthreads`); then kwparkd parks
   itself and sets `kw_park_final`. A task that has not parked after 2 s
   (stopped or traced, in a D-state sleep, a kernel thread without a park
@@ -73,6 +73,20 @@ kernel (SMP, below).
   skips its work. **A new kernel thread (a driver, a config option) needs
   a park point too**, or every cycle fails with EBUSY naming it; `cat
   /proc/kwpark` after a cycle shows which.
+- **Settling** (`kw_park_settle_work()`): between the user and the
+  kernel-thread phases kwparkd waits, at most HZ/2, until every workqueue
+  worker is idle (sleeping in `TASK_IDLE`). A worker in the middle of an
+  item may wait for other kernel threads, and once they have parked it
+  never reaches its park point: a netns teardown's `cleanup_net()` waits
+  for grace periods, the expedited grace-period worker and other work
+  items. Without it, a cycle started right after an `unshare -n` exit
+  ended -EBUSY naming that `kworker/u*` 13 times in 15 on 2 CPUs, and 22 of
+  30 beside a loop of netns teardowns; with it none did, and the wait took
+  60-220 ms when a teardown was under way, nothing otherwise (2026-11-28,
+  base shell). On the UP kernel a cycle right after a read of a host file
+  system (worker mode) ended the same way, 12 times in 300 when the host
+  had answered the read 2.3 s late, across a cycle that failed, and 2 in
+  900 after plain reads; with it none did (2026-12-21).
 - **Consistent point**: `arch_cpu_idle()` sees `kw_park_final` and, inside
   `irqentry_enter()` with interrupts off and nothing runnable, checks that
   every task is `KW_PARK_PARKED` (and not on a runqueue), a zombie, or
@@ -265,17 +279,6 @@ CPUs).
   kernel-thread phase is then most of a cycle's time (below). The rcu
   expedited workers and `pool_workqueue_release` are kthread workers;
   migration, cpuhp and ksoftirqd are smpboot threads.
-- **Settling** (`kw_park_settle_work()`): between the user and the
-  kernel-thread phases kwparkd waits, at most HZ/2, until every workqueue
-  worker is idle (sleeping in `TASK_IDLE`). A worker in the middle of an
-  item may wait for other kernel threads, and once they have parked it
-  never reaches its park point: a netns teardown's `cleanup_net()` waits
-  for grace periods, the expedited grace-period worker and other work
-  items. Without it, a cycle started right after an `unshare -n` exit
-  ended -EBUSY naming that `kworker/u*` 13 times in 15 on 2 CPUs, and 22 of
-  30 beside a loop of netns teardowns; with it none did, and the wait took
-  60-220 ms when a teardown was under way, nothing otherwise (2026-11-28,
-  base shell).
 - **The snapshot point**: every CPU but 0 is held in `arch_cpu_idle()`
   (interrupts off, RCU not watching, tick perhaps stopped) with its idle
   task's stack live in its host. For a snapshot each held CPU drains its
