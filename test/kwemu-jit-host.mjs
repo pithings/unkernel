@@ -33,13 +33,15 @@ import { writeFileSync } from "node:fs";
 export function createJitHost({ available = true, eager = false, mem32 = false, strict = false, table: table_ = true, simd = process.env.KWEMU_JIT_SIMD !== "0", fma = process.env.KWEMU_JIT_FMA !== "0", tail = process.env.KWEMU_JIT_TAIL !== "0", v2 = process.env.KWEMU_JIT_V2 === "1", chain = process.env.KWEMU_JIT_CHAIN === "1" } = {}) {
   const fused = simd && fma && fusedFma();
   const wideMul = available && WebAssembly.validate(WIDE_MUL_PROBE);
-  let mem, table, hook, big = true;
+  let mem, table, hook, refuse, big = true;
   const saved = new Map();
   const stats = { compiles: 0, frees: 0, failures: 0, bytes: 0, hints: 0, compileNs: 0n, errors: [] };
   const idx = (slot) => (big ? BigInt(slot) : slot);
   const imports = {
     kw_host_jit_caps: () => (available ? 1 : 0) | (mem32 ? 2 : 0) | (eager ? 4 : 0) | (table_ ? 16 : 0) | (simd ? 32 : 0) | (fused ? 64 : 0) | (tail ? 128 : 0) | (v2 ? 256 : 0) | (chain ? 512 : 0) | (wideMul ? 1024 : 0),
     kw_host_jit_compile(ptr, len, slot, flags) {
+      // A test's refusal (js/core/jit.ts refuses while too many freed modules are uncollected): no failure.
+      if (refuse?.()) return -1;
       const t0 = process.hrtime.bigint();
       try {
         if (!table) throw new Error("the module does not export __indirect_function_table");
@@ -89,6 +91,7 @@ export function createJitHost({ available = true, eager = false, mem32 = false, 
       table = exports.__indirect_function_table; // needed once kwemu compiles
       big = typeof table?.length === "bigint";
       hook = exports.kwemu_test_compile_hook;
+      refuse = exports.kwemu_test_compile_refuse;
     },
   };
 }

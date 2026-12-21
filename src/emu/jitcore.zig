@@ -2300,8 +2300,10 @@ pub fn Jit(comptime I: type) type {
         /// `grow`: rg is the region in pool entry grow.? with a block added. If it
         /// does not fit the buffer, that region stays as it is (closed) instead of
         /// being cut: a cut would drop members, which then run interpreted until
-        /// they get hot again. Otherwise member 0 is the block that got hot, which
-        /// is never compiled again if this fails. Called inside the window
+        /// they get hot again; it also stays, closed, if the host refuses the
+        /// new module, and is freed only once that is compiled. Otherwise member
+        /// 0 is the block that got hot, which is never compiled again if this
+        /// fails. Called inside the window
         /// (`windowOpen`).
         fn install(cpu: *Cpu, rg: *Region, page: u64, grow: ?u32, min_grow_n: usize) void {
             const st = &cpu.priv.jit;
@@ -2386,11 +2388,17 @@ pub fn Jit(comptime I: type) type {
                     Emit.patchSleb32(&st.buf, rg.op_patch[m], @bitCast(cpu.priv.blocks[rg.idx[m]].op));
                 }
             }
+            // (This may take the region being grown, or making room in the
+            // tenured ring may have freed it already.)
             const i = allocSlot(cpu);
-            // A guest-only module would never be entered (cut down to its guests).
+            // A guest-only module would never be entered (cut down to its
+            // guests). The members at home in the region being grown move here.
             var home = false;
-            for (rg.idx[0..rg.n]) |x| home = home or cpu.priv.blocks[x].jx.st < compiled;
-            if (!home and grow == null) return;
+            for (rg.idx[0..rg.n]) |x| {
+                const m = &cpu.priv.blocks[x];
+                home = home or m.jx.st < compiled or (grow != null and slotOf(m) == grow.? + 1);
+            }
+            if (!home) return;
             st.max_bytes = @max(st.max_bytes, @as(u32, @intCast(len)));
             // What a region's size decides (`noteHot`) is its code: the branch
             // hints, which an engine may skip, do not count.
@@ -2406,8 +2414,6 @@ pub fn Jit(comptime I: type) type {
                 return;
             }
             if (grow) |g| {
-                // Free the replaced region only after the grown module compiled
-                // so a host refusal keeps the existing compiled region alive.
                 if (st.owner[g] != 0) freeSlot(cpu, g, .exit_grow);
                 st.exit_grows += 1;
             }

@@ -33,8 +33,19 @@ pub const Hook = struct {
     /// Called after every compile (after the above), with the compile's
     /// number (1, 2, ...): a family test's own stand-in for another CPU.
     call: ?*const fn (n: u32) void = null,
+    /// The host refuses this compile request (1, 2, ...; 0: none), as
+    /// js/core/jit.ts does while too many freed modules are uncollected.
+    refuse: u32 = 0,
+    requests: u32 = 0,
 };
 pub var hook: Hook = .{};
+
+/// The JIT host calls `kwemu_test_compile_refuse` before every compile:
+/// whether to refuse it.
+pub fn compileRefuse() bool {
+    hook.requests += 1;
+    return hook.requests == hook.refuse;
+}
 
 pub fn compileHook() void {
     hook.compiles += 1;
@@ -977,6 +988,43 @@ test "a64 jit: two blocks on two pages that branch to each other form a region" 
             try t.expect(st.entries < 100);
         }
     };
+}
+
+test "a64 jit: a region whose grown module the host refuses keeps its code, closed" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| {
+        m.code(0x20000, &.{ movz_x1_5, b(0x20004, 0x10000) });
+        m.code(0x10000, &.{ movz_x0_1, movz_x2_3, b(0x10008, 0x20000) });
+        m.cpu.priv.jit.grow_threshold = 1;
+        m.cpu.priv.jit.chain = false;
+    }
+    // Requests 1 and 2 compile the two blocks, each on its page; 3 is the
+    // first region grown by the other's block.
+    hook = .{ .refuse = 3 };
+    defer hook = .{};
+    const kt = ms[0].run(10_000);
+    const kr = ms[1].runRef(10_000);
+    try t.expectEqual(kr, kt);
+    try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+    try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+    const st = jitStats(&ms[0]);
+    try t.expectEqual(@as(u64, 1), st.fails);
+    // Nothing was compiled again but the other region, grown in its turn:
+    // it freed its own old module, and nothing else was freed.
+    try t.expectEqual(@as(u32, 4), hook.requests);
+    try t.expectEqual(@as(u64, 3), st.compiles);
+    try t.expectEqual(@as(u64, 1), st.exit_grows);
+    try t.expectEqual(@as(u64, 1), st.frees);
+    for ([_]u64{ 0x10000, 0x20000 }) |pc| {
+        const set = kwemu.blockSet(pc);
+        var found = false;
+        for (ms[0].cpu.priv.blocks[set..][0..kwemu.block_ways]) |*x| {
+            if (x.pc == pc) found = x.jx.st >= jc.compiled;
+        }
+        try t.expect(found);
+    }
 }
 
 test "a64 jit: a flush asked for during a compile looks the block up again" {
