@@ -1663,7 +1663,7 @@ pub fn Jit(comptime I: type) type {
 
             /// The `if` emitted next is rarely taken: note it for the module's
             /// branch hint section (`hintSection`).
-            fn hintUnlikely(e: *Emit) void {
+            pub fn hintUnlikely(e: *Emit) void {
                 comptime std.debug.assert(buf_size <= 1 << 16);
                 if (e.body == 0) return;
                 const at = buf_size - 2 * (e.nhints + 1);
@@ -1824,7 +1824,8 @@ pub fn Jit(comptime I: type) type {
 
             /// The test of `tlbCheck` without leaving: pushes an i32, nonzero
             /// when the `size` bytes at `I.l_va` miss the TLB at `tlb_off`;
-            /// `I.l_e` then holds the entry (its addend at tlb_off + 8).
+            /// `I.l_e` then holds the entry (its addend at tlb_off + 8). An
+            /// `if` on it is a miss arm: `hintUnlikely` it.
             pub fn tlbProbe(e: *Emit, tlb_off: u64, size: u64) void {
                 e.tlbTag(tlb_off);
                 e.get(I.l_va);

@@ -306,10 +306,13 @@ fn emitAddr(e: *Emit, o: Op, at: At, tlb_off: u64, size: u64, is_reg: bool, wb: 
         .iv_use => {
             // In the loop head's page window: va + the group's addend.
             normalVa(e, o, p, is_reg, wb, pre);
+            // On a memory32 kernel an i32 sum of the low halves, as in the
+            // core's `tlbHost`.
             e.get(cm.l_va);
-            e.get(cm.l_iv + @as(u32, p.slot));
-            e.op(W.i64_add);
             e.addr();
+            e.get(cm.l_iv + @as(u32, p.slot));
+            e.addr();
+            e.op(if (e.mem32) W.i32_add else W.i64_add);
             return .{ .off = 0, .base = l_host };
         },
         .head => {
@@ -1404,6 +1407,7 @@ pub fn loopHead(e: *Emit, b: *const kwemu.Block) void {
         e.set(cm.l_va);
         const tlb_off: u64 = if (g.is_write) jc.tlb_w_off else jc.tlb_r_off;
         e.tlbProbe(tlb_off, g.span);
+        e.hintUnlikely();
         e.open(W.@"if", W.void_t);
         if (e.rg != null) {
             // A region's guest copy: the interpreter runs this pass (filling

@@ -178,7 +178,8 @@ it executes, which covers faults, straddles and stores into code pages,
 so SMC detection is unchanged (an ISA may let a load run on after a miss
 or across a page end through `Cpu.jitLoadSplit`, `tlbCheckSplit`, which
 fills the TLB as the interpreter's load would; A64: vector loads).
-The miss arms are marked unlikely in a `metadata.code.branch_hint` section
+The miss arms, those of A64's page-window probes (`tlbProbe`) included,
+are marked unlikely in a `metadata.code.branch_hint` section
 (branch hinting, WebAssembly 3.0; `Emit.hintSection`, format v1 only), so
 that the engine lays them out of the hot path: V8 reads the section from
 13.7 on (Chrome 137, Node 25; Node 24 with

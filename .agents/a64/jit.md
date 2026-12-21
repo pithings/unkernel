@@ -272,7 +272,9 @@ access, where a chain of dependent loads waits for it (2026-12-19, V8
 in the kbench modules; kbench `interp` -13%, `int` -7%, `matvec` -5%, no
 row slower; `openssl speed` with `OPENSSL_armcap=0` +11% on aes-128-cbc and
 +5 to +8% on the other AES rows over 10 boots; `mj_step` and compiles
-within their spread, the work-bench sums -2 to -3% on 2 CPUs).
+within their spread, the work-bench sums -2 to -3% on 2 CPUs). The
+page-window probes (`tlbProbe`) and the accesses through a window's addend
+sum their addresses the same way.
 
 - Handed back before anything is written: every data-TLB miss (unmapped,
   no permission, not in the TLB yet, a straddle, one that wraps past
