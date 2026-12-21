@@ -334,10 +334,11 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         kwemu.count(cpu, "block_insns", b.ninsn);
         left -= b.ninsn;
         var blk = b;
-        var first: [*]const Op = arena + cpu.opIndex(blk.op);
-        var o = first;
+        var first: [*]const Op = undefined;
+        var o: [*]const Op = undefined;
         // Budget runOps may spend on further self-loop passes.
         var cap = left;
+        var handed_back = false;
         if (kwemu.stats_on) axReason(cpu, Ax.never);
         if (jc.enabled) {
             const go = jit.C.ready(cpu, blk);
@@ -357,7 +358,6 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                 // A region charges every further member in full before it
                 // runs (like blk above); `code` refers to the last one.
                 blk = jc.lastBlock(cpu);
-                first = arena + cpu.opIndex(blk.op);
                 const code: u32 = @intCast(ret & 0xff);
                 if (kwemu.stats_on) {
                     xk = jitStats(cpu, b, blk, jl -% (ret >> 8), code);
@@ -382,7 +382,9 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                 }
                 // Handed back before op `code`: the ops finish the pass.
                 jc.handedBack(cpu);
+                first = arena + cpu.opIndex(blk.op);
                 o = first + code;
+                handed_back = true;
                 cap = 0;
                 if (kwemu.stats_on) {
                     const dyn = jit.supported(first[code]);
@@ -394,6 +396,10 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                 cap = @min(left, blk.jx.st);
                 if (kwemu.stats_on) axReason(cpu, Ax.countdown);
             }
+        }
+        if (!handed_back) {
+            first = arena + cpu.opIndex(blk.op);
+            o = first;
         }
         x[ops.zr] = 0; // XZR while the ops run (compiled code left pc there)
         // Self-loop passes that fit `cap` run inside runOps.

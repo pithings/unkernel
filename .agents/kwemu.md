@@ -306,17 +306,22 @@ region left from.
   region is freed when its last home member goes, when the clock evicts
   it, when it is grown (replaced), or on `resetCache`.
 - **Chaining** (caps bit 9, `Emit.chainOut`). At the single exit of every
-  function (registers stored, pc and `cpu.jit.cur` written), code that is
+  function (registers stored; `x[32]`, `cpu.jit.cur` and `cur_slot` are
+  written only after `chainOut` when returning to `run`), code that is
   "done" (a region's side exits refunded; a one-block module refunds its
   own) probes the transfer cache `State.xfer` (1024 sets of 2 ways, MRU
   first, keyed by target pc; each entry packs the block's offset, its
-  instruction count, its pool entry and its table index). `enter` fills
+  instruction count, its 10-bit pool entry, its 6-bit member index and
+  its table index). `enter` fills
   it, so a target first reached by a chained exit returns to `run` once.
   On a hit where the budget covers the block and `I.poll` says nothing
-  stops it, the code charges the block, names it in `cpu.jit.cur` and
-  `cur_slot` and tail-calls its table index (`return_call_indirect`; the
+  stops it, the code charges the block, packs the target's member index
+  into `l_jl[55..60]` (as `enter` does, so region entry reads no memory)
+  and tail-calls its table index (`return_call_indirect`; the
   table index is `State.slot_base + slot_off[i]`, the linker places the
-  stubs in no order; an index past 16 bits is not cached). Anything else
+  stubs in no order; an index past 16 bits is not cached) with zero
+  memory writes on the fast path. Anything else falls through to store
+  pc, `cur` and `cur_slot` (baked into the module by `install`) and
   returns to `run`. A hit does not check the exec TLB: every event that
   could make an entry wrong clears it instead (`clearXfer`: `flushAll`
   and so every `kw_set_pgd`, `retireAll`, `flushRange` of a page in the
@@ -328,12 +333,11 @@ region left from.
   flat, so the host stack does not grow with the guest's call depth;
   where tail calls do not pay (JavaScriptCore on a phone or in Bun:
   `jitTail()`) there is no chaining. Growth
-  along exits goes on: `State.cur_slot` names the module that runs (set by
-  `enter` and by every chained entry), `chainOut` counts an exit from an
-  open region to another module's block in that block's `hits` (emitted
-  only in modules that can still grow), and the
-  exit that reaches the threshold returns to `run`, whose `noteExit`
-  (with `cur_slot`) grows the region.
+  along exits goes on: open modules bake their own pool slot and
+  grow limit into `chainOut` as patched constants, count an exit to
+  another module's block in that block's `hits`, and the
+  exit that reaches the threshold falls through to store `cur_slot` and
+  return to `run`, whose `noteExit` (with `cur_slot`) grows the region.
 - **Module format v2** (caps bit 8, `emitRegionV2`, off by default). A
   region's members are split into clusters, the strongly connected
   components of their branches (`I.clusterEdges`), and each cluster is a
