@@ -243,7 +243,7 @@ first / later runs against a 64K ring and a 320K nursery (8 MiB):
 | Nursery (`KW_CPU_SIZE`) | `claude --help` | `npm --version` | `bun cpu.js 150` | mixed sequence | compiles per later claude run |
 | --- | --- | --- | --- | --- | --- |
 | 256K (8 MiB) | -1.8% / -14.9% | +2.1% / +3.3% | -1.4% / -4.7% | -2.2% | 448 to 97 |
-| 320K (9 MiB, the default) | -1.2% / -14.6% | +1.6% / -0.6% | -2.4% / -3.5% | -3.6% | 448 to 98 |
+| 320K (9 MiB, what the caches start with) | -1.2% / -14.6% | +1.6% / -0.6% | -2.4% / -3.5% | -3.6% | 448 to 98 |
 | 384K (10 MiB) | -2.4% / -15.4% | -1.5% / -2.0% | -2.8% / -2.3% | -3.7% | 448 to 101 |
 | 512K (12 MiB) | -4.2% / -15.9% | -2.6% / -2.0% | -2.0% / -0.3% | -4.8% | 448 to 96 |
 
@@ -293,7 +293,7 @@ the whole exec TLB are four times as long (`retireAll`, `unmarkPage`,
 
 **Cache size** (2026-12-19; `kw.cache=`, the SDK's `codeCacheMiB`:
 kwemu.md, Cache size). The fixed 9 MiB `struct kw_cpu` that preceded it
-("before" below) against this layout at 9 (the default), 16
+("before" below) against this layout at 9, 16
 and 24 MiB per CPU; Core Ultra 9 285K, efficiency cores, Node 24.24.0,
 the Debian image, one boot per round with the bundles in an order
 rotated per round; a change is against "before" in the same round (a
