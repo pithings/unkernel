@@ -243,9 +243,10 @@ polls `*irqp` and checks `jl` at each back edge. The result is `(jl_left
 << 8) | code`: 0..63 = handed back before op k, 64..127 = done
 (terminator retired, or a stop; `code_retry`: enter the block again at
 once), 128+k = side exit at op k. The code
-depends only on pc, the ops, cpu-relative offsets, block-table
+depends only on pc, the ops, cpu-relative offsets, the address of the
+CPU's `kw_cpu` (Per-CPU code), block-table
 positions and an ISA's compile-time choices that its code checks on
-entry (A64: the FP level, a64/jit.md), never on host addresses or
+entry (A64: the FP level, a64/jit.md), never on other host addresses or
 generations: a revalidated block keeps its code, a re-decoded one frees
 it. Modules use MVP instructions
 plus memory64, and fixed-width SIMD only when the host offers it (and
@@ -446,9 +447,14 @@ its own thread, on one shared memory. The JIT is per CPU:
   `__indirect_function_table`; `kw_cpu_init` asks that CPU's host for the
   caps. A `kw_cpu` is used only by its own CPU, so a module of one CPU is
   never reachable from another; a task that moves finds a cold cache and
-  compiles again. Sharing modules would need instantiating in every CPU's
-  thread, a slot installed in every table before any CPU enters it, and a
-  free that waits until no CPU runs it; and V8 compiles the same bytes
+  compiles again. A module names its CPU's `kw_cpu` by address (the
+  data-TLB checks take `cpu + tlb_off` as their loads' offset immediate
+  while it is below 2 GiB, `tlbAt`; a64/jit.md): a `kw_cpu` never moves
+  (a grow moves only the arrays after it), and kw_cpu_init and
+  kw_host_reset (a restored snapshot) drop all compiled code. Sharing
+  modules would need code without that address, instantiating in every
+  CPU's thread, a slot installed in every table before any CPU enters it,
+  and a free that waits until no CPU runs it; and V8 compiles the same bytes
   again in each thread (a64/performance.md, Rejected designs).
 - **Interrupts.** Compiled code polls the `irqp` it is called with (taken
   from the CPU's own `irq_pending` at every call; nothing is baked into a
@@ -485,9 +491,9 @@ its own thread, on one shared memory. The JIT is per CPU:
   moved is decoded again and its code freed. Code another CPU's guest
   changed is seen after IC IVAU on any CPU (the code epoch, a64/tier.md).
   Safety holds regardless of timing: decoded blocks and compiled code hold
-  no host addresses (compiled code reaches guest memory only through this
-  CPU's data TLB), so stale code only runs old instructions with current
-  translations.
+  no host addresses of guest memory (compiled code reaches guest memory
+  only through this CPU's data TLB), so stale code only runs old
+  instructions with current translations.
 - **Atomics** in compiled code are the ISA's (a64/jit.md); the monitor
   lives in the CPU's `Hart` (cleared at every entry to user mode), never
   in a module.

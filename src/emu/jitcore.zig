@@ -53,8 +53,8 @@
 //! single exit). Loads and stores inline the data-TLB fast path (`tlbCheck`);
 //! a miss (fault, straddle, store into a page holding code, ...) hands the op
 //! back to the interpreter. The code depends only on pc and the raw
-//! instruction bits (via the ops), never on host addresses or generations,
-//! so a block that is revalidated keeps its slot.
+//! instruction bits (via the ops), never on host addresses (but its CPU's,
+//! `tlbAt`) or generations, so a block that is revalidated keeps its slot.
 //!
 //! A module may hold a region of several blocks, also of several pages (see
 //! "regions" below); the code then refers to the block it left from, which
@@ -1279,7 +1279,7 @@ pub const Error = error{ Unsupported, Overflow };
 //
 // The emitted code depends on pc, the raw instruction bits, cpu-relative
 // layout offsets, the members' block-table positions and op indices, never
-// on host addresses, generations or the pool entry: a revalidated member
+// on other host addresses, generations or the pool entry: a revalidated member
 // keeps its code. Regions are formed when a block gets hot (`compile`):
 // that block, the members of an open region of its page that has room
 // (replaced; with chaining, only regions with one live home or stale
@@ -1725,49 +1725,65 @@ pub fn Jit(comptime I: type) type {
             }
 
             /// Push the tag of the data-TLB entry for the address in `I.l_va`
-            /// (TLB at `tlb_off`) and keep the entry's address in `I.l_e`. On
-            /// a memory32 kernel the address is summed as i32: the same
-            /// address as the wrapped i64 sum, but V8 zero-extends that one
-            /// in an instruction of its own before it loads from it.
+            /// (TLB at `tlb_off`) and keep the entry's offset from `tlbAt` in
+            /// `I.l_e`. On a memory32 kernel the offset is computed as i32: V8
+            /// zero-extends a wrapped i64 in an instruction of its own before
+            /// it loads.
             fn tlbTag(e: *Emit, tlb_off: u64) void {
+                const add_cpu = !e.cpuInOffset();
                 if (e.mem32) {
-                    e.get(l_cpu);
-                    e.op(W.i32_wrap);
+                    if (add_cpu) {
+                        e.get(l_cpu);
+                        e.op(W.i32_wrap);
+                    }
                     e.get(I.l_va);
                     e.op(W.i32_wrap);
                     e.k32(8);
                     e.op(W.i32_shr_u);
                     e.k32(@intCast(dtlb_mask));
                     e.op(W.i32_and);
-                    e.op(W.i32_add);
+                    if (add_cpu) e.op(W.i32_add);
                     e.op(W.i64_ext_u);
                 } else {
-                    e.get(l_cpu);
+                    if (add_cpu) e.get(l_cpu);
                     e.get(I.l_va);
                     e.k64(8);
                     e.op(W.i64_shr_u);
                     e.k64(dtlb_mask);
                     e.op(W.i64_and);
-                    e.op(W.i64_add);
+                    if (add_cpu) e.op(W.i64_add);
                 }
                 e.tee(I.l_e);
                 e.addr();
-                e.mem(W.i64_load, 3, tlb_off);
+                e.mem(W.i64_load, 3, e.tlbAt(tlb_off));
+            }
+            /// The CPU's address goes into the offset immediate of the loads
+            /// from TLB entries (`tlbAt`), so that a check adds no `cpu`, when
+            /// the offset stays below 2 GiB: V8 on x86-64 puts a larger one in
+            /// a register of its own. A module runs only on the CPU it was
+            /// emitted for (kwemu.md, Per-CPU code).
+            fn cpuInOffset(e: *const Emit) bool {
+                return @intFromPtr(e.cpu()) + @max(tlb_r_off, tlb_w_off) + 8 < 1 << 31;
+            }
+            /// The offset immediate of the loads from the TLB at `tlb_off`,
+            /// to which `I.l_e` adds the entry's offset (`tlbTag`).
+            pub fn tlbAt(e: *const Emit, tlb_off: u64) u64 {
+                return if (e.cpuInOffset()) @intFromPtr(e.cpu()) + tlb_off else tlb_off;
             }
             /// After the tag of the entry in `I.l_e` matched: push the host
             /// address of `I.l_va` as a memory operand. On a memory32 kernel
             /// it is the i32 sum of the low halves of the entry's `add` and
-            /// of the address, as in `tlbTag`.
+            /// of the address (V8 zero-extends a wrapped i64 sum, `tlbTag`).
             fn tlbHost(e: *Emit, tlb_off: u64) void {
                 e.get(I.l_e);
                 e.addr();
                 if (e.mem32) {
-                    e.mem(W.i32_load, 2, tlb_off + 8);
+                    e.mem(W.i32_load, 2, e.tlbAt(tlb_off) + 8);
                     e.get(I.l_va);
                     e.op(W.i32_wrap);
                     e.op(W.i32_add);
                 } else {
-                    e.mem(W.i64_load, 3, tlb_off + 8);
+                    e.mem(W.i64_load, 3, e.tlbAt(tlb_off) + 8);
                     e.get(I.l_va);
                     e.op(W.i64_add);
                 }
@@ -1834,8 +1850,8 @@ pub fn Jit(comptime I: type) type {
 
             /// The test of `tlbCheck` without leaving: pushes an i32, nonzero
             /// when the `size` bytes at `I.l_va` miss the TLB at `tlb_off`;
-            /// `I.l_e` then holds the entry (its addend at tlb_off + 8). An
-            /// `if` on it is a miss arm: `hintUnlikely` it.
+            /// `I.l_e` then holds the entry (its addend at `tlbAt(tlb_off) + 8`
+            /// from there). An `if` on it is a miss arm: `hintUnlikely` it.
             pub fn tlbProbe(e: *Emit, tlb_off: u64, size: u64) void {
                 e.tlbTag(tlb_off);
                 e.get(I.l_va);
