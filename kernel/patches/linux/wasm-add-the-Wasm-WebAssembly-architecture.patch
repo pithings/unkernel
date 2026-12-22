@@ -198,7 +198,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/irq.h              |   62 +
  arch/wasm/include/asm/irq_work.h         |   15 +
  arch/wasm/include/asm/irqflags.h         |   98 ++
- arch/wasm/include/asm/kw_emu.h           |  281 +++++
+ arch/wasm/include/asm/kw_emu.h           |  283 +++++
  arch/wasm/include/asm/kwcpu.h            |   34 +
  arch/wasm/include/asm/kwprof.h           |  106 ++
  arch/wasm/include/asm/linkage.h          |   15 +
@@ -282,7 +282,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  183 +++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 11329 insertions(+)
+ 106 files changed, 11331 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -1533,7 +1533,7 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/kw_emu.h
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,283 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
 + * Contract between the wasm Linux kernel (arch side) and the guest CPU
@@ -1718,8 +1718,10 @@ new file mode 100644
 + * for something else. It sets cache_hold after kw_cpu_init, while
 + * cache_size is KW_CPU_SIZE; kwemu then sets cache_ask instead of taking
 + * the rest, at every compile that would. The caller frees the bytes (their
-+ * content does not matter), clears cache_hold, from any CPU, and the next
-+ * such compile takes them. If it cannot, the caches stay as they are.
++ * content does not matter), clears cache_hold with a release store, from
++ * any CPU (kwemu reads it with acquire, so nothing the caller did with the
++ * bytes comes after kwemu's writes), and the next such compile takes them.
++ * If it cannot, the caches stay as they are.
 + */
 +void kw_cpu_init(struct kw_cpu *cpu, uint64_t size);
 +
@@ -11601,10 +11603,10 @@ new file mode 100644
 + * so the page allocator uses them for movable pages (page cache, anonymous
 + * memory) and MemTotal counts them. When a CPU's kwemu asks for its
 + * reserve, a work item takes the area, which migrates what is in it, and
-+ * clears cache_hold. If a page cannot move, or the area is more than an
-+ * eighth of the memory that is available (as in kw_cache_default(): the
-+ * caches only save time), they stay as they are and a later request tries
-+ * again.
++ * clears cache_hold with a release store. If a page cannot move, or the
++ * area is more than an eighth of the memory that is available (as in
++ * kw_cache_default(): the caches only save time), they stay as they are
++ * and a later request tries again.
 + */
 +#define KW_CACHE_KEPT	(64 << 10)
 +#define KW_CACHE_RETRY	HZ
@@ -11627,7 +11629,7 @@ new file mode 100644
 +		if (si_mem_available() < (long)(8 * pages))
 +			continue;
 +		if (cma_alloc(cma, pages, 0, true))
-+			WRITE_ONCE(kw_cpu_of(cpu)->cache_hold, 0);
++			smp_store_release(&kw_cpu_of(cpu)->cache_hold, 0);
 +	}
 +}
 +static DECLARE_WORK(kw_cache_work, kw_cache_take);

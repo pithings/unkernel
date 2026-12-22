@@ -2300,9 +2300,11 @@ pub fn Jit(comptime I: type) type {
             // take the larger layout, and b is gone with every other block.
             const forced = options.cache_grow_after != 0 and st.compiles >= options.cache_grow_after and cpu.cache_size < cpu.priv.grow.max;
             if (cpu.growDue() or forced) {
-                // (Another CPU's kernel may clear cache_hold: a plain load of
-                // a word, read again at the next compile.)
-                if (@atomicLoad(u32, &cpu.cache_hold, .monotonic) == 0) {
+                // (Another CPU's kernel may clear cache_hold after it took the
+                // bytes back: acquire, so that its last accesses to them come
+                // before the grown caches write them; read again at the next
+                // compile.)
+                if (@atomicLoad(u32, &cpu.cache_hold, .acquire) == 0) {
                     cpu.grow();
                     _ = windowClose(cpu);
                     return true;

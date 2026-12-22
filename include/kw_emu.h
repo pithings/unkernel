@@ -182,8 +182,10 @@ struct kw_cpu {
  * for something else. It sets cache_hold after kw_cpu_init, while
  * cache_size is KW_CPU_SIZE; kwemu then sets cache_ask instead of taking
  * the rest, at every compile that would. The caller frees the bytes (their
- * content does not matter), clears cache_hold, from any CPU, and the next
- * such compile takes them. If it cannot, the caches stay as they are.
+ * content does not matter), clears cache_hold with a release store, from
+ * any CPU (kwemu reads it with acquire, so nothing the caller did with the
+ * bytes comes after kwemu's writes), and the next such compile takes them.
+ * If it cannot, the caches stay as they are.
  */
 void kw_cpu_init(struct kw_cpu *cpu, uint64_t size);
 
