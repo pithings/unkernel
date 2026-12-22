@@ -4026,6 +4026,61 @@ describe("api: worker-mode capture from a source on this thread, after the concu
 	for (const register of ownerThreadTests) register();
 });
 
+// Memory reclaim drops host files' dentries, whose fids it clunks: nothing in it may wait for a packet from the host.
+// After the concurrent suite: a guest that drops and reads its files over and over keeps this thread busy for seconds.
+for (const { worker, name } of MODES) describe(`host file systems in a guest short of memory (${name})`,
+	{ skip: (!kernelHasVsock && "the kernel under test has no kwvsock") || (!kernelHas9p && "the kernel under test has no 9p") }, () => {
+	/** `p`, or a rejection that names `what` after `ms`: a guest that lost its vsock answers nothing, an abort neither. */
+	const within = async <T>(ms: number, what: string, p: Promise<T>): Promise<T> => {
+		let timer: ReturnType<typeof setTimeout>;
+		p.catch(() => {});
+		return Promise.race([p, new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error(`${what}: no answer in ${ms} ms`)), ms); })]).finally(() => clearTimeout(timer));
+	};
+	// kwtty is not for the OOM killer to take.
+	const spareKwtty = "for p in $(pidof kwtty); do echo -1000 > /proc/$p/oom_score_adj; done";
+	const echoes = async (vm: Instance) => assert.equal((await within(20000, "exec() afterwards", vm.exec("/bin/echo", ["ok"], { user: "root" }))).stdout, "ok\n");
+
+	test("reads 64 MiB of files twice with a few MiB free", async (t) => {
+		const fs = new MemoryFs();
+		const sum = createHash("md5");
+		fs.mkdir("/d", 0o755);
+		for (let i = 0; i < 4000; i++) {
+			const data = new Uint8Array(16384).fill(i);
+			new DataView(data.buffer).setUint32(8192, i);
+			fs.writeFile(`/d/${10000 + i}`, data);
+			sum.update(data);
+		}
+		const vm = await boot(t, { worker, memoryMiB: 96, log: () => {}, mounts: { "/u": { fs, readOnly: true } } });
+		const md5 = sum.digest("hex");
+		// The directory is listed first: that takes a 128 KiB buffer, which need not be there later.
+		const read = vm.exec("/bin/sh", ["-c", `${spareKwtty}; echo -1000 > /proc/$$/oom_score_adj; set -- /u/d/*; mount -t tmpfs -o size=100% t /mnt; f=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo); dd if=/dev/zero of=/mnt/z bs=1M count=$((f-8)) 2>/dev/null; cat "$@" | md5sum; cat "$@" | md5sum`], { user: "root" });
+		assert.equal((await within(90000, "reading", read)).stdout, `${md5}  -\n`.repeat(2));
+		await echoes(vm);
+	});
+
+	test("a program served over 9p that took all memory exits when it is killed, and the vsock goes on", async (t) => {
+		const vm = await boot(t, { worker, memoryMiB: 96, log: () => {}, mounts: { "/u": { fs: { f: "x".repeat(54600) }, readOnly: true } } });
+		await vm.exec("/bin/sh", ["-c", `cp /u/f /run/f; echo 4096 > /proc/sys/vm/min_free_kbytes; ${spareKwtty}`], { user: "root" });
+		const dec = new TextDecoder();
+		let printed = "";
+		vm.onOutput((b) => { printed += dec.decode(b, { stream: true }); });
+		const bin = new MemoryFs();
+		bin.writeFile("/busybox", (await vm.exec("/bin/cat", ["/bin/busybox"], { user: "root", encoding: "buffer" })).stdout, { mode: 0o755 });
+		await vm.mount("/bb", bin, { readOnly: true });
+		// 4 KiB strings until memory is gone, its own program's pages too: to exit it may need them again.
+		const grow = await vm.spawn("/bin/sh", ["-c", `echo 1000 > /proc/self/oom_score_adj; exec /bb/busybox awk 'BEGIN { s = "x"; for (i = 0; i < 12; i++) s = s s; while (1) a[n++] = s "" }'`], { pty: false, user: "root" });
+		for (const s of [grow.stdout, grow.stderr]) void s.cancel();
+		// The guest may sit out of memory without a kill: ask for one.
+		const sysrq = setTimeout(() => vm.write("echo f > /proc/sysrq-trigger\n"), 1000);
+		t.after(() => clearTimeout(sysrq));
+		const ended = await within(30000, "the killed program's exit", grow.ended);
+		assert.equal(ended.type === "signal" && ended.signal, 9);
+		await echoes(vm);
+		// The kernel takes the memory of a victim that has not exited after 2 s.
+		assert.doesNotMatch(printed, /oom_reaper: reaped/, "its exit got the pages it read");
+	});
+});
+
 // Not with the others: it replaces WebAssembly.Memory, which every boot uses.
 test("SMP: the kernel's memory is allocated once, shared, at a boot and at a restore; memoryFallbackMiB applies where a shared memory cannot be had",
 	{ skip: !hasSmpPatch && "the kernel under test carries no SMP kernel" }, async (t) => {
