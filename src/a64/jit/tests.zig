@@ -3216,7 +3216,7 @@ test "a64 jit: failed FP entry checks at a short loop's window site do not count
     m.code(0x10000, &short_fp_loop);
     m.mapData(0x40000, 24);
     // Count 4 passes per entry before the compile: no windows, op 0 is a
-    // window site (State.iv_sites).
+    // window site (PoolEntry.iv_sites).
     m.cpu.priv.jit.threshold = 100;
     var page: u64 = 0;
     for (0..12) |_| {

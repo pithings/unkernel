@@ -175,7 +175,7 @@ a patch re-export.
   ms (15 takes, 10 of them timed, none failed), the object files were
   the same as without, and nothing was killed. With 81 MiB available a
   CPU asked and stayed at 9 MiB, and the build finished.
-  About 9 KiB of the default is spare with the JIT, whose
+  About 9 KiB of `KW_CPU_SIZE` is spare with the JIT, whose
   emission state (8 KiB, jitcore.zig `EmitArea`) lives there rather than
   on the 16 KiB kernel stack (kwemu.md, Numbers, Sizes). Zig checks its layouts against the header at compile
   time through translate-c.

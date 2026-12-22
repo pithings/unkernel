@@ -23,7 +23,7 @@ const core = @import("../cpu/core.zig");
 const c = @import("kw_h"); // include/kw_emu.h via translate-c
 
 pub const abi_version: u32 = 9;
-/// The default and smallest size of `struct kw_cpu`, and the largest (`Layout`).
+/// The smallest size of `struct kw_cpu`, and the largest (`Layout`).
 pub const cpu_size: usize = 9 << 20;
 pub const cpu_size_max: usize = 24 << 20;
 
@@ -523,8 +523,8 @@ pub const Cpu = extern struct {
     /// `flush_all` instead of waiting for this one's flush.
     jit_busy: u32,
     flush_all: u32,
-    /// The size whose layout the caches have: `cpu_size`, and kw_cpu_init's
-    /// `size` once they have grown.
+    /// The size whose layout the caches have: `cpu_size` while they can
+    /// grow, then kw_cpu_init's `size`.
     cache_size: u64,
     /// Set by the caller while the bytes past `cache_size` are lent out
     /// (kw_emu.h, "Lending the reserve"): `cache_ask` instead of `grow`.

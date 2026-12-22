@@ -198,7 +198,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/irq.h              |   62 +
  arch/wasm/include/asm/irq_work.h         |   15 +
  arch/wasm/include/asm/irqflags.h         |   98 ++
- arch/wasm/include/asm/kw_emu.h           |  283 +++++
+ arch/wasm/include/asm/kw_emu.h           |  284 +++++
  arch/wasm/include/asm/kwcpu.h            |   34 +
  arch/wasm/include/asm/kwprof.h           |  106 ++
  arch/wasm/include/asm/linkage.h          |   15 +
@@ -282,7 +282,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  183 +++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 11331 insertions(+)
+ 106 files changed, 11332 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -1533,7 +1533,7 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/kw_emu.h
-@@ -0,0 +1,283 @@
+@@ -0,0 +1,284 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
 + * Contract between the wasm Linux kernel (arch side) and the guest CPU
@@ -1676,10 +1676,10 @@ new file mode 100644
 +/*
 + * Bytes the kernel reserves for a struct kw_cpu (8-byte aligned): TLBs, the
 + * decoded-block cache and its op arena, JIT bookkeeping. The kernel chooses
-+ * the size, a multiple of 1 MiB from KW_CPU_SIZE (the default) to
-+ * KW_CPU_SIZE_MAX: what is beyond the default goes to the caches of decoded
-+ * and compiled code (the block table, the op arena and the JIT's slots);
-+ * the TLBs keep their size.
++ * the size, a multiple of 1 MiB from KW_CPU_SIZE (the smallest) to
++ * KW_CPU_SIZE_MAX: what is beyond KW_CPU_SIZE goes to the caches of
++ * decoded and compiled code (the block table, the op arena and the JIT's
++ * slots); the TLBs keep their size.
 + */
 +#define KW_CPU_SIZE (9 * 1024 * 1024)
 +#define KW_CPU_SIZE_MAX (24 * 1024 * 1024)
@@ -1700,7 +1700,8 @@ new file mode 100644
 +	uint32_t jit_busy;             /* written by kwemu only */
 +	uint32_t flush_all;            /* set by other CPUs, cleared by kwemu */
 +	uint64_t cache_size;           /* the size the caches have now:
-+					  KW_CPU_SIZE, then kw_cpu_init's */
++					  KW_CPU_SIZE while they can grow,
++					  then kw_cpu_init's */
 +	/* see "Lending the reserve" below */
 +	uint32_t cache_hold;           /* written by the caller only */
 +	uint32_t cache_ask;            /* set by kwemu, cleared by the caller */

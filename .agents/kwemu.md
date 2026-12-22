@@ -152,7 +152,7 @@ block is shaped is the ISA's (a64/tier.md).
   (a64/performance.md, Exec TLB). The stubs of the largest pool are
   always in the kernel's table.
 - **Growing caches.** The size `kw_cpu_init` gets is a maximum: the
-  caches start with the default's layout (`Cpu.cache_size`) and switch to
+  caches start with `KW_CPU_SIZE`'s layout (`Cpu.cache_size`) and switch to
   the reserved size's, once, when the program runs more hot code than the
   ring holds (`kwemu.Grow`). The sign is regeneration: the ring remembers
   every block it drops (`Cpu.dropped`: a tag of its pc and host address, 16K tags in the last 64
@@ -168,16 +168,16 @@ block is shaped is the ISA's (a64/tier.md).
   shrinks: the host cannot take the pages back from the guest's memory,
   and only a full flush would free the modules. Each CPU decides for
   itself, like everything else in its `struct kw_cpu`. Until a CPU
-  grows, kwemu writes only the default's bytes and the tags, so the
+  grows, kwemu writes only the first `KW_CPU_SIZE` bytes and the tags, so the
   kernel lends the rest to the guest as a CMA area and sets
   `Cpu.cache_hold`: `compile` then sets `cache_ask` instead of growing,
   every time it is due, until the kernel has taken the area back and
   cleared `cache_hold` (kw_emu.h, "Lending the reserve"; kernel.md).
   The host commits memory for the rest only as the guest or the grown
   caches write it. A reserved size whose ring is no
-  larger than the default's (10 and 11 MiB) is used in full from the
+  larger than `KW_CPU_SIZE`'s (10 and 11 MiB) is used in full from the
   start, and without the JIT nothing reaches the ring, so the caches keep
-  the default's layout (a larger nursery was no faster: Cache, below).
+  `KW_CPU_SIZE`'s layout (a larger nursery was no faster: Cache, below).
   `-Dkwemu-cache-grow-after=N` grows every CPU after N compiles
   instead, for tests.
 - **Cache.** 32K block slots, 404K op slots (6.31 MiB of the 9 MiB
@@ -687,11 +687,12 @@ nothing measurable (`compileMs` rises 2.6x because it now holds V8's
 first-call compile). kwstorm + kwmmstress and kwtlb on 4 CPUs with the
 JIT: no errors, and each CPU still collects what it frees.
 
-**Sizes** (2026-11-23). `struct kw_cpu` with the JIT leaves 11,840 bytes
-of `KW_CPU_SIZE` spare, 3,312 in a `-Dkwemu-stats` build (`jc.State` and the
-default's 1024 pool entries were 117,376 bytes, of them the 32 KiB emit
-buffer and `members` and `member_op` 64 KiB at 16 members, 96 KiB since
-members are 32-bit block indexes; every block carries an 8-byte `jx`):
+**Sizes** (2026-11-23; the headroom 2026-12-22). `struct kw_cpu` with the
+JIT leaves 9,528 bytes of `KW_CPU_SIZE` spare, 1,000 in a `-Dkwemu-stats`
+build (`jc.State` and the 1024 pool entries of `KW_CPU_SIZE` were 117,376
+bytes, of them the 32 KiB emit buffer and `members` and `member_op` 64 KiB
+at 16 members, 96 KiB since members are 32-bit block indexes; every block
+carries an 8-byte `jx`):
 check the headroom before growing JIT tables. A table can take its room
 from the op nursery instead, with no change to `KW_CPU_SIZE` or the ABI
 (a 32 KiB table costs 2048 ops; the data TLBs past 1024 entries,

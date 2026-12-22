@@ -356,7 +356,7 @@ end of a readable page) compile it again without windows (a fault does
 not count, nor a fill that evicts the entry of a hoisted or per-access
 check: two pages in one TLB set alternate without windows too); 16
 hand-backs at accesses that windows would take, in a loop left without
-them as too short (`State.iv_sites`), compile it again with them
+them as too short (`PoolEntry.iv_sites`), compile it again with them
 (`jc.ivHandBack`, `State.iv_trips`: 1024 pcs per CPU). A failed FP
 check (FP entry checks, below) counts toward neither, though an entry
 check hands op 0 back, which may be a window site; the entry check comes
