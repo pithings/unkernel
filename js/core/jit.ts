@@ -576,7 +576,7 @@ export class JitHost {
 			this.stats.gcNudges++;
 		} catch {
 			// Out of address space (phones): try smaller next time.
-			if (this.#nudgeBytes > 1 << 20) this.#nudgeBytes >>= 1;
+			if (this.#nudgeBytes > 1 << 20) this.#nudgeBytes = Math.floor(this.#nudgeBytes / 2);
 		}
 	}
 
