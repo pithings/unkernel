@@ -5075,6 +5075,11 @@ static void mv_pingpong_check(void)
  * mode (to the waker's CPU, which is about to sleep, or an idle one) and
  * stay away, and every read() must return its byte as usual (no EINTR, no
  * short read). Before, it woke on CPU 0 every time while CPU 1 idled.
+ *
+ * With @poll the waker does not sleep until it has the answer, so its CPU
+ * is never idle when the sleeper gets back to user mode (as when it is just
+ * slower than the sleeper): the sleeper must take one of the other CPUs,
+ * which idle.
  */
 #define MV_WAKES 60
 static struct {
@@ -5114,7 +5119,7 @@ static void *mv_wake_sleeper(void *arg)
 	return NULL;
 }
 
-static void mv_wake_check(void)
+static void mv_wake_check(int poll)
 {
 	struct mv_stats a, b;
 	pthread_t hog, sl;
@@ -5136,9 +5141,16 @@ static void mv_wake_check(void)
 		err += mv_setaff(mv_w.tid, mv.all) != 0;	/* asleep: held on CPU 0 */
 	err += mv_setaff(0, 2) != 0;	/* the waker on CPU 1 */
 	for (i = 0; i < MV_WAKES && !err; i++) {
-		int v;
+		int v, n;
 
-		if (write(mv_w.p1[1], &i, sizeof(i)) != sizeof(i) || read(mv_w.p2[0], &v, sizeof(v)) != sizeof(v)) {
+		if (write(mv_w.p1[1], &i, sizeof(i)) != sizeof(i)) {
+			err++;
+			break;
+		}
+		if (poll)
+			while (!ioctl(mv_w.p2[0], FIONREAD, &n) && !n)
+				;
+		if (read(mv_w.p2[0], &v, sizeof(v)) != sizeof(v)) {
 			err++;
 			break;
 		}
@@ -5160,8 +5172,8 @@ static void mv_wake_check(void)
 	close(mv_w.p2[0]);
 	close(mv_w.p2[1]);
 	CHECK(!err && !mv_w.bad && left <= MV_WAKES - 20,
-	      "move: a thread woken in read() on a CPU a busy thread keeps: away from it from wakeup %d of %d on (%d away, %d bad, err %d), %lu better CPUs named, %lu taken",
-	      left + 1, MV_WAKES, away, mv_w.bad, err, b.hinted - a.hinted, b.followed - a.followed);
+	      "move: a thread woken in read() on a CPU a busy thread keeps%s: away from it from wakeup %d of %d on (%d away, %d bad, err %d), %lu better CPUs named, %lu taken",
+	      poll ? ", by one that does not sleep" : "", left + 1, MV_WAKES, away, mv_w.bad, err, b.hinted - a.hinted, b.followed - a.followed);
 }
 
 /*
@@ -5233,7 +5245,9 @@ static void move_checks(void)
 	mv_other_check();
 	mv_signal_check();
 	mv_pingpong_check();
-	mv_wake_check();
+	mv_wake_check(0);
+	if (mv.online > 2)
+		mv_wake_check(1);
 	mv_exec_check();
 	mv_setaff(0, mv.all);
 	if (mv_stats_read(&b)) {

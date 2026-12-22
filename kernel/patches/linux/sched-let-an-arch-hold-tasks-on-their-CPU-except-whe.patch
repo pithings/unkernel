@@ -356,12 +356,12 @@ diff --git a/kernel/sched/core.c b/kernel/sched/core.c
 +#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
 +/*
 + * @p, held on @cpu by its stack (sched_stay_release()), wakes there. If
-+ * @cpu is busy, name another CPU to the arch, which moves @p there on its
-+ * way back to user mode if that CPU is idle then and @cpu still has other
-+ * work (arch_stay_move_to()): the waker's CPU for a WF_SYNC wakeup from
-+ * another CPU that runs only the waker (about to sleep, as
-+ * wake_affine_idle() assumes), else an idle CPU. A WF_SYNC wakeup on @cpu
-+ * keeps the two together.
++ * @cpu is busy, name another CPU to the arch, which moves @p on its way
++ * back to user mode to that CPU, or to another if it is not idle then, if
++ * @cpu still has other work (arch_stay_move_to()): the waker's CPU for a
++ * WF_SYNC wakeup from another CPU that runs only the waker (about to
++ * sleep, as wake_affine_idle() assumes), else an idle CPU. A WF_SYNC
++ * wakeup on @cpu keeps the two together.
 + */
 +static void stay_wake_target(struct task_struct *p, int cpu, int wake_flags)
 +{

@@ -254,7 +254,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/irqflags.c              |   10 +
  arch/wasm/kernel/kwemu_stub.c            |   51 +
  arch/wasm/kernel/park.c                  | 1275 ++++++++++++++++++++++
- arch/wasm/kernel/process.c               |  529 +++++++++
+ arch/wasm/kernel/process.c               |  545 +++++++++
  arch/wasm/kernel/prof.c                  |  314 ++++++
  arch/wasm/kernel/ptrace.c                |  264 +++++
  arch/wasm/kernel/random.c                |   19 +
@@ -282,7 +282,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  183 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 11087 insertions(+)
+ 106 files changed, 11103 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -7465,7 +7465,7 @@ diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/process.c
-@@ -0,0 +1,529 @@
+@@ -0,0 +1,545 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Tasks and context switching.
@@ -7547,7 +7547,7 @@ new file mode 100644
 +	unsigned long dropped;		/* stacks this CPU's host was told to drop */
 +	unsigned long lost;		/* drops that found the list full */
 +	unsigned long hinted;		/* exits that found a better CPU named (exec, wakeup) */
-+	unsigned long followed;		/* ... and moved there (it was idle, this CPU busy) */
++	unsigned long followed;		/* ... and moved to an idle one (this CPU was busy) */
 +};
 +
 +static DEFINE_PER_CPU(struct kw_move_stats, kw_move_stats);
@@ -7730,10 +7730,26 @@ new file mode 100644
 +}
 +
 +/*
++ * @cpu if it is idle, else another idle CPU that @p may use, else -1. A
++ * wakeup names the waker's CPU, and a woken task may get here before the
++ * waker has gone to sleep there.
++ */
++static int kw_move_idle_cpu(struct task_struct *p, int cpu)
++{
++	int dest;
++
++	for_each_cpu_wrap(dest, &p->cpus_mask, cpu)
++		if (cpu_active(dest) && idle_cpu(dest))
++			return dest;
++	return -1;
++}
++
++/*
 + * TIF_KW_MOVE: an affinity change that excludes this CPU (arch_stay_move()),
 + * or a better CPU named while the task was held (arch_stay_move_to()). That
-+ * one is taken only if it is idle now and this CPU has other work: a move
-+ * costs a fresh stack, and the code the JIT compiled for the task here.
++ * one, or another if it is busy by now, is taken only if it is idle and this
++ * CPU has other work: a move costs a fresh stack, and the code the JIT
++ * compiled for the task here.
 + */
 +void kw_exit_to_user_move(void)
 +{
@@ -7743,11 +7759,11 @@ new file mode 100644
 +	p->thread.move_to = 0;
 +	if (dest >= 0) {
 +		this_cpu_inc(kw_move_stats.hinted);
-+		if (single_task_running() || !idle_cpu(dest)) {
++		dest = single_task_running() ? -1 : kw_move_idle_cpu(p, dest);
++		if (dest < 0) {
 +			/* Unless an affinity change also wants it elsewhere. */
 +			if (cpumask_test_cpu(smp_processor_id(), &p->cpus_mask))
 +				return;
-+			dest = -1;
 +		} else {
 +			this_cpu_inc(kw_move_stats.followed);
 +		}

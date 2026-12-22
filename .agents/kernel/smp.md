@@ -209,7 +209,8 @@ to the arch instead (`arch_stay_move_to()`, which sets TIF_KW_MOVE and
 
 The task finishes its system call where it slept, and
 `kw_exit_to_user_move()` takes the hint on its way to user mode only if
-that CPU is idle then and its own CPU has other work
+its own CPU has other work then and that CPU is idle, or else another one
+it may use (the waker of a WF_SYNC wakeup may not have gone to sleep yet)
 (`sched_stay_release(dest)` queues the move as for an affinity change);
 otherwise it goes on without a reschedule. A sleeper woken behind a busy
 task thus leaves once and then wakes on its new CPU. Sleepers are not
