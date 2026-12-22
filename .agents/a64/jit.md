@@ -274,7 +274,10 @@ row slower; `openssl speed` with `OPENSSL_armcap=0` +11% on aes-128-cbc and
 +5 to +8% on the other AES rows over 10 boots; `mj_step` and compiles
 within their spread, the work-bench sums -2 to -3% on 2 CPUs). The
 page-window probes (`tlbProbe`) and the accesses through a window's addend
-sum their addresses the same way.
+sum their addresses the same way. In a window that pays only where
+V8 reads the branch hints (2026-12-22, 4 boots, i32 against i64: Node 25
+`axpy` -11%, `matvec` -5%; Node 24, which ignores them, `matvec` +8 to
++9%, `cb-axpy` -3 to -4%).
 
 - Handed back before anything is written: every data-TLB miss (unmapped,
   no permission, not in the TLB yet, a straddle, one that wraps past
