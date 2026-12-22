@@ -255,10 +255,15 @@ parts that are easy to get wrong.
   them with its uid and generation (`migrateDataDisk()`) resumes the same
   snapshot. FileDisk keeps it in `<image>.kwsnap` (`{"uid", "gen"}`, created
   by the first snapshot that includes the image, then rewritten and
-  synced before the first write of each generation); the image's size and
-  mtime are the stamp. A CowDisk without a store can be in a snapshot only
-  over a base with an identity (FileBase: path, size, mtime; HttpBase: URL,
-  size, ETag) and while unwritten unless `forkDisks` is set. A disk without these methods (a
+  synced before the first write of each generation, under
+  `<image>.kwsnap.lock`); the image's size and mtime are the stamp. Two
+  machines restored from one snapshot at once both pass the check: the first
+  to write stores the next generation, and the other's writes (EIO in its
+  guest) and snapshots then fail, because the sidecar has a generation it
+  does not know. A CowDisk without a store can be in a snapshot only over a
+  base with an identity (FileBase: path, size, mtime; HttpBase: URL, size,
+  ETag) and while unwritten unless `forkDisks` is set. A disk without these
+  methods (a
   custom BlockDevice) makes `snapshot()` reject. The distro image
   (Disks, below) is the snapshot's first disk; its identity is its
   content (`DistroDisk`), with the underlying disk's stamp, or the

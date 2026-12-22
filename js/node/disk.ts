@@ -37,6 +37,9 @@ function fileStamp(fd: number): string {
 	return `size=${st.size} mtime=${st.mtimeNs}`;
 }
 
+/** How long a FileDisk waits for the sidecar's lock before it takes it for one that a dead process left. */
+const SIDECAR_LOCK_MS = 5000;
+
 /**
  * A disk image file, read and written in place (synchronous pread/pwrite).
  *
@@ -46,6 +49,11 @@ function fileStamp(fd: number): string {
  * image or after a snapshot stores the next generation there (synced)
  * before the data is written, in every process that opens the image. The
  * image's size and mtime (the stamp) catch writes by other programs.
+ *
+ * Two machines restored from one snapshot at the same time both find the
+ * image unwritten. The first to write it stores the next generation; from
+ * then on the other's writes and snapshots fail, since the sidecar no
+ * longer has the generation it knows.
  */
 export class FileDisk implements BlockDevice {
 	path: string;
@@ -69,13 +77,11 @@ export class FileDisk implements BlockDevice {
 		this.flags = F_FLUSH;
 		this.persistent = !readOnly;
 		if (!readOnly) {
-			try {
-				const j = JSON.parse(fs.readFileSync(this.sidecar, "utf8")) as { uid?: unknown; gen?: unknown };
-				if (typeof j?.uid === "string" && Number.isSafeInteger(j.gen)) {
-					this.uid = j.uid;
-					this.gen = j.gen as number;
-				}
-			} catch {} // none (never in a snapshot), or unreadable: a new uid at the next snapshot
+			const j = this.#readSidecar(); // none: a new uid at the next snapshot
+			if (j) {
+				this.uid = j.uid;
+				this.gen = j.gen;
+			}
 		}
 	}
 
@@ -84,13 +90,42 @@ export class FileDisk implements BlockDevice {
 		return `${this.path}.kwsnap`;
 	}
 
-	#writeSidecar(gen: number): void {
-		const fd = fs.openSync(this.sidecar, "w");
+	/** What the sidecar has; undefined without one (never in a snapshot), or if it is unreadable. */
+	#readSidecar(): { uid: string; gen: number } | undefined {
 		try {
-			fs.writeFileSync(fd, JSON.stringify({ uid: this.uid, gen }) + "\n");
-			fs.fdatasyncSync(fd);
+			const j = JSON.parse(fs.readFileSync(this.sidecar, "utf8")) as { uid?: unknown; gen?: unknown };
+			if (typeof j?.uid === "string" && Number.isSafeInteger(j.gen)) return { uid: j.uid, gen: j.gen as number };
+		} catch {}
+		return undefined;
+	}
+
+	/** Store a generation. Throws if another FileDisk of the image (another machine's) stored one that this one does not know. */
+	#writeSidecar(gen: number): void {
+		// Held for the check and the write, so that of two machines at one generation only one gets the next.
+		const lock = `${this.sidecar}.lock`;
+		for (const t0 = performance.now(); ;) {
+			try {
+				fs.closeSync(fs.openSync(lock, "wx"));
+				break;
+			} catch (e) {
+				if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+				if (performance.now() - t0 > SIDECAR_LOCK_MS) fs.rmSync(lock, { force: true });
+				else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+			}
+		}
+		try {
+			const now = this.#readSidecar();
+			if (now && (now.uid !== this.uid || now.gen !== this.gen))
+				throw new Error(`${this.path}: another machine has written this image or taken a snapshot of it since this one opened it`);
+			const fd = fs.openSync(this.sidecar, "w");
+			try {
+				fs.writeFileSync(fd, JSON.stringify({ uid: this.uid, gen }) + "\n");
+				fs.fdatasyncSync(fd);
+			} finally {
+				fs.closeSync(fd);
+			}
 		} finally {
-			fs.closeSync(fd);
+			fs.rmSync(lock, { force: true });
 		}
 	}
 
