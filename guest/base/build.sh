@@ -126,7 +126,7 @@ cacrtnme="$cacrtdir/ca-certificates.crt"
 fetch_verified "$CA_BUNDLE_URL" "$dl/$CA_BUNDLE_FILE" "$CA_BUNDLE_SHA256"
 mkdir -p "$cacrtdir"
 install -m 644 "$dl/$CA_BUNDLE_FILE" "$cacrtnme"
-ln -s certs/ca-certificates.crt "$cacrtdir/cert.pem"
+ln -sf certs/ca-certificates.crt "$cacrtdir/../cert.pem"
 echo "CA bundle: $(stat -c %s "$cacrtnme") bytes"
 
 # Mount points and the directories /init uses.
