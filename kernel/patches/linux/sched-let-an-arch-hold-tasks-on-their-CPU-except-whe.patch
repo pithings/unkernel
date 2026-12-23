@@ -42,11 +42,11 @@ Nothing interrupts a sleeper: the task finishes its system call where
 it slept, and only then may move.
 ---
  include/linux/irq-entry-common.h |  22 +++
- include/linux/sched.h            |  23 +++
+ include/linux/sched.h            |  24 +++
  init/Kconfig                     |  22 +++
  kernel/entry/common.c            |   2 +-
- kernel/sched/core.c              | 231 ++++++++++++++++++++++++++++++-
- 5 files changed, 295 insertions(+), 5 deletions(-)
+ kernel/sched/core.c              | 250 ++++++++++++++++++++++++++++++-
+ 5 files changed, 315 insertions(+), 5 deletions(-)
 
 diff --git a/include/linux/irq-entry-common.h b/include/linux/irq-entry-common.h
 --- a/include/linux/irq-entry-common.h
@@ -83,7 +83,7 @@ diff --git a/include/linux/irq-entry-common.h b/include/linux/irq-entry-common.h
 diff --git a/include/linux/sched.h b/include/linux/sched.h
 --- a/include/linux/sched.h
 +++ b/include/linux/sched.h
-@@ -1944,6 +1944,29 @@ extern int dl_task_check_affinity(struct task_struct *p, const struct cpumask *m
+@@ -1944,6 +1944,30 @@ extern int dl_task_check_affinity(struct task_struct *p, const struct cpumask *m
  extern void force_compatible_cpus_allowed_ptr(struct task_struct *p);
  extern void relax_compatible_cpus_allowed_ptr(struct task_struct *p);
  
@@ -105,6 +105,7 @@ diff --git a/include/linux/sched.h b/include/linux/sched.h
 + * sched_stay_release() on @p's way back to user mode.
 + */
 +extern void arch_stay_move_to(struct task_struct *p, int cpu);
++extern bool sched_stay_idle_soon(int cpu);
 +#else
 +static inline bool arch_stay_may_move(struct task_struct *p) { return false; }
 +static inline void arch_stay_move(struct task_struct *p) { }
@@ -349,19 +350,38 @@ diff --git a/kernel/sched/core.c b/kernel/sched/core.c
  	return affine_move_task(rq, p, rf, dest_cpu, ctx->flags);
  
  out:
-@@ -3636,6 +3774,42 @@ static int select_fallback_rq(int cpu, struct task_struct *p)
+@@ -3636,6 +3774,61 @@ static int select_fallback_rq(int cpu, struct task_struct *p)
  	return dest_cpu;
  }
  
 +#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
 +/*
++ * @cpu is about to go idle: its last task has left the queue, or is on its
++ * way to sleep. idle_cpu() turns true only after the switch, which a task
++ * that the last one woke may outrun. Unlocked, so a hint only.
++ */
++bool sched_stay_idle_soon(int cpu)
++{
++	struct rq *rq = cpu_rq(cpu);
++	/* Without the tasks that sleep but stay queued (DELAY_DEQUEUE). */
++	unsigned int nr = READ_ONCE(rq->nr_running) -
++			  (READ_ONCE(rq->cfs.h_nr_queued) - READ_ONCE(rq->cfs.h_nr_runnable));
++
++	if (nr != 1)
++		return !nr;
++	guard(rcu)();
++	return READ_ONCE(rcu_dereference_all(rq->curr)->__state) != TASK_RUNNING;
++}
++
++/*
 + * @p, held on @cpu by its stack (sched_stay_release()), wakes there. If
 + * @cpu is busy, name another CPU to the arch, which moves @p on its way
-+ * back to user mode to that CPU, or to another if it is not idle then, if
-+ * @cpu still has other work (arch_stay_move_to()): the waker's CPU for a
-+ * WF_SYNC wakeup from another CPU that runs only the waker (about to
-+ * sleep, as wake_affine_idle() assumes), else an idle CPU. A WF_SYNC
-+ * wakeup on @cpu keeps the two together.
++ * back to user mode if @cpu still has other work (arch_stay_move_to()): to
++ * that CPU if it is idle or about to be (sched_stay_idle_soon()), or to
++ * another idle one. It is the waker's CPU for a WF_SYNC wakeup from another
++ * CPU that runs only the waker (about to sleep, as wake_affine_idle()
++ * assumes), else an idle CPU. A WF_SYNC wakeup on @cpu keeps the two
++ * together.
 + */
 +static void stay_wake_target(struct task_struct *p, int cpu, int wake_flags)
 +{
@@ -392,7 +412,7 @@ diff --git a/kernel/sched/core.c b/kernel/sched/core.c
  /*
   * The caller (fork, wakeup) owns p->pi_lock, ->cpus_ptr is stable.
   */
-@@ -3649,6 +3823,10 @@ int select_task_rq(struct task_struct *p, int cpu, int *wake_flags)
+@@ -3649,6 +3842,10 @@ int select_task_rq(struct task_struct *p, int cpu, int *wake_flags)
  		*wake_flags |= WF_RQ_SELECTED;
  	} else {
  		cpu = cpumask_any(p->cpus_ptr);
@@ -403,7 +423,7 @@ diff --git a/kernel/sched/core.c b/kernel/sched/core.c
  	}
  
  	/*
-@@ -5481,6 +5659,24 @@ asmlinkage __visible void schedule_tail(struct task_struct *prev)
+@@ -5481,6 +5678,24 @@ asmlinkage __visible void schedule_tail(struct task_struct *prev)
  	calculate_sigpending();
  }
  
@@ -428,7 +448,7 @@ diff --git a/kernel/sched/core.c b/kernel/sched/core.c
  /*
   * context_switch - switch to the new MM and the new thread's register state.
   */
-@@ -5663,6 +5859,26 @@ void sched_exec(void)
+@@ -5663,6 +5878,26 @@ void sched_exec(void)
  	struct migration_arg arg;
  	int dest_cpu;
  
@@ -455,7 +475,7 @@ diff --git a/kernel/sched/core.c b/kernel/sched/core.c
  	scoped_guard (raw_spinlock_irqsave, &p->pi_lock) {
  		dest_cpu = p->sched_class->select_task_rq(p, task_cpu(p), WF_EXEC);
  		if (dest_cpu == smp_processor_id())
-@@ -5673,6 +5889,13 @@ void sched_exec(void)
+@@ -5673,6 +5908,13 @@ void sched_exec(void)
  
  		arg = (struct migration_arg){ p, dest_cpu };
  	}
