@@ -2066,6 +2066,14 @@ console.log(stdout.trim());
 		assert.equal((await vm.exec("cat", ["/good/g.txt"])).stdout, "good");
 	});
 
+	for (const { worker, name } of MODES) test(`mounts: ones inside another are reachable, in any order (${name})`,
+		{ skip: (!kernelHasVsock && "the kernel under test has no kwvsock") || (!kernelHas9p && "the kernel under test has no 9p") }, async (t) => {
+		const vm = await boot(t, { worker, log: () => {}, mounts: { "/a/b/c": { "c.txt": "c" }, "/a": { "a.txt": "a" }, "/a/b": { "b.txt": "b" } } });
+		const r = await vm.exec("cat", ["/a/a.txt", "/a/b/b.txt", "/a/b/c/c.txt"]);
+		assert.deepEqual([r.stdout, r.stderr], ["abc", ""]);
+		assert.equal(vm.mounts.size, 3);
+	});
+
 	/** Collects a terminal session's output and lets a test wait for a pattern in it. */
 	const termScreen = (sess: import("../js/node.ts").Pty) => {
 		const dec = new TextDecoder();
