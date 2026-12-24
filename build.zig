@@ -18,6 +18,7 @@ const a64_guests = [_][]const u8{
     "fptest",
     "simdfptest",
     "dottest",
+    "fp16test",
     "bench",
 };
 /// A64 builds of portable C guests outside test/guest/a64 (name, source).
@@ -83,6 +84,7 @@ pub fn build(b: *std.Build) void {
     // in `zig build test`, and the first seed.
     const a64_fuzz = b.option(u32, "kwemu-a64-fuzz", "kwemu: programs in the A64 tier-vs-reference block fuzz of zig build test (default: 0 = 300)") orelse 0;
     const a64_fuzz_seed = b.option(u64, "kwemu-a64-fuzz-seed", "kwemu: first seed of the A64 block fuzz (default: 1)") orelse 1;
+    const cache_grow_after = b.option(u32, "kwemu-cache-grow-after", "kwemu, for tests: caches that can grow do so after this many compiles, whatever they dropped (default: 0 = never)") orelse 0;
     // The x86 random-instruction fuzz of zig build test-x64-unit (and
     // test-x64-fuzz): instructions, 0 for the default (20000), and its seed.
     const x64_fuzz = b.option(u32, "kwemu-x64-fuzz", "kwemu: instructions in the x86 random-instruction fuzz of zig build test-x64-unit (default: 0 = 20000)") orelse 0;
@@ -91,8 +93,8 @@ pub fn build(b: *std.Build) void {
     // of libkwemu and its objects, for a kernel without CONFIG_WASM_X86.
     // The x86 harnesses need it, so install-x64 and test-x64 then fail.
     const x86 = b.option(bool, "kwemu-x86", "kwemu: include the x86-64/i386 front end (src/x64, kw_x64_*) in libkwemu (default: true)") orelse true;
-    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, a64_ref, a64_fuzz, a64_fuzz_seed, x64_fuzz, x64_fuzz_seed, x86);
-    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, a64_ref, a64_fuzz, a64_fuzz_seed, x64_fuzz, x64_fuzz_seed, x86);
+    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, cache_grow_after, a64_ref, a64_fuzz, a64_fuzz_seed, x64_fuzz, x64_fuzz_seed, x86);
+    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, cache_grow_after, a64_ref, a64_fuzz, a64_fuzz_seed, x64_fuzz, x64_fuzz_seed, x86);
     // Which guest ISA a test harness drives (the library has both front ends).
     const harness_a64 = harnessOptions(b, false);
     const harness_x64 = harnessOptions(b, true);
@@ -392,7 +394,7 @@ pub fn build(b: *std.Build) void {
     }
 }
 
-fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64, x64_fuzz: u32, x64_fuzz_seed: u64, x86: bool) *std.Build.Module {
+fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, cache_grow_after: u32, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64, x64_fuzz: u32, x64_fuzz_seed: u64, x86: bool) *std.Build.Module {
     const o = b.addOptions();
     o.addOption(bool, "x86", x86);
     o.addOption(bool, "a64_ref", a64_ref);
@@ -404,6 +406,7 @@ fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow
     o.addOption(bool, "jit", jit);
     o.addOption(u32, "jit_threshold", jit_threshold);
     o.addOption(u32, "jit_grow", jit_grow);
+    o.addOption(u32, "cache_grow_after", cache_grow_after);
     o.addOption(u32, "jit_chain_grow_shift", jit_chain_grow_shift);
     return o.createModule();
 }

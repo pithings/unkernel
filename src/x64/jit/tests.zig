@@ -52,15 +52,20 @@ pub const Machine = struct {
     next: u64 = 0,
     root: u64 = 0,
     cpu: *Cpu,
+    cpu_size: usize = kwemu.cpu_size,
     regs: Regs = .{},
 
     pub fn init(gpa: std.mem.Allocator, is_compat: bool) !Machine {
+        return initCpuSize(gpa, is_compat, kwemu.cpu_size);
+    }
+
+    pub fn initCpuSize(gpa: std.mem.Allocator, is_compat: bool, cpu_size: usize) !Machine {
         const mem = try gpa.alignedAlloc(u8, .fromByteUnits(4096), 2 << 20);
         @memset(mem, 0);
-        const cpu_mem = try gpa.alignedAlloc(u8, .fromByteUnits(8), kwemu.cpu_size);
+        const cpu_mem = try gpa.alignedAlloc(u8, .fromByteUnits(8), cpu_size);
         const cpu: *Cpu = @ptrCast(cpu_mem.ptr);
-        xrun.cpuInit(cpu);
-        var m: Machine = .{ .gpa = gpa, .mem = mem, .cpu = cpu };
+        xrun.cpuInit(cpu, cpu_size);
+        var m: Machine = .{ .gpa = gpa, .mem = mem, .cpu = cpu, .cpu_size = cpu_size };
         if (is_compat) {
             m.regs.is_compat = 1;
             m.regs.cs = 0x23;
@@ -79,7 +84,7 @@ pub const Machine = struct {
         m.cpu.resetCache();
         m.gpa.free(m.mem);
         const p: [*]align(8) u8 = @ptrCast(m.cpu);
-        const sl: []align(8) u8 = p[0..kwemu.cpu_size];
+        const sl: []align(8) u8 = p[0..m.cpu_size];
         m.gpa.free(sl);
     }
 
@@ -2075,10 +2080,11 @@ test "x64 jit: unconditional branch synchronization retains exact flags in regio
             if (jc.enabled) {
                 try t.expect(jitStats(&ms[0]).compiles != 0);
                 try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
-                const source_idx: u16 = @intCast((@intFromPtr(source) - @intFromPtr(&ms[0].cpu.priv.blocks)) / @sizeOf(kwemu.Block) + 1);
-                const target_idx: u16 = @intCast((@intFromPtr(destination) - @intFromPtr(&ms[0].cpu.priv.blocks)) / @sizeOf(kwemu.Block) + 1);
+                const source_idx: u32 = @intCast((@intFromPtr(source) - @intFromPtr(ms[0].cpu.blocks().ptr)) / @sizeOf(kwemu.Block) + 1);
+                const target_idx: u32 = @intCast((@intFromPtr(destination) - @intFromPtr(ms[0].cpu.blocks().ptr)) / @sizeOf(kwemu.Block) + 1);
                 var shared = false;
-                for (ms[0].cpu.priv.jit.members) |members| {
+                for (jc.pool(ms[0].cpu)) |*entry| {
+                    const members = entry.members;
                     var has_source = false;
                     var has_target = false;
                     for (members) |member| {
@@ -5202,12 +5208,12 @@ test "x64 jit: every forward member retains checked-entry guards and exact state
         const source = try ms[0].cpu.lookupIn(tier.Blocks, 0x10000 | key);
         for (1..jc.max_members) |i| _ = try ms[0].cpu.lookupIn(tier.Blocks, (0x10000 + i * 64) | key);
         try t.expect(emit_mod.C.ready(ms[0].cpu, source) == .compiled);
-        const members = ms[0].cpu.priv.jit.members[jc.slotIndex(source)];
+        const members = jc.pool(ms[0].cpu)[jc.slotIndex(source)].members;
         for (members) |member| try t.expect(member != 0);
         try t.expectEqual(@as(u64, 2), source.ninsn);
         // Members are in the region's emission order, not the page's.
         for (members) |member| {
-            const target = &ms[0].cpu.priv.blocks[member - 1];
+            const target = &ms[0].cpu.blocks()[member - 1];
             if (target == source) continue;
             try t.expectEqual(@as(u64, 3), target.ninsn);
             for (0..5) |guard| {
@@ -5345,10 +5351,10 @@ test "x64 jit: deferred flags cross preserving members before every consumer" {
             }
         };
         if (jc.enabled) {
-            const members = ms[0].cpu.priv.jit.members[jc.slotIndex(blocks[0])];
+            const members = jc.pool(ms[0].cpu)[jc.slotIndex(blocks[0])].members;
             for (blocks) |block| {
-                const index: u16 = @intCast((@intFromPtr(block) - @intFromPtr(&ms[0].cpu.priv.blocks)) / @sizeOf(kwemu.Block) + 1);
-                try t.expect(std.mem.indexOfScalar(u16, &members, index) != null);
+                const index: u32 = @intCast((@intFromPtr(block) - @intFromPtr(ms[0].cpu.blocks().ptr)) / @sizeOf(kwemu.Block) + 1);
+                try t.expect(std.mem.indexOfScalar(u32, &members, index) != null);
             }
             try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
         }
@@ -5451,14 +5457,14 @@ test "x64 jit: deferred flags remain precise on memory, FP, stack and IRQ exits"
         if (jc.enabled) {
             try t.expect(jitStats(&ms[0]).compiles != 0);
             try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
-            const members = ms[0].cpu.priv.jit.members[jc.slotIndex(irq_blocks[0])];
+            const members = jc.pool(ms[0].cpu)[jc.slotIndex(irq_blocks[0])].members;
             // With chaining a hot block does not join a region that has
             // several live members (`findRegion`): it gets its own module.
             if (!ms[0].cpu.priv.jit.chain) for (irq_blocks) |block| {
-                const index: u16 = @intCast((@intFromPtr(block) - @intFromPtr(&ms[0].cpu.priv.blocks)) / @sizeOf(kwemu.Block) + 1);
-                if (std.mem.indexOfScalar(u16, &members, index) == null)
+                const index: u32 = @intCast((@intFromPtr(block) - @intFromPtr(ms[0].cpu.blocks().ptr)) / @sizeOf(kwemu.Block) + 1);
+                if (std.mem.indexOfScalar(u32, &members, index) == null)
                     std.debug.print("deferred IRQ region missing pc={x}, compat={}, producer={any}, members={any}\n", .{ block.pc, compat, producer, members });
-                try t.expect(std.mem.indexOfScalar(u16, &members, index) != null);
+                try t.expect(std.mem.indexOfScalar(u32, &members, index) != null);
             };
         }
     };
@@ -5523,10 +5529,10 @@ test "x64 jit: mixed deferred kinds share a helper and survive member self branc
             };
         }
         if (jc.enabled) {
-            const members = ms[0].cpu.priv.jit.members[jc.slotIndex(blocks[0].?)];
+            const members = jc.pool(ms[0].cpu)[jc.slotIndex(blocks[0].?)].members;
             for (blocks) |maybe_block| if (maybe_block) |block| {
-                const index: u16 = @intCast((@intFromPtr(block) - @intFromPtr(&ms[0].cpu.priv.blocks)) / @sizeOf(kwemu.Block) + 1);
-                try t.expect(std.mem.indexOfScalar(u16, &members, index) != null);
+                const index: u32 = @intCast((@intFromPtr(block) - @intFromPtr(ms[0].cpu.blocks().ptr)) / @sizeOf(kwemu.Block) + 1);
+                try t.expect(std.mem.indexOfScalar(u32, &members, index) != null);
             };
             try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
         }
@@ -5639,7 +5645,7 @@ test "x64 jit: indirect region search keeps full targets, exact exits and every 
         const source = try ms[0].cpu.lookupIn(tier.Blocks, start | key);
         for (0..count) |i| _ = try ms[0].cpu.lookupIn(tier.Blocks, (0x10000 + i * 64) | key);
         try t.expect(emit_mod.C.ready(ms[0].cpu, source) == .compiled);
-        const members = ms[0].cpu.priv.jit.members[jc.slotIndex(source)];
+        const members = jc.pool(ms[0].cpu)[jc.slotIndex(source)].members;
         var member_count: usize = 0;
         for (members) |member| member_count += @intFromBool(member != 0);
         try t.expectEqual(count, member_count);
@@ -5864,7 +5870,7 @@ test "x64 jit: v2 clusters share flag recovery and store the architectural PC" {
         if (st.caps & jc.cap_v2 != 0) {
             // f, two separate clusters, and one shared flag helper. This
             // prevents a v1 fallback from satisfying the differential.
-            try t.expectEqual(@as(u32, 4), try moduleFunctionCount(st.buf[0..st.size[jc.slotIndex(source)]]));
+            try t.expectEqual(@as(u32, 4), try moduleFunctionCount(st.buf[0..jc.pool(ms[0].cpu)[jc.slotIndex(source)].size]));
         }
         for (1..8) |budget| {
             for (&ms) |*m| {
@@ -5885,7 +5891,7 @@ test "x64 jit: v2 clusters share flag recovery and store the architectural PC" {
         const cyclic = try ms[0].cpu.lookupIn(tier.Blocks, 0x10000 | key);
         _ = try ms[0].cpu.lookupIn(tier.Blocks, 0x10100 | key);
         try t.expect(emit_mod.C.ready(ms[0].cpu, cyclic) == .compiled);
-        try t.expectEqual(@as(u32, 2), try moduleFunctionCount(st.buf[0..st.size[jc.slotIndex(cyclic)]]));
+        try t.expectEqual(@as(u32, 2), try moduleFunctionCount(st.buf[0..jc.pool(ms[0].cpu)[jc.slotIndex(cyclic)].size]));
     }
 }
 
@@ -6841,5 +6847,42 @@ test "x64 jit: ADC and SBB read both a newly produced carry and the one DEC kept
             try expectEqMachines(&ms[0], &ms[1], actual, ms[1].runRef(budget));
         };
         if (jc.enabled) try t.expect(ms[0].cpu.priv.jit.entries != 0);
+    }
+}
+
+test "x64 jit: a generic op runs in the last block of the grown block table, and growth between slices changes nothing" {
+    // One machine that grows after `grow_at` slices beside the reference.
+    for (0..4) |grow_at| {
+        var ms: [2]Machine = .{ try Machine.initCpuSize(t.allocator, false, kwemu.cpu_size_max), try Machine.init(t.allocator, false) };
+        defer for (&ms) |*m| m.deinit();
+        // The first address of a page end whose set is the grown table's last.
+        const sets = (1 << 16) / kwemu.block_ways;
+        var pc: u64 = 0x20000;
+        while (kwemu.blockSetOf(sets - 1, true, pc) != (1 << 16) - kwemu.block_ways) pc += 1;
+        for (&ms) |*m| {
+            // l: CPUID is a generic op, which compiled code finds by its block's index.
+            m.code(pc, &.{
+                0x9f, // lahf
+                0x0f, 0xa2, // cpuid
+                0x48, 0xff, 0xc6, // inc rsi
+                0x48, 0xff, 0xcf, // dec rdi
+                0x75, 0xf5, // jnz l
+                0xcc,
+            });
+            m.regs.rip = pc;
+            m.regs.gpr[state.RDI] = 3000;
+        }
+        var slice: usize = 0;
+        while (true) : (slice += 1) {
+            if (slice == grow_at) ms[0].cpu.grow();
+            const kt = ms[0].run(777);
+            const kr = ms[1].runRef(777);
+            try expectEqMachines(&ms[0], &ms[1], kt, kr);
+            if (kr == kw.KW_EV_BREAKPOINT) break;
+        }
+        try t.expect(slice >= grow_at);
+        try t.expectEqual(@as(usize, 1 << 16), ms[0].cpu.blocks().len);
+        try t.expectEqual(@as(u64, 3000), ms[0].regs.gpr[state.RSI]);
+        if (jc.enabled) try t.expect(jitStats(&ms[0]).compiles > 0);
     }
 }

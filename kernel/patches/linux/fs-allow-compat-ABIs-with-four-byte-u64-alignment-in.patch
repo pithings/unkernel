@@ -20,7 +20,7 @@ FS_IOC_UNRESVSP64 and FS_IOC_ZERO_RANGE, which were ENOTTY.
 diff --git a/fs/ioctl.c b/fs/ioctl.c
 --- a/fs/ioctl.c
 +++ b/fs/ioctl.c
-@@ -291,7 +291,7 @@ static int ioctl_preallocate(struct file *filp, int mode, void __user *argp)
+@@ -292,7 +292,7 @@ static int ioctl_preallocate(struct file *filp, int mode, void __user *argp)
  }
  
  /* on ia32 l_start is on a 32-bit boundary */
@@ -29,7 +29,7 @@ diff --git a/fs/ioctl.c b/fs/ioctl.c
  /* just account for different alignment */
  static int compat_ioctl_preallocate(struct file *file, int mode,
  				    struct space_resv_32 __user *argp)
-@@ -654,7 +654,7 @@ COMPAT_SYSCALL_DEFINE3(ioctl, unsigned int, fd, unsigned int, cmd,
+@@ -655,7 +655,7 @@ COMPAT_SYSCALL_DEFINE3(ioctl, unsigned int, fd, unsigned int, cmd,
  		error = ioctl_file_clone(fd_file(f), arg, 0, 0, 0);
  		break;
  

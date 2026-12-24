@@ -11,29 +11,30 @@ const xrun = @import("../x64/run.zig");
 const XRegs = @import("../x64/state.zig").Regs;
 
 fn x86Block(cpu: *kwemu.Cpu, index: usize) bool {
-    return kwemu.blockSetFor(true, cpu.priv.blocks[index].pc) == (index & ~@as(usize, kwemu.block_ways - 1));
+    return cpu.blockSetFor(true, cpu.blocks()[index].pc) == (index & ~@as(usize, kwemu.block_ways - 1));
 }
 
 fn expectRegionIsas(cpu: *kwemu.Cpu) !void {
     if (jc.enabled) {
-        for (cpu.priv.jit.owner, 0..) |owner, slot| {
+        for (jc.pool(cpu), 0..) |*entry, slot| {
+            const owner = entry.owner;
             if (owner == 0) continue;
             // The original owner or a guest can have been evicted. A live
             // home establishes the module's ISA; stale op numbers are not
             // executable copies of the entry that now occupies that slot.
             var x86: ?bool = null;
-            for (cpu.priv.jit.members[slot]) |member| {
-                if (member != 0 and jc.slotOf(&cpu.priv.blocks[member - 1]) == slot + 1) {
+            for (jc.pool(cpu)[slot].members) |member| {
+                if (member != 0 and jc.slotOf(&cpu.blocks()[member - 1]) == slot + 1) {
                     x86 = x86Block(cpu, member - 1);
                     break;
                 }
             }
             try t.expect(x86 != null);
-            for (cpu.priv.jit.members[slot], cpu.priv.jit.member_op[slot]) |member, op| {
-                if (member == 0 or @as(u16, @truncate(cpu.priv.blocks[member - 1].op)) != op) continue;
+            for (jc.pool(cpu)[slot].members, jc.pool(cpu)[slot].member_op) |member, op| {
+                if (member == 0 or @as(u16, @truncate(cpu.blocks()[member - 1].op)) != op) continue;
                 if (x86Block(cpu, member - 1) != x86.?) {
                     std.debug.print("mixed ISA region slot={} owner={} member={} owner_pc={x} member_pc={x}\n", .{
-                        slot, owner - 1, member - 1, cpu.priv.blocks[owner - 1].pc, cpu.priv.blocks[member - 1].pc,
+                        slot, owner - 1, member - 1, cpu.blocks()[owner - 1].pc, cpu.blocks()[member - 1].pc,
                     });
                     return error.TestUnexpectedResult;
                 }
@@ -112,10 +113,11 @@ test "a64 jit: a foreign block replacing a region guest is excluded on rebuild" 
     const cpu = ms[0].cpu;
     var source: ?usize = null;
     var guest: u32 = 0;
-    for (cpu.priv.jit.owner, 0..) |owner, slot| {
+    for (jc.pool(cpu), 0..) |*entry, slot| {
+            const owner = entry.owner;
         if (owner == 0) continue;
-        for (cpu.priv.jit.members[slot]) |member| {
-            if (member != 0 and jc.slotOf(&cpu.priv.blocks[member - 1]) != slot + 1) {
+        for (jc.pool(cpu)[slot].members) |member| {
+            if (member != 0 and jc.slotOf(&cpu.blocks()[member - 1]) != slot + 1) {
                 source = slot;
                 guest = member - 1;
                 break;
@@ -124,14 +126,14 @@ test "a64 jit: a foreign block replacing a region guest is excluded on rebuild" 
         if (source != null) break;
     }
     try t.expect(source != null);
-    const owner_pc = cpu.priv.blocks[cpu.priv.jit.owner[source.?] - 1].pc;
+    const owner_pc = cpu.blocks()[jc.pool(cpu)[source.?].owner - 1].pc;
     const resume_pc = (owner_pc & ~@as(u64, 4095)) + 0x40;
     const set = @as(usize, guest) & ~@as(usize, kwemu.block_ways - 1);
     var pcs: [kwemu.block_ways + 1]u64 = undefined;
     var n: usize = 0;
     var pc: u64 = 0x30000;
     while (n < pcs.len and pc < 0x300000) : (pc += 4) {
-        if (kwemu.blockSetFor(true, pc) != set or pc & 4095 > 4091) continue;
+        if (cpu.blockSetFor(true, pc) != set or pc & 4095 > 4091) continue;
         if (n != 0 and pc >> 12 == pcs[n - 1] >> 12) continue;
         pcs[n] = pc;
         n += 1;
@@ -152,7 +154,7 @@ test "a64 jit: a foreign block replacing a region guest is excluded on rebuild" 
         if (x86Block(cpu, guest)) break;
     }
     try t.expect(x86Block(cpu, guest));
-    try t.expect(cpu.priv.jit.owner[source.?] != 0);
+    try t.expect(jc.pool(cpu)[source.?].owner != 0);
     for (&ms) |*m| m.regs.pc = resume_pc;
     try t.expectEqual(ms[1].runRef(100), ms[0].run(100));
     try t.expectEqualDeep(ms[1].regs, ms[0].regs);
@@ -345,7 +347,7 @@ test "a64 jit: an XCR0 change drops x86 blocks only" {
     xr.rip = 0x10080;
     m.cpu.budget = 100;
     _ = xrun.run(m.cpu, &xr);
-    const a = &m.cpu.priv.blocks[blockAt(m.cpu, false, 0x10000) orelse return error.TestUnexpectedResult];
+    const a = &m.cpu.blocks()[blockAt(m.cpu, false, 0x10000) orelse return error.TestUnexpectedResult];
     const a_op = a.op;
     try t.expect(blockAt(m.cpu, true, 0x10080) != null);
     xr.rip = 0x10080;
@@ -361,8 +363,8 @@ test "a64 jit: an XCR0 change drops x86 blocks only" {
 }
 
 fn blockAt(cpu: *kwemu.Cpu, x86: bool, pc: u64) ?usize {
-    const set = if (x86) kwemu.blockSetFor(true, pc) else kwemu.blockSetFor(false, pc);
-    for (set..set + kwemu.block_ways) |i| if (cpu.priv.blocks[i].pc == pc) return i;
+    const set = if (x86) cpu.blockSetFor(true, pc) else cpu.blockSetFor(false, pc);
+    for (set..set + kwemu.block_ways) |i| if (cpu.blocks()[i].pc == pc) return i;
     return null;
 }
 
@@ -447,11 +449,11 @@ test "a64 jit: x86 pageWarm reads the page's block sets as the probe of every by
                 0 => jc.never,
                 else => 1 + rnd.uintLessThan(u32, thr),
             };
-            idx[n] = @intCast((@intFromPtr(b) - @intFromPtr(&m.cpu.priv.blocks[0])) / @sizeOf(kwemu.Block));
+            idx[n] = @intCast((@intFromPtr(b) - @intFromPtr(m.cpu.blocks().ptr)) / @sizeOf(kwemu.Block));
             n += 1;
         }
         for (0..8) |_| {
-            const b = &m.cpu.priv.blocks[idx[rnd.uintLessThan(usize, n)]];
+            const b = &m.cpu.blocks()[idx[rnd.uintLessThan(usize, n)]];
             if (b.pc == std.math.maxInt(u64)) continue;
             var pre: [3]u32 = undefined;
             const npre = rnd.uintLessThan(usize, 4);

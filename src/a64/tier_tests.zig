@@ -663,6 +663,57 @@ test "a64 tier: kernel rewrite + flush, COW copy, set_pgd, and a rewrite made vi
     try t.expectEqual(@as(u64, 5), try go(&m));
 }
 
+test "a64 tier: a flush of everything drops every exec-TLB entry, whether its fill log holds them or overflowed" {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    // Frame A at 303 pages, the last three 4 MiB above the first three
+    // (second ways of their exec-TLB sets); frame B replaces one of them.
+    const pa = m.frame();
+    const pb = m.frame();
+    const va = struct {
+        fn f(i: usize) u64 {
+            return if (i < 300) 0x10000 + @as(u64, i) * 0x1000 else 0x410000 + @as(u64, i - 300) * 0x1000;
+        }
+    }.f;
+    for (0..303) |i| m.map(va(i), pa, R | X);
+    const put = struct {
+        fn f(mm: *Machine, frame: u64, imm: u32) void {
+            const w = [_]u32{ A.addi(0, 0, imm), A.svc };
+            @memcpy(mm.bytes(frame)[0..8], std.mem.sliceAsBytes(&w));
+        }
+    }.f;
+    const go = struct {
+        fn f(mm: *Machine, pc: u64) !u64 {
+            mm.regs.x[0] = 0;
+            mm.regs.pc = pc;
+            try expectEv(mm, mach.EV_SYSCALL, mm.run(100));
+            return mm.regs.x[0];
+        }
+    }.f;
+    put(&m, pb, 99);
+    // Pages run before the flush: two ways of one set and another set;
+    // as many sets as the log holds; one more; all; a few after an overflow.
+    var all: [303]usize = undefined;
+    for (&all, 0..) |*p, i| p.* = i;
+    const rounds = [_][]const usize{ &.{ 302, 2, 301 }, all[0..kwemu.xlog_len], all[0 .. kwemu.xlog_len + 1], &all, &.{ 5, 300, 0 } };
+    var imm: u32 = 1;
+    for (rounds) |pages| {
+        put(&m, pa, imm);
+        kwemu.setPgd(m.cpu, m.root);
+        for (pages) |p| try t.expectEqual(@as(u64, imm), try go(&m, va(p)));
+        // Rewritten behind kwemu's back: the blocks stay trusted.
+        put(&m, pa, imm + 1);
+        try t.expectEqual(@as(u64, imm), try go(&m, va(pages[0])));
+        // The first page now maps frame B (a map flushes everything): an
+        // entry that survived would run frame A there (its translation),
+        // or the old block elsewhere (its generation).
+        m.map(va(pages[0]), pb, R | X);
+        for (0..303) |i| try t.expectEqual(@as(u64, if (i == pages[0]) 99 else imm + 1), try go(&m, va(i)));
+        m.map(va(pages[0]), pa, R | X);
+        imm += 2;
+    }
+}
+
 test "a64 tier: IC IVAU on another CPU makes this CPU's decoded code stale (code epoch)" {
     var m = try Machine.init(t.allocator);
     defer m.deinit();
@@ -1291,4 +1342,59 @@ test "a64 tier fuzz: random instruction soups, tier (wasm64 unit tests: the JIT)
     if (jc.enabled) std.debug.print("a64 jit fuzz: {d} programs: {d} compiles ({d} regions grown), {d} entries, {d} hand-backs, {d} flushes during a compile\n", .{
         n, jit_totals.compiles, jit_totals.grows, jit_totals.entries, jit_totals.handbacks, jit_totals.flushes,
     });
+}
+
+fn checkFpWords(comptime T: type, words: []const u32, edges: []const T) !void {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    var ref = try Machine.init(t.allocator);
+    defer ref.deinit();
+    for (words, 0..) |word, i| {
+        const pc = 0x10000 + i * 4096;
+        m.code(pc, &.{ word, A.svc });
+        ref.code(pc, &.{ word, A.svc });
+        for (edges, 0..) |a, j| {
+            const b = edges[(j + 1) % edges.len];
+            try checkFpModes(T, &m, &ref, pc, a, b);
+        }
+    }
+}
+
+fn checkFpModes(comptime T: type, m: *Machine, ref: *Machine, pc: u64, a: T, b: T) !void {
+    const lanes = 128 / @bitSizeOf(T);
+    var n = [_]T{a} ** lanes;
+    n[1] = b;
+    for ([_]u32{ 0, 1 << 24, 1 << 25, 3 << 24, 3 << 22 }) |fc| {
+        for ([_]u32{ 0, 16 }) |fs| {
+            m.regs.pc = pc;
+            m.regs.fpcr = fc;
+            m.regs.fpsr = fs;
+            m.regs.v[0] = ~@as(u128, 0);
+            m.regs.v[1] = @bitCast(n);
+            m.regs.v[2] = @bitCast([_]T{b} ** lanes);
+            ref.regs = m.regs;
+            try expectEv(ref, mach.EV_SYSCALL, ref.runRef(8));
+            try expectEv(m, mach.EV_SYSCALL, m.run(8));
+            try t.expectEqual(ref.regs.v[0], m.regs.v[0]);
+            try t.expectEqual(ref.regs.fpsr, m.regs.fpsr);
+        }
+    }
+}
+
+const edgeS = [_]u32{ 0, 0x7f800000, 0xff800000, 0x80000000, 0, 1, 0x007fffff, 0x00800000, 0x7f7fffff, 0x7fc00001, 0x7f800001, 0x3fc00000, 0x40000000 };
+const edgeD = [_]u64{ 0, 0x7ff0000000000000, 0xfff0000000000000, 0x8000000000000000, 0, 1, 0x000fffffffffffff, 0x0010000000000000, 0x7fefffffffffffff, 0x7ff8000000000001, 0x7ff0000000000001, 0x3ff8000000000000, 0x4000000000000000 };
+
+test "a64 tier: scalar pairwise FP results and status" {
+    try checkFpWords(u32, &.{ 0x7e30d820, 0x7e30c820, 0x7eb0c820, 0x7e30f820, 0x7eb0f820 }, &edgeS);
+    try checkFpWords(u64, &.{ 0x7e70d820, 0x7e70c820, 0x7ef0c820, 0x7e70f820, 0x7ef0f820 }, &edgeD);
+}
+
+test "a64 tier: FMULX including zero times infinity results and status" {
+    try checkFpWords(u32, &.{ 0x5e22dc20, 0xe22dc20, 0x4e22dc20, 0x7f829020, 0x2f829020, 0x6f829020 }, &edgeS);
+    try checkFpWords(u64, &.{ 0x5e62dc20, 0x4e62dc20, 0x7fc29020, 0x6fc29020 }, &edgeD);
+}
+
+test "a64 tier: FRECPS and FRSQRTS results and status" {
+    try checkFpWords(u32, &.{ 0x5e22fc20, 0xe22fc20, 0x4e22fc20, 0x5ea2fc20, 0xea2fc20, 0x4ea2fc20 }, &edgeS);
+    try checkFpWords(u64, &.{ 0x5e62fc20, 0x4e62fc20, 0x5ee2fc20, 0x4ee2fc20 }, &edgeD);
 }

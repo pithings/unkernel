@@ -21,7 +21,7 @@ const key_compat_bit: u64 = 1 << 63;
 const cross_slots: usize = (@sizeOf(d.Insn) + @sizeOf(Op) - 1) / @sizeOf(Op);
 
 pub const Blocks = struct {
-    /// x86 blocks have their own sets in the block cache (kwemu.blockSetFor).
+    /// x86 blocks have their own sets in the block cache (kwemu.zig `blockSetFor`).
     pub const x86 = true;
     pub const max_slots = max_block + 1 + 60;
     pub const LookupError = core.Error;
@@ -401,7 +401,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
     const x: [*]u64 = @ptrCast(&regs.gpr);
     const h = &cpu.priv.hart;
     const s: c.St = .{ .r = regs, .h = h, .m = cpu };
-    const arena = cpu.opArena(Op);
+    var arena = cpu.opArena(Op);
     var xs: u32 = 0;
     var left_region = false;
     var xk: u32 = 0;
@@ -464,14 +464,19 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
 
         kwemu.count(cpu, "blocks", 1);
         kwemu.count(cpu, "block_insns", blk.ninsn);
-        left -= blk.ninsn;
+        const b_insns = blk.ninsn;
+        left -= b_insns;
         var o = first_op;
         var cap = left;
 
         if (jc.enabled) {
             const go = jit.C.ready(cpu, blk);
             if (go == .again) {
-                left += blk.ninsn;
+                // As in src/a64/tier.zig: a flush came during the compile, or
+                // the caches grew instead (the block table and the op arena
+                // moved), so blk may be gone.
+                left += b_insns;
+                arena = cpu.opArena(Op);
                 continue;
             }
             if (go == .compiled) {
@@ -490,7 +495,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                 const code: u32 = @intCast(ret & 0xff);
                 if (kwemu.stats_on) {
                     const st = &cpu.priv.stats.jit;
-                    const charged = b.ninsn +% (jl -% (ret >> 8));
+                    const charged = b_insns +% (jl -% (ret >> 8));
                     st.insns += if (code >= jc.code_side)
                         charged - (blk.ninsn - (code - jc.code_side + 1))
                     else if (code >= jc.code_done)

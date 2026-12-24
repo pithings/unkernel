@@ -26,7 +26,7 @@ pub const Op = O.Op;
 pub const C = jc.Jit(@This());
 pub const Emit = C.Emit;
 
-/// The block cache's x86 sets (kwemu.blockSetFor).
+/// The block cache's x86 sets (kwemu.zig `blockSetFor`).
 pub const x86_blocks = true;
 
 /// A shared MMU TLB hit may have been filled by A64 for an address that
@@ -397,8 +397,9 @@ fn generic(e: *Emit, o: Op, at: At, raw_off: u16) void {
     const eff = effectsOf(e, o, at, raw_off);
     spill(e, u, eff);
     const c_cpu = e.cpu();
-    const b_idx: u64 = (@intFromPtr(at.b) - @intFromPtr(&c_cpu.priv.blocks)) / @sizeOf(Block);
-    const meta: u64 = (b_idx & 0x7fff) | (@as(u64, raw_off) << 15) | (@as(u64, o.len & 0x1f) << 27) | (@as(u64, at.k) << 32);
+    const b_idx: u64 = (@intFromPtr(at.b) - @intFromPtr(c_cpu.blocks().ptr)) / @sizeOf(Block);
+    // opexec.jitGeneric unpacks it.
+    const meta: u64 = (@as(u64, raw_off) << 15) | (@as(u64, o.len & 0x1f) << 27) | (@as(u64, at.k) << 32) | (b_idx << 40);
     const pc_va = branch.stripKey(at.pc);
 
     e.get(jc.l_x);

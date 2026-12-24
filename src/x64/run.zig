@@ -114,8 +114,8 @@ inline fn takeRepCharge(cpu: *Cpu) u64 {
     return charge;
 }
 
-pub fn cpuInit(cpu: *Cpu) void {
-    kwemu.cpuInit(cpu);
+pub fn cpuInit(cpu: *Cpu, size: usize) void {
+    kwemu.cpuInit(cpu, size);
     stateInit(cpu);
 }
 

@@ -33,7 +33,7 @@ pub const Machine = struct {
         @memset(mem, 0);
         const cpu_mem = try t.allocator.alignedAlloc(u8, .fromByteUnits(8), kwemu.cpu_size);
         const cpu: *Cpu = @ptrCast(cpu_mem.ptr);
-        xrun.cpuInit(cpu);
+        xrun.cpuInit(cpu, kwemu.cpu_size);
         var m: Machine = .{ .mem = mem, .cpu = cpu };
         if (is_compat) {
             m.regs.is_compat = 1;

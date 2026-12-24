@@ -2244,11 +2244,11 @@ pub fn runOps(
 pub fn jitGeneric(regs_ptr: u64, cpu_ptr: u64, meta: u64, pc_va: u64) callconv(.c) u64 {
     const r: *Regs = @ptrFromInt(@as(usize, @intCast(regs_ptr)));
     const cpu: *Cpu = @ptrFromInt(@as(usize, @intCast(cpu_ptr)));
-    const b_idx: usize = @intCast(meta & 0x7fff);
+    const b_idx: usize = @intCast(meta >> 40);
     const raw_off: usize = @intCast((meta >> 15) & 0xfff);
     const len: usize = @intCast((meta >> 27) & 0x1f);
     const k: usize = @intCast((meta >> 32) & 0xff);
-    const b = &cpu.priv.blocks[b_idx];
+    const b = &cpu.blocks()[b_idx];
     const first_op = cpu.opArena(Op) + cpu.opIndex(b.op);
     const raw_base: [*]const u8 = @ptrCast(first_op + b.n);
     if (first_op[k].h != .generic) {
