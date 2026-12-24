@@ -3112,6 +3112,16 @@ fn noFlagMask(e: *Emit, r: u32, factors: []const u32, dbl: bool, tmp: u32) void 
     if (factors.len != 0) e.vop(v128_and);
 }
 
+/// Pop a comparison mask (each lane all ones or zero: `bitmask` reads only
+/// the top bits) and push whether a lane is zero. V8 on x86-64 branches on it
+/// after movmskps/movmskpd and a compare, on `all_true` after pxor, pcmpeq,
+/// ptest, setz and a test.
+fn notAllLanes(e: *Emit, dbl: bool) void {
+    e.vop(if (dbl) cm.S.i64x2_bitmask else cm.S.i32x4_bitmask);
+    e.k32(if (dbl) 0b11 else 0b1111);
+    e.op(W.i32_ne);
+}
+
 /// FADD, FSUB, FMUL, FMULX, FDIV .4s and .2d (FMUL, FMULX also by element)
 /// in a member behind an FP entry check (emit.zig `fpEntry`): FPCR and FPSR
 /// hold e.x.fp_level's state, so at level 1 every lane that `noFlagMask`
@@ -3138,8 +3148,7 @@ fn emitFpBinChecked(e: *Emit, v: V, at: At) void {
         const vm = if (v.bc) m_loc else cm.vloc(v.m & 31);
         const factors: []const u32 = if (v.x < 2) &.{} else if (v.x == 3 or vm == n_loc) &.{n_loc} else &.{ n_loc, vm };
         noFlagMask(e, r_loc, factors, dbl, mask_loc);
-        e.vop(if (dbl) cm.S.i64x2_all_true else cm.S.i32x4_all_true);
-        e.op(W.i32_eqz);
+        notAllLanes(e, dbl);
     }
     checkFailed(e, v, at);
     e.get(r_loc);
@@ -3433,8 +3442,7 @@ fn emitFpMlaFused(e: *Emit, v: V, at: At) void {
             const n_loc = cm.vloc(v.n & 31);
             const vm = if (v.bc) m_loc else cm.vloc(v.m & 31);
             noFlagMask(e, r_loc, if (vm == n_loc) &.{n_loc} else &.{ n_loc, vm }, dbl, mask_loc);
-            e.vop(if (dbl) cm.S.i64x2_all_true else cm.S.i32x4_all_true);
-            e.op(W.i32_eqz);
+            notAllLanes(e, dbl);
         }
         checkFailed(e, v, at);
         e.get(r_loc);

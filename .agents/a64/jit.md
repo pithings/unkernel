@@ -522,7 +522,8 @@ vector forms test all of it in one mask without a branch on zero lanes
 are zero at random, and with such a branch its loop ran 1.3 times slower at
 level 1 than at level 0. Its constants are locals (`cm.l_fpk`, `fpConsts`), since
 a `v128.const` takes 18 bytes and larger code leaves loops of several
-blocks split over modules. A run of grouped .4s ops
+blocks split over modules; the branch tests the mask's `bitmask`
+(`notAllLanes`), fewer instructions than `all_true` on x86-64. A run of grouped .4s ops
 (`emitFpRun`) in such a member skips its FPCR and FPSR.IXC test. FPSR is
 exact at every point: nothing is deferred.
 
