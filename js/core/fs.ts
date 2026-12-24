@@ -154,3 +154,28 @@ export interface Fs {
 	/** Called once the last mount of this file system is gone (unmounted, or the VM exited). */
 	close?(): MaybePromise<void>;
 }
+
+/** @internal WeakMap of raw nodeFs() objects to their resolved host directory and original own properties. */
+const workerFsDirs = new WeakMap<Fs, { dir: string; keys: string[]; values: unknown[] }>();
+
+/** @internal Register a raw host-directory Fs (nodeFs()) so a kernel worker can open it locally. */
+export function tagWorkerFsDir<T extends Fs>(fs: T, dir: string): T {
+	const keys = Object.getOwnPropertyNames(fs);
+	const rec = fs as unknown as Record<string, unknown>;
+	workerFsDirs.set(fs, { dir, keys, values: keys.map((k) => rec[k]) });
+	return fs;
+}
+
+/** @internal Host directory path for an unmodified nodeFs() object, or undefined for any other, wrapped or mutated Fs. */
+export function workerFsDir(fs: Fs): string | undefined {
+	const entry = workerFsDirs.get(fs);
+	if (!entry || Object.getPrototypeOf(fs) !== Object.prototype) return undefined;
+	const curKeys = Object.getOwnPropertyNames(fs);
+	if (curKeys.length !== entry.keys.length) return undefined;
+	const rec = fs as unknown as Record<string, unknown>;
+	for (let i = 0; i < entry.keys.length; i++) {
+		const k = entry.keys[i]!;
+		if (!Object.prototype.hasOwnProperty.call(fs, k) || !Object.is(rec[k], entry.values[i])) return undefined;
+	}
+	return entry.dir;
+}

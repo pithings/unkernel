@@ -45,7 +45,7 @@ import {
 } from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
-import { FsError, type Fs, type FsAttr, type FsDirEntry, type FsFile, type FsStatFs } from "../core/fs.ts";
+import { FsError, tagWorkerFsDir, type Fs, type FsAttr, type FsDirEntry, type FsFile, type FsStatFs } from "../core/fs.ts";
 
 const { O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC } = constants;
 const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
@@ -240,7 +240,7 @@ export function nodeFs(dir: string): Fs {
 		if (WINDOWS && /[\\:]/.test(p)) throw new FsError("EINVAL", `bad path ${JSON.stringify(p)}`);
 		return p === "/" ? root : root + p;
 	};
-	return {
+	const fs: Fs = {
 		getattr(p) {
 			return attrOf(lstatNow(real(p)));
 		},
@@ -337,4 +337,5 @@ export function nodeFs(dir: string): Fs {
 			return { bsize: s.bsize, blocks: s.blocks, bfree: s.bfree, bavail: s.bavail, files: s.files, ffree: s.ffree };
 		},
 	};
+	return tagWorkerFsDir(fs, root);
 }

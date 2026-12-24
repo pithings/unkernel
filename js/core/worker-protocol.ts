@@ -28,6 +28,19 @@ import type { FetchInit } from "./load.ts";
 import type { BootProgress, InstanceStats } from "./instance.ts";
 import type { KernelSnapshot } from "./snapshot.ts";
 import type { ProfileOptions, ProfileReport } from "./profile.ts";
+import type { P9ExportSnapshot } from "./9p.ts";
+import type { VsockConnSnapshot } from "./vsock.ts";
+
+/** @internal A saved host-directory mount restored directly inside the kernel worker. */
+export interface WorkerMountRestore {
+	path: string;
+	dir: string;
+	readOnly: boolean;
+	timeout?: number;
+	inodes?: "backend" | "path";
+	export: P9ExportSnapshot;
+	statsBuf?: SharedArrayBuffer;
+}
 
 /**
  * A kernel or initrd source that crosses a thread: an absolute URL (the
@@ -94,6 +107,8 @@ export interface WorkerBootSpec {
 	camera?: false | { frames?: SharedArrayBuffer; compressed?: CameraCodec[]; chunks?: SharedArrayBuffer };
 	/** A vsock device: the worker's kernel passes packets ("vsock" both ways); the protocol runs on the owner. */
 	vsock?: boolean;
+	/** Optional vsock receive buffer size for worker-local 9p connections. */
+	vsockBufferSize?: number;
 	/** kwshm: the worker's kernel offers it and runs the owner's "shm" calls (the copies happen there). */
 	shm?: boolean;
 	/**
@@ -143,9 +158,13 @@ export interface WorkerBootSpec {
 	restore?: KernelSnapshot;
 	/**
 	 * The vsock connections (`guestPort:hostPort`) the restored kernel keeps:
-	 * those of the host file systems the owner serves again (MountTable.restore()).
+	 * those of the host file systems served again (MountTable.restore()).
 	 */
 	vsockKeep?: string[];
+	/** Owner-side restored port-564 guest ports, so worker-local 9p routing keeps forwarding them to the owner. */
+	ownerP9Keep?: number[];
+	/** Restored host-directory mounts (nodeFs()) served directly inside the worker. */
+	workerMountsRestore?: { next: number; mounts: WorkerMountRestore[] };
 	/** Sample guest pcs (CreateKernelOptions.profile); the worker starts the sampler thread itself. */
 	profile?: ProfileOptions;
 }
@@ -237,7 +256,11 @@ export type ToWorker =
 	/** The owner's hold decision for snapshot `id` (after a successful commit): stop at the snapshot, or go on. */
 	| { t: "snapshot-release"; id: number; stop: boolean }
 	/** The profile so far (KernelHandle.profile()); answered by "profile-result" with the same id. */
-	| { t: "profile"; id: number };
+	| { t: "profile"; id: number }
+	/** Serve a host-directory 9p export (nodeFs()) directly inside the worker; answered by "p9-added". */
+	| { t: "p9-add"; id: number; name: string; path: string; dir: string; readOnly: boolean; timeout?: number; inodes?: "backend" | "path"; statsBuf?: SharedArrayBuffer }
+	/** Stop serving a worker-local 9p export (unmount, failed mount, or shutdown). */
+	| { t: "p9-remove"; name: string };
 
 /** Worker -> owner. Output, log and progress keep their order relative to "started" and "exit". */
 export type FromWorker =
@@ -343,6 +366,12 @@ export type FromWorker =
 	| { t: "snapshot-result"; id: number; ok: false; error: string; commitFailed?: boolean; timedOut?: boolean }
 	/** The answer to "profile" (undefined: no profile option, or the kernel had none). */
 	| { t: "profile-result"; id: number; report?: ProfileReport }
+	/** The answer to "p9-add". */
+	| { t: "p9-added"; id: number; ok: true } | { t: "p9-added"; id: number; ok: false; error: string }
+	/** A worker-local 9p export's guest connection opened or closed. */
+	| { t: "p9-conn"; name: string; connected: boolean }
+	/** A guest 9p connection attached to an export served on the owner: hand off the vsock connection and Tattach frame. */
+	| { t: "p9-handoff"; conn: VsockConnSnapshot; msize: number; frame: Uint8Array }
 	/** Sent after every save in flight has settled, so the worker can be ended at once; with the profile option, its last report. */
 	| { t: "exit"; result: WorkerExit; stats: InstanceStats; disks: DiskState[]; profile?: ProfileReport };
 

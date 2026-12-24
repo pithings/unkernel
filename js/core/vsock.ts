@@ -156,10 +156,10 @@ export interface VsockSnapshot {
 	guestCid: number;
 	rxMax: number;
 	/**
-	 * Host file systems (inline, or in worker mode, saved on the owner): each
-	 * mount's 9p session and the vsock connection it runs on, which a
-	 * restore takes over; the kernel keeps exactly these connections and
-	 * resets every other.
+	 * Host file systems (inline, or in worker mode, saved across the owner and
+	 * any worker-local nodeFs() mounts): each mount's 9p session and the vsock
+	 * connection it runs on, which a restore takes over; the kernel keeps
+	 * exactly these connections and resets every other.
 	 */
 	mounts?: MountsSnapshot;
 }
@@ -561,6 +561,21 @@ class Connection implements VsockConnection {
 		this.#peerBufAlloc = s.peerBufAlloc >>> 0;
 		this.#peerFwdCnt = s.peerFwdCnt >>> 0;
 		this.#txCnt = s.txCnt >>> 0;
+	}
+
+	/** Release this connection from its host without sending RST or SHUTDOWN (handoff to another host). */
+	detach(): VsockConnSnapshot | string {
+		const s = this.saveState();
+		if (typeof s === "string") return s;
+		this.state = "closed";
+		this.#readDone = true;
+		this.#onData = undefined;
+		this.#onEnd = undefined;
+		clearTimeout(this.#closeTimer);
+		this.#stallDone();
+		this.#host.forget(this);
+		this.#resolveClosed("closed");
+		return s;
 	}
 
 	/** The fields every packet on this connection carries. */
@@ -1135,6 +1150,11 @@ export class VsockHost implements Vsock {
 		this.#conns.set(c.key, c);
 		this.stats.open = this.#conns.size;
 		return c;
+	}
+
+	/** @internal Release an established, quiet connection without closing it on the wire (handoff to another host). */
+	detach(c: VsockConnection): VsockConnSnapshot | string {
+		return c instanceof Connection ? c.detach() : "not a connection of this host";
 	}
 
 	/** RST in answer to a packet that has no connection. */

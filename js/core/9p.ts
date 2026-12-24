@@ -157,19 +157,31 @@ export interface P9Server {
 	 * cannot be).
 	 */
 	restoreExport(fs: Fs, opts: ExportOptions, saved: P9ExportSnapshot, conn: VsockConnection): Promise<P9Export>;
+	/** Take over a connection handed off after Tversion (worker -> owner mixed-mount attach). */
+	adoptConnection(conn: VsockConnection, msize: number, firstFrame: Uint8Array): void;
 }
 
 /** @internal How an export serves its file system (MountOptions). */
 export interface ExportOptions {
+	/** Explicit attach name (otherwise `fs${next++}`). */
+	name?: string;
 	readOnly?: boolean;
 	timeout?: number;
 	/** Where qid.path comes from: the backend's (dev, ino) when it has them ("backend", the default) or a hash of the path ("path"). */
 	inodes?: "backend" | "path";
+	/** Optional stats object updated in place (e.g. shared-memory backed counters in a worker). */
+	stats?: MountStats;
+}
+
+/** @internal Options for serve9p(). */
+export interface Serve9pOptions {
+	/** Called when Tattach names an export not served here; return true if the connection was handed off. */
+	onForeignAttach?: (conn: VsockConnection, msize: number, frame: Uint8Array) => boolean;
 }
 
 /** @internal Listen on vsock port 564. Throws a VsockError EADDRINUSE if the port is taken. */
-export function serve9p(vsock: Vsock, log: (msg: string) => void = () => {}): P9Server {
-	return new Server(vsock, log);
+export function serve9p(vsock: Vsock, log: (msg: string) => void = () => {}, opts: Serve9pOptions = {}): P9Server {
+	return new Server(vsock, log, opts);
 }
 
 // --- Encoding -----------------------------------------------------------------
@@ -441,7 +453,7 @@ class Export implements P9Export {
 	readonly timeout: number;
 	/** qid.path is always the hash of the path (inodes: "path"). */
 	readonly byPath: boolean;
-	readonly stats: MountStats = { requests: 0, errors: 0, bytesRead: 0, bytesWritten: 0 };
+	readonly stats: MountStats;
 	/** The connection that attached first; it stays bound after it ends, so the export is never attached again. */
 	conn: Connection | undefined;
 	connected = false;
@@ -456,6 +468,7 @@ class Export implements P9Export {
 		this.readOnly = !!opts.readOnly;
 		this.timeout = opts.timeout ?? DEFAULT_TIMEOUT;
 		this.byPath = opts.inodes === "path";
+		this.stats = opts.stats ?? { requests: 0, errors: 0, bytesRead: 0, bytesWritten: 0 };
 	}
 
 	/** Its connection attached (true) or ended (false). */
@@ -477,6 +490,7 @@ class Export implements P9Export {
 
 class Server implements P9Server {
 	readonly log: (msg: string) => void;
+	readonly onForeignAttach: Serve9pOptions["onForeignAttach"];
 	#listener: VsockListener;
 	#exports = new Map<string, Export>();
 	/** Exports per backend: its close() runs when the last one goes. */
@@ -485,8 +499,9 @@ class Server implements P9Server {
 	next = 1;
 	#closed = false;
 
-	constructor(vsock: Vsock, log: (msg: string) => void) {
+	constructor(vsock: Vsock, log: (msg: string) => void, opts: Serve9pOptions = {}) {
 		this.log = (msg) => { try { log(msg); } catch {} };
+		this.onForeignAttach = opts.onForeignAttach;
 		this.#listener = vsock.listen(P9_PORT, (conn) => {
 			const c = new Connection(this, conn);
 			this.#conns.add(c);
@@ -496,10 +511,25 @@ class Server implements P9Server {
 
 	add(fs: Fs, opts: ExportOptions = {}): P9Export {
 		if (this.#closed) throw new FsError("ECONNABORTED", "the 9p server is closed");
-		const e = new Export(this, `fs${this.next++}`, fs, opts);
+		const name = opts.name ?? `fs${this.next++}`;
+		const n = /^fs(\d+)$/.exec(name);
+		if (n) this.next = Math.max(this.next, Number(n[1]) + 1);
+		if (this.#exports.has(name)) throw new FsError("EEXIST", `export ${name} exists`);
+		const e = new Export(this, name, fs, opts);
 		this.#exports.set(e.name, e);
 		this.#users.set(fs, (this.#users.get(fs) ?? 0) + 1);
 		return e;
+	}
+
+	adoptConnection(conn: VsockConnection, msize: number, firstFrame: Uint8Array): void {
+		if (this.#closed) {
+			conn.reset();
+			return;
+		}
+		const c = new Connection(this, conn, undefined, Math.max(4096, Math.min(msize, MSIZE)));
+		this.#conns.add(c);
+		c.feed(firstFrame);
+		void c.run().finally(() => this.#conns.delete(c));
 	}
 
 	exportBusy(p: P9Export): string | undefined {
@@ -568,19 +598,24 @@ class Connection {
 	#inFlight = 0;
 	#wake: (() => void) | undefined;
 	#done = false;
+	#handedOff = false;
 	/** The vsock connection is gone (closed both ways, or reset). */
 	#gone = false;
 
 	/** `session`: a restored one (the connection is attached already). */
-	constructor(server: Server, conn: VsockConnection, session?: Session) {
+	constructor(server: Server, conn: VsockConnection, session?: Session, msize?: number) {
 		this.#server = server;
 		this.#conn = conn;
 		this.#direct = directVsockConnection(conn);
 		if (!this.#direct) this.#writer = conn.writable.getWriter();
-		this.#msize = session?.msize ?? MSIZE;
+		this.#msize = session?.msize ?? msize ?? MSIZE;
 		this.#asm = new P9FrameAssembler(MSIZE);
 		this.#session = session;
 		void conn.closed.then(() => { this.#gone = true; });
+	}
+
+	feed(frame: Uint8Array): void {
+		this.#frame(frame);
 	}
 
 	/** At the snapshot point: why it cannot be saved now, or undefined (nothing in flight either way). */
@@ -608,10 +643,12 @@ class Connection {
 				const finish = () => {
 					if (this.#done) return;
 					this.#done = true;
-					this.#conn.close();
-					this.#queue = [];
-					this.#session?.destroy();
-					this.#session?.exp.opened(this, false);
+					if (!this.#handedOff) {
+						this.#conn.close();
+						this.#queue = [];
+						this.#session?.destroy();
+						this.#session?.exp.opened(this, false);
+					}
 					resolve();
 				};
 				this.#direct!.attach(
@@ -622,12 +659,20 @@ class Connection {
 								const size = (chunk[0]! | (chunk[1]! << 8) | (chunk[2]! << 16) | (chunk[3]! << 24)) >>> 0;
 								if (size === chunk.length && size <= this.#asm.maxSize) {
 									this.#frame(chunk);
+									if (this.#handedOff) {
+										resolve();
+										return;
+									}
 									if (this.#queue.length >= QUEUE) this.#direct!.pause();
 									return;
 								}
 							}
 							this.#asm.push(chunk);
-							for (let f = this.#asm.next(); f; f = this.#asm.next()) this.#frame(f);
+							for (let f = this.#asm.next(); f && !this.#done; f = this.#asm.next()) this.#frame(f);
+							if (this.#handedOff) {
+								resolve();
+								return;
+							}
 							if (this.#queue.length >= QUEUE) this.#direct!.pause();
 						} catch (e) {
 							this.#server.log(`[9p] ${this.#session?.exp.name ?? "connection"}: ${(e as Error)?.message ?? e}; resetting`);
@@ -657,7 +702,8 @@ class Connection {
 				}
 				if (chunk.done || this.#done) break;
 				this.#asm.push(chunk.value);
-				for (let f = this.#asm.next(); f; f = this.#asm.next()) this.#frame(f);
+				for (let f = this.#asm.next(); f && !this.#done; f = this.#asm.next()) this.#frame(f);
+				if (this.#done) break;
 			}
 		} catch (e) {
 			this.#server.log(`[9p] ${this.#session?.exp.name ?? "connection"}: ${(e as Error)?.message ?? e}; resetting`);
@@ -665,10 +711,12 @@ class Connection {
 		} finally {
 			this.#done = true;
 			try { reader.releaseLock(); } catch {}
-			this.#conn.close();
-			this.#queue = [];
-			this.#session?.destroy();
-			this.#session?.exp.opened(this, false);
+			if (!this.#handedOff) {
+				this.#conn.close();
+				this.#queue = [];
+				this.#session?.destroy();
+				this.#session?.exp.opened(this, false);
+			}
 		}
 	}
 
@@ -727,6 +775,11 @@ class Connection {
 				r.u32(), r.u32(), r.str();
 				exp = this.#server.get(r.str());
 			} catch {}
+			if (!exp && this.#server.onForeignAttach?.(this.#conn, this.#msize, frame)) {
+				this.#handedOff = true;
+				this.#done = true;
+				return;
+			}
 			if (!exp || exp.removed) {
 				this.#server.log("[9p] attach to a file system that is not served");
 				this.#send(errorReply(tag, ERRNO.ENOENT!));
