@@ -172,7 +172,7 @@ parts that are easy to get wrong.
   if the host's wall clock moved more than its monotonic clock over the
   wait (`HOLD_CLOCK_LAG_MS`: a device that slept), `Kernel.advanceClock()`
   moves the guest's monotonic clock on by the difference, on every CPU
-  (`CpuInit.clock`, a shared copy of `epochMs`), so its wall clock stays
+  (`CpuInit.clock`, a shared copy of `monoOffset`), so its wall clock stays
   right. Making the hold invisible to the monotonic clock, as a restore
   does, would leave the wall clock behind by the wait: the kernel reads the
   host's wall clock only at boot and in a restore's kwparkd work. No kernel
@@ -208,7 +208,7 @@ parts that are easy to get wrong.
   (`wasm_cpu_start`), and each CPU thread of a restored kernel enters
   `kw_secondary_resume` (`CpuInit.resume`; CPU threads, below).
   `WasiHost.monoOffset` keeps the guest's monotonic clock going from the
-  saved value, on every CPU (`CpuInit.epochMs` is taken from it).
+  saved value, on every CPU (`CpuInit.clock` holds it).
   `encodeSnapshot()`
   leaves out zero 64 KiB chunks (4 KiB pages would save another 6%,
   2026-11-15, so the format stays). Its JSON header has `cpus`; a file
@@ -845,11 +845,11 @@ parts that are easy to get wrong.
   `Platform.spawnCpu`: Node `js/node/cpu.ts`, a `worker_threads` Worker
   on `cpu-entry.ts`, unref'd) with a `CpuInit`: the compiled module, the
   shared memory, the idle task, the CPU count, the address of
-  `__wasm_init_memory_flag` (the module's export) and `epochMs`, so that
-  the CPU's monotonic clock, `performance.timeOrigin +
-  performance.now() - epochMs`, is CPU 0's (one clock across Node's
-  threads: a worker's value never ran ahead of the main thread's,
-  2026-11-16). In worker mode the kernel worker starts the CPU threads
+  `__wasm_init_memory_flag` (the module's export), and CPU 0's
+  `performance.timeOrigin` and monotonic offset, so that the CPU's
+  monotonic clock is CPU 0's: in Node the same sum of `performance.now()`
+  and the offset on every thread, so readings never go back across CPUs
+  (`CpuInit.timeOrigin`). In worker mode the kernel worker starts the CPU threads
   itself (`ServeKernelOptions.spawnCpu`). The first `wasm_cpu_start`
   also starts the threads of the CPUs after it, which instantiate the
   module and wait on their `CpuInit.go` (a SharedArrayBuffer: the flag,

@@ -446,10 +446,10 @@ export class Kernel {
 	syncRunning = 0;
 	/**
 	 * The guest's monotonic clock for the other CPUs' threads: [0] is
-	 * CpuInit.epochMs (performance.timeOrigin - WasiHost.monoOffset), on a
-	 * SharedArrayBuffer, so advanceClock() reaches them. Made with the first CPU thread.
+	 * WasiHost.monoOffset (CpuInit.clock), on a SharedArrayBuffer, so
+	 * advanceClock() reaches them. Made with the first CPU thread.
 	 */
-	clockEpoch: Float64Array | null = null;
+	clockOffset: Float64Array | null = null;
 	/** The host's wall clock as holdForCommit() reads it (ms; a test may stand in a clock of its own). */
 	wallClock: () => number = () => Date.now();
 	/** Called with each snapshot at its consistent point, before commit or resolve: adds the host's own state (KernelInstance: `ttys`). */
@@ -648,13 +648,13 @@ export class Kernel {
 		return [this.jit.kwemuStats(), ...this.jitMirrors.map((m) => this.jit.kwemuStats(jitBufFromMirror(m)))];
 	}
 
-	/** clockEpoch, made on first use (a CPU thread). */
+	/** clockOffset, made on first use (a CPU thread). */
 	sharedClock(): Float64Array {
-		if (!this.clockEpoch) {
-			this.clockEpoch = new Float64Array(new SharedArrayBuffer(8));
-			this.clockEpoch[0] = performance.timeOrigin - this.wasi.monoOffset;
+		if (!this.clockOffset) {
+			this.clockOffset = new Float64Array(new SharedArrayBuffer(8));
+			this.clockOffset[0] = this.wasi.monoOffset;
 		}
-		return this.clockEpoch;
+		return this.clockOffset;
 	}
 
 	/**
@@ -666,7 +666,7 @@ export class Kernel {
 	advanceClock(ms: number): void {
 		if (!(ms > 0)) return;
 		this.wasi.monoOffset += ms;
-		if (this.clockEpoch) this.clockEpoch[0] = performance.timeOrigin - this.wasi.monoOffset;
+		if (this.clockOffset) this.clockOffset[0] = this.wasi.monoOffset;
 	}
 
 	/**
@@ -720,7 +720,7 @@ export class Kernel {
 				cpu, idle, go, module: this.opts.module, memory: this.memory, cpus: this.cpus,
 				initFlag: flag instanceof WebAssembly.Global ? Number(flag.value) : 0,
 				irqWord0: this.irqAddr ?? 0,
-				epochMs: performance.timeOrigin - this.wasi.monoOffset, clock: this.sharedClock(),
+				timeOrigin: performance.timeOrigin, clock: this.sharedClock(),
 				// A restored kernel starts its CPUs only to resume them (__kw_resume).
 				resume: this.restored,
 				jit: this.jit.stats.enabled, memory64: this.memory64, jitMirror,
