@@ -1568,7 +1568,9 @@ parts that are easy to get wrong.
   one that waits gets the error after up to about three deadlines, because
   netfs retries a failed read-ahead with two synchronous reads (2026-11-15,
   `requestTimeout: 1000`: about 3 s). Poweroff completes with such a
-  reader left.
+  reader left. The deadline does not cover nodeFs's synchronous calls: on a
+  slow or hung host mount (NFS, sshfs, FUSE) they block the Node thread that
+  serves the mount, its timers included, until the host answers.
 - Names: names and link targets from the guest are decoded as strict
   UTF-8, and one that is not is answered EILSEQ (lookup, create, rename,
   unlink, symlink), never decoded lossily, so two byte names cannot alias

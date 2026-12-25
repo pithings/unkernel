@@ -45,7 +45,11 @@ export interface MountOptions {
 	readOnly?: boolean;
 	/** How long mounting (or unmounting) may take, in ms, kwtty's start included. Default 30000; 120000 for createKernel's mounts. */
 	timeout?: number;
-	/** How long a handler may take before the guest's request fails with ETIMEDOUT (and a log line), in ms; 0 for never. Default 30000. */
+	/**
+	 * How long a handler may take before the guest's request fails with ETIMEDOUT (and a log line), in ms;
+	 * 0 for never. Default 30000. It does not cover nodeFs()'s synchronous calls, which block the Node
+	 * thread while a slow or hung host mount (NFS, sshfs, FUSE) does not answer.
+	 */
 	requestTimeout?: number;
 	/**
 	 * Where the guest's inode numbers come from: the file system's own

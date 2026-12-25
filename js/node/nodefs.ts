@@ -3,6 +3,8 @@
 // nodeFs(): a host directory as an Fs (core/fs.ts), on node:fs (sync hot path
 // for local metadata and positional fd I/O; async fsync and node:fs/promises
 // behind SwapLock for link/rename/remove/symlink), for vm.mount() and --mount.
+// The sync calls block the Node thread while a slow or hung host mount (NFS,
+// sshfs, FUSE) does not answer, and requestTimeout does not cover them.
 //
 //   await vm.mount("/work", nodeFs("./project"));
 //   await vm.mount("/ref", nodeFs("/usr/share/doc"), { readOnly: true });
