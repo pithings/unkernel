@@ -14,7 +14,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { BaseDisk, BlockHost, CowDisk, DirectBlocks, HttpBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
+import { BaseDisk, CowDisk, DirectBlocks, HttpBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
 import { decodeSnapshot, encodeSnapshot, restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
 import { decodeKwsparse, encodeKwsparse, isZeroBlock, readKwsparse } from "../js/core/kwsparse.ts";
 import { createKernel } from "../js/node.ts";
@@ -707,41 +707,6 @@ test("CowDisk and BaseDisk: untouched ranges read directly through DiskBase.read
 	const zv = new Uint8Array(B).fill(0x5a);
 	await zcow.read(0, [zv]);
 	assert.deepEqual(zv, new Uint8Array(B));
-});
-
-test("BlockHost and DirectBlocks coalesce adjacent contiguous segments", () => {
-	const u8 = new Uint8Array(8192), dv = new DataView(u8.buffer);
-	// 4 segments: [1024..1536) + [1536..2048) (contiguous), [2560..3072) + [3072..3584) (contiguous).
-	const segs: Array<[number, number]> = [[1024, 512], [1536, 512], [2560, 512], [3072, 512]];
-	dv.setUint32(0, 0, true);
-	dv.setUint32(4, 0, true); // OP_READ
-	dv.setBigUint64(8, 0n, true);
-	dv.setBigUint64(16, 2048n, true);
-	dv.setUint32(24, segs.length, true);
-	segs.forEach(([addr, len], i) => {
-		dv.setBigUint64(32 + 16 * i, BigInt(addr), true);
-		dv.setBigUint64(32 + 16 * i + 8, BigInt(len), true);
-	});
-
-	let hostViews: Array<[number, number]> = [];
-	const dev: BlockDevice = {
-		size: 4 * B,
-		read(_off, views) {
-			hostViews = views.map((v) => [v.byteOffset, v.byteLength]);
-		},
-		write() {},
-	};
-	const fakeKernel = { dv: () => dv, u8: () => u8, log: () => {} } as unknown as Kernel;
-	const host = new BlockHost(fakeKernel, [dev]);
-	assert.equal(host.submit(0n), 0);
-	assert.deepEqual(hostViews, [[1024, 1024], [2560, 1024]]);
-
-	let directViews: Array<[number, number]> = [];
-	const direct = new DirectBlocks([{ dev: 0, size: 4 * B, spec: { kind: "fd", fd: -1 } }], () => (_off, views) => {
-		directViews = views.map((v) => [v.byteOffset, v.byteLength]);
-	});
-	assert.equal(direct.submit(dv, u8, 0n, () => {}), 0);
-	assert.deepEqual(directViews, [[1024, 1024], [2560, 1024]]);
 });
 
 // ---------------------------------------------------------------------------

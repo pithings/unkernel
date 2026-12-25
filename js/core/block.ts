@@ -214,19 +214,11 @@ export class DirectBlocks {
 		if (off + bytes > r.size) return -EIO;
 		const nseg = dv.getUint32(p + 24, true);
 		const views: Uint8Array[] = [];
-		let segStart = -1, segLen = 0;
 		for (let i = 0; i < nseg; i++) {
 			const a = Number(dv.getBigUint64(p + REQ_SEGS + 16 * i, true));
 			const l = Number(dv.getBigUint64(p + REQ_SEGS + 16 * i + 8, true));
-			if (segStart >= 0 && a === segStart + segLen) {
-				segLen += l;
-			} else {
-				if (segStart >= 0) views.push(u8.subarray(segStart, segStart + segLen));
-				segStart = a;
-				segLen = l;
-			}
+			views.push(u8.subarray(a, a + l));
 		}
-		if (segStart >= 0) views.push(u8.subarray(segStart, segStart + segLen));
 		// Counted before the read, as BlockHost counts its own: failed reads too.
 		if (this.counters) {
 			this.counters[0]!++;
@@ -344,19 +336,11 @@ export class BlockHost {
 		const views: Uint8Array[] = [];
 		if (op === OP_READ || op === OP_WRITE) {
 			const u8 = this.k.u8();
-			let segStart = -1, segLen = 0;
 			for (let i = 0; i < nseg; i++) {
 				const a = Number(dv.getBigUint64(p + REQ_SEGS + 16 * i, true));
 				const l = Number(dv.getBigUint64(p + REQ_SEGS + 16 * i + 8, true));
-				if (segStart >= 0 && a === segStart + segLen) {
-					segLen += l;
-				} else {
-					if (segStart >= 0) views.push(u8.subarray(segStart, segStart + segLen));
-					segStart = a;
-					segLen = l;
-				}
+				views.push(u8.subarray(a, a + l));
 			}
-			if (segStart >= 0) views.push(u8.subarray(segStart, segStart + segLen));
 		}
 
 		let r: unknown;
