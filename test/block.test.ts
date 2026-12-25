@@ -709,6 +709,45 @@ test("CowDisk and BaseDisk: untouched ranges read directly through DiskBase.read
 	assert.deepEqual(zv, new Uint8Array(B));
 });
 
+test("CowDisk and BaseDisk: a base subclass that overrides only read() is not bypassed by the inherited readInto", async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kwblk-override-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const file = path.join(dir, "base.img");
+	fs.writeFileSync(file, fill(1));
+
+	class XorBase extends FileBase {
+		override read(off: number, len: number): Uint8Array {
+			return super.read(off, len).map((x) => x ^ 0xff);
+		}
+	}
+	class OnesBase extends ZeroBase {
+		override read(_off: number, len: number): Uint8Array {
+			return new Uint8Array(len).fill(1);
+		}
+	}
+	// Overriding both keeps the direct path.
+	class BothBase extends OnesBase {
+		override readInto(_off: number, views: Uint8Array[]): void {
+			for (const v of views) v.fill(2);
+		}
+	}
+	const xor = new XorBase(file);
+	t.after(() => xor.close());
+	const cases: Array<[DiskBase, Uint8Array]> = [
+		[xor, fill(1).map((x) => x ^ 0xff)],
+		[new OnesBase(B), new Uint8Array(B).fill(1)],
+		[new BothBase(B), new Uint8Array(B).fill(2)],
+	];
+	for (const [base, want] of cases) {
+		for (const disk of [new CowDisk(base), new BaseDisk(base)]) {
+			const a = new Uint8Array(512), b = new Uint8Array(B - 512);
+			await disk.read(0, [a, b]);
+			assert.deepEqual(a, want.subarray(0, 512));
+			assert.deepEqual(b, want.subarray(512));
+		}
+	}
+});
+
 // ---------------------------------------------------------------------------
 // Machine snapshots: the disk side.
 

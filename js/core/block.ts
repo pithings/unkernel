@@ -500,8 +500,26 @@ export interface DiskBase {
 	/** Block indices with content, ascending (SparseBase; used by exportParts). */
 	keys?(): number[];
 	read(off: number, len: number): MaybePromise<Uint8Array>;
-	/** Optional direct read into caller-provided views (avoids intermediate allocations and copies). */
+	/**
+	 * Optional direct read into caller-provided views (avoids intermediate allocations and copies).
+	 * It must give the same bytes as read(). Not used on a subclass that overrides only read().
+	 */
 	readInto?(off: number, views: Uint8Array[]): MaybePromise<void>;
+}
+
+/**
+ * Read a base into views, with its readInto() unless a read() that overrides
+ * it is nearer on the prototype chain (a subclass that changes only read()).
+ */
+function readBase(base: DiskBase, off: number, len: number, views: Uint8Array[]): MaybePromise<void> {
+	if (base.readInto) {
+		for (let o: object | null = base; o; o = Object.getPrototypeOf(o)) {
+			if (Object.hasOwn(o, "readInto")) return base.readInto(off, views);
+			if (Object.hasOwn(o, "read")) break;
+		}
+	}
+	const r = base.read(off, len);
+	return r instanceof Promise ? r.then((buf) => scatter(views, buf)) : scatter(views, r);
 }
 
 /** What OverlayStore.open() found. */
@@ -767,11 +785,7 @@ export class CowDisk implements BlockDevice {
 				}
 			}
 		}
-		if (allBase) {
-			if (this.base.readInto) return this.base.readInto(off, views);
-			const r = this.base.read(off, len);
-			return r instanceof Promise ? r.then((buf) => scatter(views, buf)) : scatter(views, r);
-		}
+		if (allBase) return readBase(this.base, off, len, views);
 		const out = new Uint8Array(len);
 		const fromStore: number[] = [], fromBase: number[] = [];
 		// Blocks in memory are copied now: by the time a store or base read
@@ -1890,10 +1904,7 @@ export class BaseDisk implements BlockDevice {
 	}
 
 	read(off: number, views: Uint8Array[]): MaybePromise<void> {
-		if (this.base.readInto) return this.base.readInto(off, views);
-		const len = views.reduce((n, v) => n + v.length, 0);
-		const r = this.base.read(off, len);
-		return r instanceof Promise ? r.then((buf) => scatter(views, buf)) : scatter(views, r);
+		return readBase(this.base, off, views.reduce((n, v) => n + v.length, 0), views);
 	}
 
 	write(): never {
