@@ -10,7 +10,7 @@
 // Pipes only: the pty path needs a terminal (`script -q /dev/null node js/cli.ts --run tty`).
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -24,14 +24,14 @@ const noAlpine = noKernel || (!existsSync(path.join(root, "vendor/build/distro/a
 
 interface Run { code: number | null; stdout: string; stderr: string }
 
-/** The CLI with `args` (the base shell, no network, unless args say otherwise), `input` on stdin; `head`: close stdout after its first output, as `| head -1`. */
-function run(args: string[], input = "", distro = "none", head = false): Promise<Run> {
+/** The CLI with `args` (the base shell, no network, unless args say otherwise), `input` on stdin; `onStdout` is called with the process after each output. */
+function run(args: string[], input = "", distro = "none", onStdout?: (p: ChildProcess) => void): Promise<Run> {
 	return new Promise((resolve, reject) => {
 		const p = spawn(process.execPath, [cli, "--kernel", kernel, "--distro", distro, "--no-net", "--mem", "512", "--timeout", "150", ...args]);
 		let stdout = "", stderr = "";
 		p.stdout.setEncoding("utf8").on("data", (d: string) => {
 			stdout += d;
-			if (head) p.stdout.destroy();
+			onStdout?.(p);
 		});
 		p.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
 		p.on("error", reject);
@@ -64,7 +64,7 @@ describe("cli --run", { skip: noKernel, concurrency: 1 }, () => {
 	});
 
 	test("a closed stdout (`| head -1`) is SIGPIPE for the command: 141", async () => {
-		const r = await run(["--run", "yes"], "", "none", true);
+		const r = await run(["--run", "yes"], "", "none", (p) => p.stdout!.destroy());
 		assert.equal(r.code, 141, r.stderr);
 		assert.match(r.stdout, /^y\n/);
 		assert.doesNotMatch(r.stderr, /EPIPE/);
@@ -82,6 +82,15 @@ describe("cli --run", { skip: noKernel, concurrency: 1 }, () => {
 		assert.equal(r.code, 125, r.stderr);
 		assert.equal(r.stdout, "started\n");
 		assert.match(r.stderr, /--run: the guest powered off before the command ended/);
+	});
+
+	test("SIGINT and SIGTERM power the guest off: 130 and 143", async () => {
+		for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+			const r = await run(["--run", "echo started; sleep 60"], "", "none", (p) => p.kill(sig));
+			assert.equal(r.code, code, r.stderr);
+			assert.equal(r.stdout, "started\n");
+			assert.match(r.stderr, new RegExp(`kernel exited: halt; --run: ${sig} \\(code ${code}\\)`));
+		}
 	});
 
 	test("refused with --no-vsock, --input or no command, before booting", async () => {

@@ -304,8 +304,9 @@ reaches stdout: the console is not shown, and stdin goes to the command.
 When stdin and stdout are both terminals the command gets a pty (Ctrl-]
 quits, exit 130); otherwise it gets pipes, with its stdout and stderr on this
 process's stdout and stderr (closing one, as "| head" does, sends the
-command SIGPIPE: 141). It needs vsock and cannot be combined with
---input. It starts in the user's home, or in --cwd GUESTDIR (an absolute
+command SIGPIPE: 141). SIGINT or SIGTERM to this process powers the guest
+off first (exit 130 or 143); a second one quits at once. It needs vsock and
+cannot be combined with --input. It starts in the user's home, or in --cwd GUESTDIR (an absolute
 guest path; one that cannot be entered is a failed start, 125), e.g.
 --mount .:/work --cwd /work --run "make test".
 
@@ -837,6 +838,16 @@ if (runCmd) {
 // guest boots), connect it to stdio, then power off with its status.
 async function runProgram(cmd: string): Promise<void> {
 	const opts = { user: userArg, cwd: runCwd, timeout: RUN_START_TIMEOUT_MS };
+	// The first SIGINT or SIGTERM shuts the guest down (/data stays clean), the second quits at once.
+	let signalled = false;
+	for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+		process.on(sig, () => {
+			if (signalled) return finish({ code, reason: `${sig} again`, kind: "stopped" });
+			signalled = true;
+			process.stderr.write(`[host] ${sig}: powering the guest off; again to quit at once\n`);
+			void powerOff(code, `--run: ${sig}`, false);
+		});
+	}
 	let end: PtyEnd;
 	try {
 		if (runPty) {
@@ -868,7 +879,7 @@ async function runProgram(cmd: string): Promise<void> {
 			await Promise.all(outs);
 		}
 	} catch (e) {
-		if (kernelExited) return;
+		if (kernelExited || runStatus !== undefined) return;
 		// Only a guest that never answered needs its console to explain why.
 		const tail = (e as { code?: string }).code === "ETIMEDOUT" ? consoleTail.toString("utf8") : "";
 		process.stderr.write(`[host] --run: ${(e as Error).message}\n` +
@@ -916,12 +927,14 @@ async function copyTo(rs: ReadableStream<Uint8Array>, out: NodeJS.WriteStream, b
 
 // --run: power the guest off as root (its shutdown stops every process and
 // leaves /data clean), or sync and stop it if that takes too long; the
-// kernel's exit (vm.exited, below) then exits with `status`.
-async function powerOff(status: number, reason: string): Promise<void> {
+// kernel's exit (vm.exited, below) then exits with `status`. The first call
+// counts: a command that the shutdown ends does not replace a signal's status.
+async function powerOff(status: number, reason: string, flush = true): Promise<void> {
+	if (runStatus !== undefined) return;
 	runStatus = status;
 	runReason = reason;
 	// stdout and stderr may be asynchronous pipes: let the command's output out first.
-	await Promise.all([process.stdout, process.stderr].map((s) => new Promise((r) => s.write("", r))));
+	if (flush) await Promise.all([process.stdout, process.stderr].map((s) => new Promise((r) => s.write("", r))));
 	vm.exec("poweroff", [], { user: "root", timeout: 10000 }).catch(() => {}); // its session ends with the guest
 	setTimeout(() => {
 		log(`[host] --run: no power off within ${RUN_POWEROFF_TIMEOUT_MS / 1000} s; syncing and stopping the guest`);
