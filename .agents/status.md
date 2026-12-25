@@ -174,8 +174,8 @@ Open:
    materialisation. Not worth revisiting: the compile threshold and heat
    policy, the block-table size, the interpreter's dispatch.
 2. **A64 features**: ARMv8.0-A with AES, PMULL, SHA1, SHA2, CRC32, LSE,
-   SHA512, SHA3 and DOTPROD is in (a64/isa.md, What is implemented). Not
-   implemented: SVE/SME, SM3 and SM4, FP16 arithmetic, RNDR,
+   SHA512, SHA3, DOTPROD, LRCPC2 and FP16 is in (a64/isa.md, What is
+   implemented). Not implemented: SVE/SME, SM3 and SM4, RNDR,
    later-architecture encodings (the coverage tool lists what corpora
    use). The interpreter's AES is bitsliced; compiled AES reads
    data-indexed tables, so it is not constant-time on the host.
@@ -194,8 +194,6 @@ Open:
    - A `display` function is re-asked only on resize(),
      `updateDisplaySize()` and the page's resize and rotate toggle, not
      when a program opens /dev/fb0.
-   - The CLI's `--worker` compiles the kernel before it creates the
-     worker, so it pays the worker's startup in series (about 34 ms).
    - The page's fallback for an engine that cannot post a compiled module
      to a worker (boot.ts, `inWorker`) has never run: no such engine was
      found.

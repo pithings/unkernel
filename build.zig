@@ -18,6 +18,7 @@ const a64_guests = [_][]const u8{
     "fptest",
     "simdfptest",
     "dottest",
+    "fp16test",
     "bench",
 };
 /// A64 builds of portable C guests outside test/guest/a64 (name, source).
@@ -58,8 +59,9 @@ pub fn build(b: *std.Build) void {
     // in `zig build test`, and the first seed.
     const a64_fuzz = b.option(u32, "kwemu-a64-fuzz", "kwemu: programs in the A64 tier-vs-reference block fuzz of zig build test (default: 0 = 300)") orelse 0;
     const a64_fuzz_seed = b.option(u64, "kwemu-a64-fuzz-seed", "kwemu: first seed of the A64 block fuzz (default: 1)") orelse 1;
-    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, a64_ref, a64_fuzz, a64_fuzz_seed);
-    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const cache_grow_after = b.option(u32, "kwemu-cache-grow-after", "kwemu, for tests: caches that can grow do so after this many compiles, whatever they dropped (default: 0 = never)") orelse 0;
+    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, cache_grow_after, a64_ref, a64_fuzz, a64_fuzz_seed);
+    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, cache_grow_after, a64_ref, a64_fuzz, a64_fuzz_seed);
     const wasm64 = b.resolveTargetQuery(.{
         .cpu_arch = .wasm64,
         .os_tag = .freestanding,
@@ -241,6 +243,15 @@ pub fn build(b: *std.Build) void {
     unit_a64_wasm_chain.addArgs(&.{ "--name", "a64-chain" });
     unit_a64_wasm_chain.setEnvironmentVariable("KWEMU_JIT_CHAIN", "1");
     unit_a64_wasm_chain.has_side_effects = true;
+    // WebKit uses the v1 loop instead of tail calls across instances.
+    const unit_a64_wasm_loop = b.addSystemCommand(&.{"node"});
+    unit_a64_wasm_loop.addFileArg(b.path("test/kwemu-unit-wasm.mjs"));
+    unit_a64_wasm_loop.addFileArg(unit_a64_wasm.getEmittedBin());
+    unit_a64_wasm_loop.addArgs(&.{ "--name", "a64-loop" });
+    unit_a64_wasm_loop.setEnvironmentVariable("KWEMU_JIT_V2", "0");
+    unit_a64_wasm_loop.setEnvironmentVariable("KWEMU_JIT_CHAIN", "1");
+    unit_a64_wasm_loop.setEnvironmentVariable("KWEMU_JIT_TAIL", "0");
+    unit_a64_wasm_loop.has_side_effects = true;
     const test_step = b.step("test", "Run the A64 unit tests (native, and wasm64 with the JIT) and the A64 guests (native, wasm64, wasm64 with the JIT) against qemu-aarch64");
     test_step.dependOn(&b.addRunArtifact(unit_a64).step);
     test_step.dependOn(&unit_a64_wasm_run.step);
@@ -249,10 +260,11 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&unit_a64_wasm_v2.step);
     test_step.dependOn(&unit_a64_wasm_v2nt.step);
     test_step.dependOn(&unit_a64_wasm_chain.step);
+    test_step.dependOn(&unit_a64_wasm_loop.step);
     test_step.dependOn(&a64_e2e.step);
 }
 
-fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
+fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, cache_grow_after: u32, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64) *std.Build.Module {
     const o = b.addOptions();
     o.addOption(bool, "a64_ref", a64_ref);
     o.addOption(u32, "a64_fuzz", a64_fuzz);
@@ -261,6 +273,7 @@ fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow
     o.addOption(bool, "jit", jit);
     o.addOption(u32, "jit_threshold", jit_threshold);
     o.addOption(u32, "jit_grow", jit_grow);
+    o.addOption(u32, "cache_grow_after", cache_grow_after);
     o.addOption(u32, "jit_chain_grow_shift", jit_chain_grow_shift);
     return o.createModule();
 }
