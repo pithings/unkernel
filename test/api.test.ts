@@ -3667,6 +3667,38 @@ console.log(r.stdout + r.stderr);
 		assert.equal((await vm2.exited).code, 0);
 	});
 
+	const guest9p = async (vm: { exec: InstanceType<typeof sdk.KernelInstance>["exec"] }) => (await vm.exec("sh", ["-c", "grep ' 9p ' /proc/mounts | cut -d' ' -f2"])).stdout.trim();
+
+	test("mount() during a snapshot whose point is busy waits for it; a second snapshot is refused meanwhile",
+		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+		const vm = await boot(t, { log: () => {} });
+		assert.ok(vm instanceof sdk.KernelInstance);
+		await vm.exec("true");
+		// Only the snapshot point asks the vsock device; busy, the guest runs on until the next try.
+		const dev = vm.kernel.vsock;
+		const blocker = dev.blocker.bind(dev);
+		let asked = 0;
+		dev.blocker = () => (++asked <= 5 ? "vsock packets" : blocker());
+		t.after(() => { dev.blocker = blocker; });
+		const saved = vm.snapshot();
+		let settled = false;
+		void saved.then(() => (settled = true), () => (settled = true));
+		const fs = new MemoryFs({ "m.txt": "memory\n" });
+		const getattr = fs.getattr.bind(fs);
+		let early = false;
+		fs.getattr = (...a) => { early ||= !settled; return getattr(...a); };
+		const mounting = vm.mount("/mnt/m", fs);
+		await assert.rejects(vm.mount("/mnt/m", fs), { code: "EBUSY" });
+		await assert.rejects(vm.snapshot(), /^Error: snapshot: \/mnt\/m is being mounted$/);
+		const snap = await saved;
+		assert.ok(asked > 5, "the busy points were tried again");
+		assert.equal(snap.devices.vsock?.mounts, undefined);
+		await mounting;
+		assert.equal(early, false, "the guest asked for the file system only after the snapshot");
+		assert.equal((await vm.exec("cat", ["/mnt/m/m.txt"])).stdout, "memory\n");
+		assert.deepEqual((await vm.snapshot()).devices.vsock?.mounts?.mounts.map((m) => m.path), ["/mnt/m"]);
+	});
+
 	test("worker mode: snapshot({ commit }) with a host file system mounted is not failed by packets the host sends on other connections",
 		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
 		const mounts = () => ({ "/mnt/m": new MemoryFs({ "m.txt": "memory\n" }) });

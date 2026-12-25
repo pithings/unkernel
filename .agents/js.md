@@ -334,7 +334,10 @@ parts that are easy to get wrong.
   parked and a 9p request holds its task (killable wait) until answered,
   so the sessions are quiet
   there; one that is not (`MountTable.snapshotBusy()`, through
-  `VsockDevice.hostBusy`) makes the snapshot point busy. Per mount: its
+  `VsockDevice.hostBusy`) makes the snapshot point busy. The guest runs on
+  between two tries of a busy point, so a `mount()` asked for during a
+  snapshot waits until that has settled (`MountTable.snapshotting()`), and
+  a snapshot asked for meanwhile is refused. Per mount: its
   path, read-only flag, `inodes: "path"` if set, export name, the vsock
   connection's ports and
   credit counters (`Connection.saveState()`), msize and the fids (path,
