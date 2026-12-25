@@ -77,6 +77,13 @@ describe("cli --run", { skip: noKernel, concurrency: 1 }, () => {
 		assert.equal(r.stdout, "");
 	});
 
+	test("a guest that powers off before the command ended gives 125, not 0", async () => {
+		const r = await run(["--run", "echo started; sleep 1; poweroff -f; sleep 60"]);
+		assert.equal(r.code, 125, r.stderr);
+		assert.equal(r.stdout, "started\n");
+		assert.match(r.stderr, /--run: the guest powered off before the command ended/);
+	});
+
 	test("refused with --no-vsock, --input or no command, before booting", async () => {
 		for (const [args, msg] of [
 			[["--no-vsock", "--run", "true"], /--run needs vsock/],

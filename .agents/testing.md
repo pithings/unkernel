@@ -5,7 +5,8 @@ page is tested by hand with `pnpm dev`.
 
 CLI exit codes: 0 = power off, 1 = halt or boot failure, 2 = restart,
 124 = `--timeout`, 253 = panic, 254 = wasm trap, 255 = fatal; with
-`--run`, the command's status (128 + N for signal N), 125 = not started.
+`--run`, the command's status (128 + N for signal N), 125 = not started or
+the guest powered off before it ended.
 
 ## Quick checks
 

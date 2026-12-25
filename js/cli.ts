@@ -5,7 +5,7 @@
 // Usage below (`unkernel --help`); exit codes: 0 power off, 1 halt (or boot
 // failure), 2 restart, 124 --timeout, 253 panic, 254 wasm trap, 255 fatal;
 // with --run, the program's status (128 + N for signal N), 125 if it could
-// not be started.
+// not be started or the guest powered off before it ended.
 
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -297,8 +297,9 @@ the console input.
 --run "command" runs the command with /bin/sh -c in the guest once it has
 booted (through kwtty over vsock, as the console's user or --user's), then
 powers the machine off and exits with the command's status (128 + N when
-signal N ended it, 125 when it could not be started; when the guest never
-answered, its console output is printed on stderr). Its output is all that
+signal N ended it, 125 when it could not be started or the guest powered off
+before it ended; when the guest never answered, its console output is printed
+on stderr). Its output is all that
 reaches stdout: the console is not shown, and stdin goes to the command.
 When stdin and stdout are both terminals the command gets a pty (Ctrl-]
 quits, exit 130); otherwise it gets pipes, with its stdout and stderr on this
@@ -333,7 +334,8 @@ follows its resizes; --size COLSxROWS sets a fixed size instead.
 
 Exit codes: 0 power off, 1 halt (kwtest on failure) or boot failure, 2 restart,
 124 --timeout, 253 kernel panic, 254 wasm trap, 255 host runtime error; with
---run, the command's status, or 125 when it could not be started.`;
+--run, the command's status, or 125 when it could not be started or the guest
+powered off before it ended.`;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -1106,6 +1108,10 @@ if (timeout > 0) {
 vm.exited.then(async (res) => {
 	kernelExited = true;
 	await snapshotWrite; // a {save=FILE} may still be writing
+	// --run: a guest that powered off by itself first took the command with it, which is no success.
+	if (runCmd && runStatus === undefined && res.code === 0) {
+		return finish({ ...res, code: 125, reason: `${res.reason}; --run: the guest powered off before the command ended` });
+	}
 	// --run: the power off (or the stop after it) ends with the command's status; a panic or trap keeps its code.
 	finish(runStatus !== undefined && (res.code === 0 || res.code === runStatus)
 		? { ...res, code: runStatus, reason: `${res.reason}; ${runReason}` } : res);
