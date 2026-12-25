@@ -46,7 +46,7 @@
 // with 512 MiB of RAM it waited for about 3 GB of further allocation, which
 // compiling never reaches, so freed modules were never collected. The host
 // therefore counts what the engine has collected (a FinalizationRegistry on
-// every module) and, while RETAINED_NUDGE or more freed modules are still
+// every module's instance) and, while RETAINED_NUDGE or more freed modules are still
 // uncollected, allocates a 64 MiB ArrayBuffer on every compile (not on a
 // free, which is outside that window) and detaches it at once (transfer(0);
 // it is never touched, so it costs about 10-30 us). JavaScriptCore counts
@@ -86,7 +86,7 @@ export interface JitStats {
 	compiled: number;
 	/** Compiled blocks currently installed (compiled - freed). */
 	live: number;
-	/** Most blocks installed at once (kwemu's pool has 1024 slots). */
+	/** Most blocks installed at once (kwemu's pool has 1024 slots per CPU, more with a larger code cache). */
 	maxLive: number;
 	/** Slots kwemu released (block overwritten, evicted or cache reset). */
 	freed: number;
@@ -469,14 +469,20 @@ export class JitHost {
 			// API takes no shared views; V8 accepts them, others need not).
 			const view = new Uint8Array(mem.buffer, p, n);
 			const module = new WebAssembly.Module(mem.buffer instanceof ArrayBuffer ? view : view.slice());
-			const f = new WebAssembly.Instance(module, { env: { memory: mem, table: table as unknown as WebAssembly.Table } }).exports.f;
+			const instance = new WebAssembly.Instance(module, { env: { memory: mem, table: table as unknown as WebAssembly.Table } });
+			const f = instance.exports.f;
 			if (typeof f !== "function") throw new Error("the module exports no function f");
 			// cpu = 0: f returns at once, after V8 has compiled it (flags bit 0).
 			if (flags & WARM) (f as (x: bigint, cpu: bigint, irqp: bigint, jl: bigint) => bigint)(0n, 0n, 0n, 0n);
 			const idx = this.#big ? BigInt(slot) : slot;
 			const prev = table.get(idx);
 			table.set(idx, f);
-			this.#fin?.register(module, 0);
+			// Track the instance, not the Module: the table's function keeps the
+			// instance alive until the slot is freed in every engine, while
+			// SpiderMonkey's instance does not keep its Module object alive, so
+			// a registered Module would be reported collected with its code
+			// still installed.
+			this.#fin?.register(instance, 0);
 			// A compile into an installed slot (after a second kw_cpu_init,
 			// which forgets slots) replaces it and keeps the original stub.
 			if (this.#saved.has(slot)) this.#freed();
@@ -570,7 +576,7 @@ export class JitHost {
 			this.stats.gcNudges++;
 		} catch {
 			// Out of address space (phones): try smaller next time.
-			if (this.#nudgeBytes > 1 << 20) this.#nudgeBytes >>= 1;
+			if (this.#nudgeBytes > 1 << 20) this.#nudgeBytes = Math.floor(this.#nudgeBytes / 2);
 		}
 	}
 
