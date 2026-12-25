@@ -138,7 +138,7 @@ block is shaped is the ISA's (a64/tier.md).
 
   | Size | Tenured ring | JIT slots | Block table | Nursery |
   | --- | ---: | ---: | ---: | ---: |
-  | 9 MiB (the start) | 128K ops | 1024 | 32K blocks | 276K ops |
+  | 9 MiB (the start) | 128K ops | 1024 | 32K blocks | 275K ops |
   | 12 MiB | 256K | 2048 | 32K | 332K |
   | 16 MiB | 256K | 2048 | 64K | 475K |
   | 24 MiB | 512K | 4096 | 64K | 715K |
@@ -152,7 +152,7 @@ block is shaped is the ISA's (a64/tier.md).
   (a64/performance.md, Exec TLB). The stubs of the largest pool are
   always in the kernel's table.
 - **Growing caches.** The size `kw_cpu_init` gets is a maximum: the
-  caches start with the default's layout (`Cpu.cache_size`) and switch to
+  caches start with `KW_CPU_SIZE`'s layout (`Cpu.cache_size`) and switch to
   the reserved size's, once, when the program runs more hot code than the
   ring holds (`kwemu.Grow`). The sign is regeneration: the ring remembers
   every block it drops (`Cpu.dropped`: a tag of its pc and host address, 16K tags in the last 64
@@ -168,24 +168,24 @@ block is shaped is the ISA's (a64/tier.md).
   shrinks: the host cannot take the pages back from the guest's memory,
   and only a full flush would free the modules. Each CPU decides for
   itself, like everything else in its `struct kw_cpu`. Until a CPU
-  grows, kwemu writes only the default's bytes and the tags, so the
+  grows, kwemu writes only the first `KW_CPU_SIZE` bytes and the tags, so the
   kernel lends the rest to the guest as a CMA area and sets
   `Cpu.cache_hold`: `compile` then sets `cache_ask` instead of growing,
   every time it is due, until the kernel has taken the area back and
   cleared `cache_hold` (kw_emu.h, "Lending the reserve"; kernel.md).
   The host commits memory for the rest only as the guest or the grown
   caches write it. A reserved size whose ring is no
-  larger than the default's (10 and 11 MiB) is used in full from the
+  larger than `KW_CPU_SIZE`'s (10 and 11 MiB) is used in full from the
   start, and without the JIT nothing reaches the ring, so the caches keep
-  the default's layout (a larger nursery was no faster: Cache, below).
+  `KW_CPU_SIZE`'s layout (a larger nursery was no faster: Cache, below).
   `-Dkwemu-cache-grow-after=N` grows every CPU after N compiles
   instead, for tests.
-- **Cache.** 32K block slots, 404K op slots (6.31 MiB of the 9 MiB
+- **Cache.** 32K block slots, 403K op slots (6.31 MiB of the 9 MiB
   `KW_CPU_SIZE`; the data TLBs past 1024 entries each, their fill log
   and the reverse map take 35K, the exec TLB past 256 sets and its fill
   log 3K, the JIT's transfer cache about 2K, its FP levels and page-window
-  bookkeeping 2K, region members as 32-bit indexes 2K). The op arena has a
-  nursery (about 276K slots) where blocks are decoded and a tenured ring (128K, `ten_default`) where a block's ops are copied when
+  bookkeeping 3K, region members as 32-bit indexes 2K). The op arena has a
+  nursery (about 275K slots) where blocks are decoded and a tenured ring (128K, `ten_default`) where a block's ops are copied when
   it is compiled (after its module is emitted and fits, so members cut
   from an overflowing module evict nothing; the checked entries' op
   numbers are patched in then). When the nursery fills, only its ops
@@ -243,9 +243,10 @@ polls `*irqp` and checks `jl` at each back edge. The result is `(jl_left
 << 8) | code`: 0..63 = handed back before op k, 64..127 = done
 (terminator retired, or a stop; `code_retry`: enter the block again at
 once), 128+k = side exit at op k. The code
-depends only on pc, the ops, cpu-relative offsets, block-table
+depends only on pc, the ops, cpu-relative offsets, the address of the
+CPU's `kw_cpu` (Per-CPU code), block-table
 positions and an ISA's compile-time choices that its code checks on
-entry (A64: the FP level, a64/jit.md), never on host addresses or
+entry (A64: the FP level, a64/jit.md), never on other host addresses or
 generations: a revalidated block keeps its code, a re-decoded one frees
 it. Modules use MVP instructions
 plus memory64, and fixed-width SIMD only when the host offers it (and
@@ -450,9 +451,14 @@ its own thread, on one shared memory. The JIT is per CPU:
   `__indirect_function_table`; `kw_cpu_init` asks that CPU's host for the
   caps. A `kw_cpu` is used only by its own CPU, so a module of one CPU is
   never reachable from another; a task that moves finds a cold cache and
-  compiles again. Sharing modules would need instantiating in every CPU's
-  thread, a slot installed in every table before any CPU enters it, and a
-  free that waits until no CPU runs it; and V8 compiles the same bytes
+  compiles again. A module names its CPU's `kw_cpu` by address (the
+  data-TLB checks take `cpu + tlb_off` as their loads' offset immediate
+  while it is below 2 GiB, `tlbAt`; a64/jit.md): a `kw_cpu` never moves
+  (a grow moves only the arrays after it), and kw_cpu_init and
+  kw_host_reset (a restored snapshot) drop all compiled code. Sharing
+  modules would need code without that address, instantiating in every
+  CPU's thread, a slot installed in every table before any CPU enters it,
+  and a free that waits until no CPU runs it; and V8 compiles the same bytes
   again in each thread (a64/performance.md, Rejected designs).
 - **Interrupts.** Compiled code polls the `irqp` it is called with (taken
   from the CPU's own `irq_pending` at every call; nothing is baked into a
@@ -489,9 +495,9 @@ its own thread, on one shared memory. The JIT is per CPU:
   moved is decoded again and its code freed. Code another CPU's guest
   changed is seen after IC IVAU on any CPU (the code epoch, a64/tier.md).
   Safety holds regardless of timing: decoded blocks and compiled code hold
-  no host addresses (compiled code reaches guest memory only through this
-  CPU's data TLB), so stale code only runs old instructions with current
-  translations.
+  no host addresses of guest memory (compiled code reaches guest memory
+  only through this CPU's data TLB), so stale code only runs old
+  instructions with current translations.
 - **Atomics** in compiled code are the ISA's (a64/jit.md); the monitor
   lives in the CPU's `Hart` (cleared at every entry to user mode), never
   in a module.
@@ -691,11 +697,12 @@ nothing measurable (`compileMs` rises 2.6x because it now holds V8's
 first-call compile). kwstorm + kwmmstress and kwtlb on 4 CPUs with the
 JIT: no errors, and each CPU still collects what it frees.
 
-**Sizes** (2026-11-23). `struct kw_cpu` with the JIT leaves 11,840 bytes
-of `KW_CPU_SIZE` spare, 3,312 in a `-Dkwemu-stats` build (`jc.State` and the
-default's 1024 pool entries were 117,376 bytes, of them the 32 KiB emit
-buffer and `members` and `member_op` 64 KiB at 16 members, 96 KiB since
-members are 32-bit block indexes; every block carries an 8-byte `jx`):
+**Sizes** (2026-11-23; the headroom 2026-12-22). `struct kw_cpu` with the
+JIT leaves 9,528 bytes of `KW_CPU_SIZE` spare, 1,000 in a `-Dkwemu-stats`
+build (`jc.State` and the 1024 pool entries of `KW_CPU_SIZE` were 117,376
+bytes, of them the 32 KiB emit buffer and `members` and `member_op` 64 KiB
+at 16 members, 96 KiB since members are 32-bit block indexes; every block
+carries an 8-byte `jx`):
 check the headroom before growing JIT tables. A table can take its room
 from the op nursery instead, with no change to `KW_CPU_SIZE` or the ABI
 (a 32 KiB table costs 2048 ops; the data TLBs past 1024 entries,

@@ -140,10 +140,10 @@ struct kw_event {
 /*
  * Bytes the kernel reserves for a struct kw_cpu (8-byte aligned): TLBs, the
  * decoded-block cache and its op arena, JIT bookkeeping. The kernel chooses
- * the size, a multiple of 1 MiB from KW_CPU_SIZE (the default) to
- * KW_CPU_SIZE_MAX: what is beyond the default goes to the caches of decoded
- * and compiled code (the block table, the op arena and the JIT's slots);
- * the TLBs keep their size.
+ * the size, a multiple of 1 MiB from KW_CPU_SIZE (the smallest) to
+ * KW_CPU_SIZE_MAX: what is beyond KW_CPU_SIZE goes to the caches of
+ * decoded and compiled code (the block table, the op arena and the JIT's
+ * slots); the TLBs keep their size.
  */
 #define KW_CPU_SIZE (9 * 1024 * 1024)
 #define KW_CPU_SIZE_MAX (24 * 1024 * 1024)
@@ -164,7 +164,8 @@ struct kw_cpu {
 	uint32_t jit_busy;             /* written by kwemu only */
 	uint32_t flush_all;            /* set by other CPUs, cleared by kwemu */
 	uint64_t cache_size;           /* the size the caches have now:
-					  KW_CPU_SIZE, then kw_cpu_init's */
+					  KW_CPU_SIZE while they can grow,
+					  then kw_cpu_init's */
 	/* see "Lending the reserve" below */
 	uint32_t cache_hold;           /* written by the caller only */
 	uint32_t cache_ask;            /* set by kwemu, cleared by the caller */
@@ -182,8 +183,10 @@ struct kw_cpu {
  * for something else. It sets cache_hold after kw_cpu_init, while
  * cache_size is KW_CPU_SIZE; kwemu then sets cache_ask instead of taking
  * the rest, at every compile that would. The caller frees the bytes (their
- * content does not matter), clears cache_hold, from any CPU, and the next
- * such compile takes them. If it cannot, the caches stay as they are.
+ * content does not matter), clears cache_hold with a release store, from
+ * any CPU (kwemu reads it with acquire, so nothing the caller did with the
+ * bytes comes after kwemu's writes), and the next such compile takes them.
+ * If it cannot, the caches stay as they are.
  */
 void kw_cpu_init(struct kw_cpu *cpu, uint64_t size);
 

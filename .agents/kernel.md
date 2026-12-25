@@ -15,7 +15,7 @@ break. Longer topics are in `.agents/kernel/`:
 ## Tree and patch workflow
 
 `vendor/src/linux-wasm-kernel` is a git tree on branch `kw-arm64-user`:
-base `5c986616994` (Linux v7.3.8 from kernel.org) plus one commit per
+base `87b69755cfd` (Linux v7.4 from kernel.org) plus one commit per
 patch in `kernel/patches/linux/`, applied in the order of its `series`
 file. On a fresh clone build.sh (`prepare_kernel_tree`) creates the
 branch with `git am` on a shallow fetch (`git fetch --deepen=100` for
@@ -26,10 +26,9 @@ the series has patches.
 `arch/wasm` grew from Joel Severin's linux-wasm series (`joelseverin/linux`,
 branch `wasm-7.0`); nothing is fetched from that fork. The first two
 patches (the arch panic hook, modpost on Wasm) are his as they were, and
-the arch patch, which keeps about a quarter of its lines from his port,
-names him in a `Co-developed-by` trailer (keep it when rewording that
-patch). The virtio-gpu damage-clip backports keep their upstream author,
-the BPF arena patch is Greg Bell's (from unLAB), the FUSE readdir patch
+the `arch/wasm:` patches, which keep about a quarter of their lines from
+his port, name him in a `Co-developed-by` trailer where they have such
+lines (keep it when rewording them). The BPF arena patch is Greg Bell's (from unLAB), the FUSE readdir patch
 is minchenlee's, a patch from another contributor keeps its author too
 (its `From:` line), and every other patch
 is Pooya Parsa's (set `user.name` and `user.email` in the kernel tree,
@@ -38,16 +37,18 @@ so new commits are too).
 ```sh
 cd vendor/src/linux-wasm-kernel
 git commit -a          # a new patch, or `git commit --fixup X` and then
-                       # GIT_SEQUENCE_EDITOR=: git -c rebase.updateRefs=false rebase -i --autosquash 5c986616994
+                       # GIT_SEQUENCE_EDITOR=: git -c rebase.updateRefs=false rebase -i --autosquash 87b69755cfd
 cd ../../..
 kernel/build.sh kernel
 kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and series
 ```
 
 - One patch per piece, in this order: generic changes (Joel's two, stock
-  LLVM, the mm changes (`VMALLOC_FLAT`, FUSE readdir replies of one page
+  LLVM, kallsyms's `nm` for a vmlinux that is not ELF, the mm changes (`VMALLOC_FLAT`, FUSE readdir replies of one page
   with it, percpu-km with it, BPF arena
   maps left out with it, erofs's lz4 through a bounce buffer with it,
+  packet rings without a vmalloc fallback with it, zram's table from
+  `alloc_contig_pages()` with it,
   the `folio_ref_add()` skip, `drop_caches()` for callers in the
   kernel), `BPF_CGDEV_ONLY` (a bpf(2) for cgroup
   device filters only), 9p `metatimeout` and
@@ -59,27 +60,33 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
   configurable default conntrack hash size and number of dummy
   devices, the switches for
   DRM_PANEL_BRIDGE, DRM_DDC and DRM_HDMI_INFOFRAMES, the virtio-gpu
-  damage-clip backports and capset wait); the arch (everything in
-  `arch/wasm` but its configs, with hvc_wasm: UP and SMP, the arm64 user
-  ABI, parking and snapshots, pc sampling); each driver, with its SMP
+  capset wait); the arch (everything in
+  `arch/wasm` but its configs, with hvc_wasm), as the `arch/wasm:` patches
+  in `arch-wasm/`, one per area (build, low-level headers, host interface,
+  page tables, kwemu and TLB, uaccess, the arm64 user ABI in five, tasks,
+  interrupts and time, SMP, parking and snapshots, pc sampling, the
+  console); each driver, with its SMP
   part (kwblk, kwnet, kwfb, kwinput, sysrq, kwsnd, kwcam, kwvsock, kwshm,
   kwvirtio, kwserial, kwbt, kwusb); and last `kw_defconfig` with `kw_smp.config`.
 - A fix or an extension of a piece is a `git commit --fixup` of its patch,
-  autosquashed: an arch, arm64 or kwemu ABI change is a fixup of `wasm:
-  add the Wasm (WebAssembly) architecture`, a config change one of `wasm:
+  autosquashed: an arch change is a fixup of the `arch/wasm:` patch
+  that adds the file (each file is in exactly one of them:
+  `git log --oneline --diff-filter=A -- FILE`; a change across areas is
+  one fixup per patch), a config change one of `wasm:
   add kw_defconfig`. A new piece (a driver, a generic change) is a new
   patch placed with its kind, with a kernel-style subject (`wasm: ...`);
   its config options go in the `kw_defconfig` patch. Each patch need not
   build on its own; the whole series must. Keep the commit messages
   describing what the patch does now, not how it got there.
 - The export is deterministic so that a change shows only in the patch
-  it changes: file names without numbers (the order is `series`), a zero
+  it changes: file names without numbers (the order is `series`; a subject that
+  starts with `arch/wasm: ` puts the patch in `arch-wasm/`), a zero
   commit hash, no git version signature and no `index` lines, with the
   diff options fixed whatever the git config says. Rewording a subject
   renames its file. `export-patches.sh --check TREE BASE..HEAD DIR` exits
   1 when DIR is not the export.
 - To check that the series applies to a clean base:
-  `git -C vendor/src/linux-wasm-kernel worktree add /path/x 5c986616994 && git -C /path/x am $(sed "s|^|$PWD/kernel/patches/linux/|" kernel/patches/linux/series)`,
+  `git -C vendor/src/linux-wasm-kernel worktree add /path/x 87b69755cfd && git -C /path/x am $(sed "s|^|$PWD/kernel/patches/linux/|" kernel/patches/linux/series)`,
   built with `KSRC=/path/x KOUT=vendor/build/kernel-x kernel/build.sh kernel`.
 - Kbuild runs the toolchain through
   `kernel/tools/fake-llvm/llvm-wrapper.py` (`LLVM=` is the wrapper,
@@ -175,7 +182,7 @@ a patch re-export.
   ms (15 takes, 10 of them timed, none failed), the object files were
   the same as without, and nothing was killed. With 81 MiB available a
   CPU asked and stayed at 9 MiB, and the build finished.
-  About 9 KiB of the default is spare with the JIT, whose
+  About 9 KiB of `KW_CPU_SIZE` is spare with the JIT, whose
   emission state (8 KiB, jitcore.zig `EmitArea`) lives there rather than
   on the 16 KiB kernel stack (kwemu.md, Numbers, Sizes). Zig checks its layouts against the header at compile
   time through translate-c.
@@ -232,7 +239,11 @@ a patch re-export.
   with the P4D folded; kwemu walks them like hardware.
 - vmalloc returns direct-mapped memory (`mm/vmalloc-flat.c`), so `vmap()`
   of scattered pages returns NULL (FUSE readdir and erofs's lz4 avoid it
-  with VMALLOC_FLAT; nothing else in this config hits it).
+  with VMALLOC_FLAT; nothing else in this config hits it). It is a
+  kmalloc: at most 4 MiB, in one free block (zram takes its table, 16
+  bytes a page, from `alloc_contig_pages()` instead), and its pages have
+  no refcount, so `vm_insert_page()` refuses them (packet rings do not
+  fall back to it).
   There is no `VMAP_STACK` and no stack guard; per-cpu memory is
   `percpu-km`. Kernel stacks are 16 KiB shadow stacks; overflow is not
   detected.
@@ -443,8 +454,10 @@ MTE, PAC, BTI, GCS or POE.
   with an fpsimd_context record (FPSR, FPCR, V0..V31) and the null
   terminator in `__reserved`, and a frame record {x29, x30} above it that
   x29 points to; no ESR record. x30 is `sa_restorer` when SA_RESTORER is
-  set (musl and glibc always set it), else the `[sigpage]` page (`mov x8,
-  #139; svc #0`). sigreturn checks the records as arm64 does (one FPSIMD
+  set (musl always sets it), else the `[sigpage]` page (`mov x8, #139;
+  svc #0`), which is where glibc's handlers return: its `sigaction()`
+  sets no restorer of its own. A debugger's breakpoint in `[sigpage]` goes
+  to the process's own copy. sigreturn checks the records as arm64 does (one FPSIMD
   record of the right size, ESR ignored, anything else invalid), keeps
   NZCV of pstate, refuses a non-EL0t mode, and masks FPCR and FPSR to the
   bits kwemu keeps.
@@ -570,7 +583,7 @@ the quick loop and never builds SMP.
   `kernel/tools/fake-llvm`, the zig version and the JIT and stats options)
   and `_TIMESTAMP` (the newest author date on the tree, which a fresh `git
   am` reproduces), unless the environment sets them. The banner reads
-  `Linux version 7.3.8+ (unkernel@unkernel) (clang ..., LLD ...) #<id>
+  `Linux version 7.4.0+ (unkernel@unkernel) (clang ..., LLD ...) #<id>
   [SMP] <date>`. A snapshot is matched to its kernel by `linux_banner`, so
   every build whose module may differ needs another banner; a different
   clang or wasm-ld changes it through the compiler line. Libraries given as

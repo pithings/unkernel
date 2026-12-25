@@ -220,8 +220,8 @@ test "a64 jit: FP entry checks at levels 0, 1 and 2 match the interpreter; faili
     }
     if (!jc.enabled or !jc.simd_ok) return;
     // Overflow at level 1 fails a per-op test on every pass: after
-    // fp_miss_limit of them the module is freed and its block compiled again
-    // one level lower.
+    // fp_miss_limit of them in one window the module is compiled again at
+    // its level, and calls the interpreter for such results.
     var m = try Machine.init(t.allocator);
     defer m.deinit();
     m.code(0x10000, &fp_checked_words);
@@ -229,8 +229,402 @@ test "a64 jit: FP entry checks at levels 0, 1 and 2 match the interpreter; faili
         fpCase(&m, c.FPSR_IXC, inputs[2].in, inputs[2].v11, inputs[2].v12);
         try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
     }
+    try t.expectEqual(@as(u8, 2), jc.fpCap(m.cpu, 0x10000));
+    if (jitStats(&m).fp_emit_level == 0) return; // module format v2 takes no level
+    try t.expect(jc.fpCalls(m.cpu, 0x10000));
+    try t.expectEqual(@as(u8, 1), jitStats(&m).fp_emit_level);
+    try t.expectEqual(@as(u64, jc.fp_miss_limit), jitStats(&m).handbacks);
+}
+
+/// A self-loop of one inexact or exact FADD (d1 + d2) per pass.
+const fp_loop = [_]u32{
+    0x1e62_2820, // fadd d0, d1, d2
+    0xf100_0400, // subs x0, x0, #1
+    0x54ff_ffc1, // b.ne the fadd
+    svc,
+};
+/// The same loop in two blocks (a region) that the page's one entry leads to.
+const fp_loop2 = [_]u32{
+    0x1e62_2820, // fadd d0, d1, d2
+    0xb400_0060, // cbz x0, the svc
+    0xd100_0400, // sub x0, x0, #1
+    0x17ff_fffd, // b the fadd
+    svc,
+};
+
+/// Run the loop at 0x10000 for `budget` instructions, which must end it.
+fn fpLoopRun(m: *Machine, fpsr: u32, v1: f64, v2: f64, budget: u64) !void {
+    m.regs.pc = 0x10000;
+    m.regs.x[0] = 1 << 40;
+    m.regs.fpcr = 0;
+    m.regs.fpsr = fpsr;
+    m.regs.v[1] = @as(u64, @bitCast(v1));
+    m.regs.v[2] = @as(u64, @bitCast(v2));
+    try t.expectEqual(@as(u32, mach.EV_BUDGET), m.run(budget));
+}
+
+/// The FP level of the module that holds the block at 0x10000.
+fn fpLevelNow(m: *Machine) ?u8 {
+    for (m.cpu.blocks()) |*blk| {
+        if (blk.pc == 0x10000 and jc.slotOf(blk) != 0) return jc.pool(m.cpu)[jc.slotOf(blk) - 1].fp_level;
+    }
+    return null;
+}
+
+test "a64 jit: a hot module compiled on exact values is raised once FPSR.IXC, then every flag, is set" {
+    for ([_][]const u32{ &fp_loop, &fp_loop2 }) |words| {
+        var ms = [2]Machine{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.code(0x10000, words);
+            m.regs.x[0] = 1 << 40;
+        }
+        const skip = !jc.enabled or !jc.simd_ok;
+        // Exact sums, then inexact ones (which set IXC in the loop itself),
+        // then every flag; state and counts match the reference all along.
+        for ([_]struct { fpsr: ?u32, b: f64, level: u8 }{
+            .{ .fpsr = 0, .b = 2.0, .level = 0 },
+            .{ .fpsr = null, .b = 1e-20, .level = 1 },
+            .{ .fpsr = c.FPSR_CUMULATIVE, .b = 1e-20, .level = 2 },
+        }, 0..) |x, phase| {
+            for (0..2 * jc.fp_sample_limit) |i| {
+                for (&ms) |*m| {
+                    if (i == 0) if (x.fpsr) |f| {
+                        m.regs.fpsr = f;
+                    };
+                    m.regs.v[1] = @as(u64, @bitCast(@as(f64, 1.0)));
+                    m.regs.v[2] = @as(u64, @bitCast(x.b));
+                }
+                try t.expectEqual(ms[1].runRef(1001), ms[0].run(1001));
+                try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+                try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+                // Not before it was seen often enough.
+                if (!skip and phase > 0 and i + 1 < jc.fp_sample_limit) try t.expectEqual(x.level - 1, fpLevelNow(&ms[0]).?);
+            }
+            if (skip) continue;
+            try t.expectEqual(x.level, fpLevelNow(&ms[0]).?);
+            try t.expectEqual(@as(u32, @intCast(phase)), jitStats(&ms[0]).fp_raises);
+        }
+        if (skip) continue;
+        // At the level it can have, it stays as it is.
+        const n = jitStats(&ms[0]).compiles;
+        for (0..4 * jc.fp_sample_limit) |_| try fpLoopRun(&ms[0], c.FPSR_CUMULATIVE, 1.0, 1e-20, 1000);
+        try t.expectEqual(n, jitStats(&ms[0]).compiles);
+    }
+}
+
+test "a64 jit: modules without FP checks or with MSR FPSR are not compiled again for a higher FP level" {
+    if (!jc.enabled) return error.SkipZigTest;
+    const none = [_]u32{ 0x9100_0421, 0xf100_0400, 0x54ff_ffc1, svc }; // add x1, x1, #1; subs; b.ne
+    const msr = [_]u32{ 0x1e62_2820, 0xd51b_4423, 0xf100_0400, 0x54ff_ffa1, svc }; // fadd; msr fpsr, x3; ...
+    for ([_][]const u32{ &none, &msr }) |words| {
+        var m = try Machine.init(t.allocator);
+        defer m.deinit();
+        if (!jc.simd_ok) return error.SkipZigTest;
+        m.code(0x10000, words);
+        m.regs.x[3] = c.FPSR_CUMULATIVE;
+        try fpLoopRun(&m, 0, 1.0, 1e-20, 1000);
+        const n = jitStats(&m).compiles;
+        for (0..4 * jc.fp_sample_limit) |_| try fpLoopRun(&m, c.FPSR_CUMULATIVE, 1.0, 1e-20, 1000);
+        try t.expectEqual(n, jitStats(&m).compiles);
+    }
+}
+
+test "a64 jit: rare failed FP checks do not lower a module, frequent ones do" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    if (!jc.simd_ok) return error.SkipZigTest;
+    m.code(0x10000, &fp_loop);
+    const st = jitStats(&m);
+    const window = 1 << jc.fp_window_shift;
+    // One failure (the entry check, IXC clear) each 1/8 of the window: many
+    // times fp_miss_limit of them in all. (icount is the module's clock.)
+    for (0..8 * jc.fp_miss_limit) |i| {
+        try fpLoopRun(&m, if (i == 0) c.FPSR_IXC else 0, 1.0, 1e-20, 1000);
+        m.cpu.icount += window / 8;
+    }
+    try t.expect(st.handbacks >= 7 * jc.fp_miss_limit);
+    try t.expectEqual(@as(?u8, 1), fpLevelNow(&m));
+    try t.expectEqual(@as(u64, 1), st.compiles);
+    try t.expectEqual(@as(u8, 2), jc.fpCap(m.cpu, 0x10000));
+    // As many in one window lower it.
+    m.cpu.icount += window;
+    for (0..jc.fp_miss_limit) |_| {
+        try t.expectEqual(@as(u8, 2), jc.fpCap(m.cpu, 0x10000));
+        try fpLoopRun(&m, 0, 1.0, 1e-20, 1000);
+    }
     try t.expectEqual(@as(u8, 0), jc.fpCap(m.cpu, 0x10000));
-    try t.expect(jitStats(&m).frees >= 1);
+    try t.expectEqual(@as(u64, 1), st.compiles); // at the start of the next run
+    try fpLoopRun(&m, c.FPSR_IXC, 1.0, 1e-20, 1000);
+    try t.expectEqual(@as(?u8, 0), fpLevelNow(&m));
+    try t.expectEqual(@as(u64, 2), st.compiles);
+    // The cap runs out, and the block gets its level back.
+    for (0..2 * jc.fp_sample_limit) |_| try fpLoopRun(&m, c.FPSR_IXC, 1.0, 1e-20, 1000);
+    try t.expectEqual(@as(?u8, 0), fpLevelNow(&m));
+    m.cpu.icount += (1 << jc.fp_hold_shift) + (1 << jc.fp_time_shift);
+    try t.expectEqual(@as(u8, 2), jc.fpCap(m.cpu, 0x10000));
+    for (0..2 * jc.fp_sample_limit) |_| try fpLoopRun(&m, c.FPSR_IXC, 1.0, 1e-20, 1000);
+    try t.expectEqual(@as(?u8, 1), fpLevelNow(&m));
+}
+
+test "a64 jit: a region keeps its members when its FP level is lowered and raised" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    if (!jc.simd_ok) return error.SkipZigTest;
+    m.code(0x10000, &fp_loop2);
+    const T = struct {
+        fn members(x: *Machine) usize {
+            var n: usize = 0;
+            for (x.cpu.blocks()) |*blk| {
+                if (blk.pc != 0x10000 or jc.slotOf(blk) == 0) continue;
+                for (jc.pool(x.cpu)[jc.slotOf(blk) - 1].members) |i| n += @intFromBool(i != 0);
+            }
+            return n;
+        }
+    };
+    for (0..2) |_| try fpLoopRun(&m, c.FPSR_IXC, 1.0, 1e-20, 1000);
+    const n = T.members(&m);
+    if (fpLevelNow(&m).? == 0) return error.SkipZigTest; // module format v2 takes no level
+    try t.expect(n >= 1);
+    // Entered without IXC often enough; the next run starts with the lower level.
+    for (0..jc.fp_miss_limit + 1) |_| try fpLoopRun(&m, 0, 1.0, 1e-20, 100);
+    try t.expectEqual(@as(?u8, 0), fpLevelNow(&m));
+    try t.expectEqual(n, T.members(&m));
+    m.cpu.icount += (1 << jc.fp_hold_shift) + (1 << jc.fp_time_shift);
+    for (0..jc.fp_sample_limit + 1) |_| try fpLoopRun(&m, c.FPSR_IXC, 1.0, 1e-20, 1000);
+    try t.expectEqual(@as(?u8, 1), fpLevelNow(&m));
+    try t.expectEqual(n, T.members(&m));
+}
+
+test "a64 jit: a block whose FP entry checks keep failing is compiled again ever more rarely" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    if (!jc.simd_ok) return error.SkipZigTest;
+    m.code(0x10000, &fp_loop);
+    const st = jitStats(&m);
+    // Each step runs often enough with IXC to be raised, enters without it
+    // often enough to be lowered, then moves the clock 2^27 instructions on,
+    // 2^37 in all.
+    var tries: u32 = 0;
+    for (0..1024) |_| {
+        for (0..jc.fp_sample_limit + 1) |_| try fpLoopRun(&m, c.FPSR_IXC, 1.0, 1e-20, 100);
+        if (fpLevelNow(&m).? != 0) for (0..jc.fp_miss_limit + 1) |_| try fpLoopRun(&m, 0, 1.0, 1e-20, 100);
+        try t.expectEqual(@as(?u8, 0), fpLevelNow(&m));
+        m.cpu.icount += 1 << 27;
+        tries = @max(tries, st.fp_raises);
+    }
+    // Holds of 2^28, 2^30, 2^32, 2^34 and 2^36 instructions end in that time.
+    try t.expectEqual(@as(u32, 5), tries);
+    // One compile at level 1 and one at level 0 per try, and the first two.
+    try t.expect(st.compiles <= 2 * (tries + 1));
+}
+
+test "a64 jit: a module that could not be raised is still lowered when its FP checks fail" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    if (!jc.simd_ok) return error.SkipZigTest;
+    m.code(0x10000, &fp_loop);
+    try fpLoopRun(&m, c.FPSR_IXC, 1.0, 1e-20, 1000);
+    try t.expectEqual(@as(?u8, 1), fpLevelNow(&m));
+    // The host refuses the module at level 2, which is not tried again.
+    hook = .{ .refuse = 1 };
+    defer hook = .{};
+    for (0..4 * jc.fp_sample_limit) |_| try fpLoopRun(&m, c.FPSR_CUMULATIVE, 1.0, 1e-20, 1000);
+    try t.expectEqual(@as(u32, 1), hook.requests);
+    try t.expectEqual(@as(?u8, 1), fpLevelNow(&m));
+    for (0..jc.fp_miss_limit + 1) |_| try fpLoopRun(&m, 0, 1.0, 1e-20, 100);
+    try t.expectEqual(@as(?u8, 0), fpLevelNow(&m));
+}
+
+test "a64 jit: a block whose FP results keep failing their checks is compiled again once, at its level, and calls the interpreter" {
+    const nan: f64 = @bitCast(@as(u64, 0x7ff8_0000_0000_1234));
+    for ([_][]const u32{ &fp_loop, &fp_loop2 }) |words| for ([_]u32{ c.FPSR_IXC, c.FPSR_CUMULATIVE }, 1..) |fpsr, level| for ([_]bool{ false, true }) |taken| {
+        var ms = [2]Machine{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| m.code(0x10000, words);
+        const skip = !jc.enabled or !jc.simd_ok or !jc.table_ok;
+        if (taken and skip) continue;
+        try fpLoopRun(&ms[0], fpsr, 1.0, 1e-20, 1000);
+        if (!skip and fpLevelNow(&ms[0]).? == 0) continue; // module format v2 takes no level
+        // Other blocks' marks keep the set: a level lower instead.
+        if (jc.enabled) if (taken) for (jc.fpCapSet(ms[0].cpu, 0x10000)) |*e| {
+            e.* = .{ .key = ~@as(u64, 0x7000_0000), .until = 0, .level = 2, .backoff = 0, .calls = 1 };
+        };
+        // One run fails often enough, and the next one starts with the new
+        // module. The state is the interpreter's all along.
+        for (0..6) |i| {
+            for (&ms) |*m| {
+                m.regs.pc = 0x10000;
+                m.regs.x[0] = 1 << 40;
+                m.regs.fpcr = 0;
+                m.regs.fpsr = fpsr;
+                m.regs.v[1] = @as(u64, @bitCast(if (i < 4) nan else 1.0));
+                m.regs.v[2] = @as(u64, @bitCast(@as(f64, 1e-20)));
+            }
+            const icount = [2]u64{ ms[0].cpu.icount, ms[1].cpu.icount };
+            try t.expectEqual(ms[1].runRef(4001), ms[0].run(4001));
+            try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+            try t.expectEqual(ms[1].cpu.icount - icount[1], ms[0].cpu.icount - icount[0]);
+        }
+        if (skip) continue;
+        const st = jitStats(&ms[0]);
+        if (taken) { // (its cap gave it an entry, which a later failure may mark)
+            try t.expect(fpLevelNow(&ms[0]).? < level);
+            continue;
+        }
+        try t.expect(jc.fpCalls(ms[0].cpu, 0x10000));
+        try t.expectEqual(@as(?u8, @intCast(level)), fpLevelNow(&ms[0]));
+        const n = st.compiles;
+        const hb = st.handbacks;
+        try t.expect(hb >= jc.fp_miss_limit);
+        // No later clock brings it back.
+        for (0..64) |_| {
+            ms[0].cpu.icount += 1 << 32;
+            for (0..jc.fp_sample_limit + 4) |_| try fpLoopRun(&ms[0], fpsr, nan, 1.0, 2000);
+        }
+        try t.expectEqual(n, st.compiles);
+        try t.expectEqual(hb, st.handbacks);
+    };
+}
+
+test "a64 jit: every checked FP op matches the interpreter on edge operands at levels 1 and 2" {
+    // Rd = 0, Rn = 1, Rm = 2, Ra = 3 (FMLA, FMLS: the addend is Rd).
+    const Op1 = struct { w: u32, dbl: bool, lanes: u8, a: enum { none, d, r3 } = .none, elem: bool = false };
+    const list = [_]Op1{
+        .{ .w = 0x4e22_d420, .dbl = false, .lanes = 4 }, // fadd .4s
+        .{ .w = 0x4ea2_d420, .dbl = false, .lanes = 4 }, // fsub
+        .{ .w = 0x6e22_dc20, .dbl = false, .lanes = 4 }, // fmul
+        .{ .w = 0x6e21_dc20, .dbl = false, .lanes = 4 }, // fmul v0, v1, v1
+        .{ .w = 0x4e22_dc20, .dbl = false, .lanes = 4 }, // fmulx
+        .{ .w = 0x6e22_fc20, .dbl = false, .lanes = 4 }, // fdiv
+        .{ .w = 0x4f82_9020, .dbl = false, .lanes = 4, .elem = true }, // fmul v2.s[0]
+        .{ .w = 0x6f82_9020, .dbl = false, .lanes = 4, .elem = true }, // fmulx v2.s[0]
+        .{ .w = 0x4e62_d420, .dbl = true, .lanes = 2 }, // fadd .2d
+        .{ .w = 0x4ee2_d420, .dbl = true, .lanes = 2 }, // fsub
+        .{ .w = 0x6e62_dc20, .dbl = true, .lanes = 2 }, // fmul
+        .{ .w = 0x4e62_dc20, .dbl = true, .lanes = 2 }, // fmulx
+        .{ .w = 0x6e62_fc20, .dbl = true, .lanes = 2 }, // fdiv
+        .{ .w = 0x4fc2_9020, .dbl = true, .lanes = 2, .elem = true }, // fmul v2.d[0]
+        .{ .w = 0x6fc2_9020, .dbl = true, .lanes = 2, .elem = true }, // fmulx v2.d[0]
+        .{ .w = 0x1e22_2820, .dbl = false, .lanes = 1 }, // fadd s
+        .{ .w = 0x1e22_3820, .dbl = false, .lanes = 1 }, // fsub s
+        .{ .w = 0x1e22_0820, .dbl = false, .lanes = 1 }, // fmul s
+        .{ .w = 0x1e22_8820, .dbl = false, .lanes = 1 }, // fnmul s
+        .{ .w = 0x1e22_1820, .dbl = false, .lanes = 1 }, // fdiv s
+        .{ .w = 0x1e21_c020, .dbl = false, .lanes = 1 }, // fsqrt s
+        .{ .w = 0x1e62_2820, .dbl = true, .lanes = 1 }, // fadd d
+        .{ .w = 0x1e62_3820, .dbl = true, .lanes = 1 }, // fsub d
+        .{ .w = 0x1e62_0820, .dbl = true, .lanes = 1 }, // fmul d
+        .{ .w = 0x1e62_8820, .dbl = true, .lanes = 1 }, // fnmul d
+        .{ .w = 0x1e62_1820, .dbl = true, .lanes = 1 }, // fdiv d
+        .{ .w = 0x1e61_c020, .dbl = true, .lanes = 1 }, // fsqrt d
+        .{ .w = 0x4e22_cc20, .dbl = false, .lanes = 4, .a = .d }, // fmla .4s
+        .{ .w = 0x4ea2_cc20, .dbl = false, .lanes = 4, .a = .d }, // fmls
+        .{ .w = 0x4f82_1020, .dbl = false, .lanes = 4, .a = .d, .elem = true }, // fmla v2.s[0]
+        .{ .w = 0x4f82_5020, .dbl = false, .lanes = 4, .a = .d, .elem = true }, // fmls v2.s[0]
+        .{ .w = 0x4e62_cc20, .dbl = true, .lanes = 2, .a = .d }, // fmla .2d
+        .{ .w = 0x4ee2_cc20, .dbl = true, .lanes = 2, .a = .d }, // fmls
+        .{ .w = 0x4fc2_1020, .dbl = true, .lanes = 2, .a = .d, .elem = true }, // fmla v2.d[0]
+        .{ .w = 0x4fc2_5020, .dbl = true, .lanes = 2, .a = .d, .elem = true }, // fmls v2.d[0]
+        .{ .w = 0x1f02_0c20, .dbl = false, .lanes = 1, .a = .r3 }, // fmadd s
+        .{ .w = 0x1f02_8c20, .dbl = false, .lanes = 1, .a = .r3 }, // fmsub s
+        .{ .w = 0x1f22_0c20, .dbl = false, .lanes = 1, .a = .r3 }, // fnmadd s
+        .{ .w = 0x1f22_8c20, .dbl = false, .lanes = 1, .a = .r3 }, // fnmsub s
+        .{ .w = 0x1f42_0c20, .dbl = true, .lanes = 1, .a = .r3 }, // fmadd d
+        .{ .w = 0x1f42_8c20, .dbl = true, .lanes = 1, .a = .r3 }, // fmsub d
+        .{ .w = 0x1f62_0c20, .dbl = true, .lanes = 1, .a = .r3 }, // fnmadd d
+        .{ .w = 0x1f62_8c20, .dbl = true, .lanes = 1, .a = .r3 }, // fnmsub d
+    };
+    // Zeros, subnormals, the lowest normal binades, factors whose products
+    // land around them, the ordinary, the top binade, infinity, quiet and
+    // signalling NaNs with payloads; each also negated.
+    const s_edges = [_]u64{
+        0, 1, 0x0040_0001, 0x007f_ffff, 0x0080_0000, 0x0080_0001, 0x00ff_ffff, 0x0100_0000, 0x1fff_ffff,
+        0x2000_0000, 0x2040_0001, 0x3f00_0000, 0x3f7f_ffff, 0x3f80_0000, 0x3f80_0001, 0x4040_0000,
+        0x5f7f_ffff, 0x5f80_0000, 0x7e80_0000, 0x7eff_ffff, 0x7f00_0000, 0x7f7f_ffff, 0x7f80_0000, 0x7fc0_1234, 0x7f80_1234,
+    };
+    const d_edges = [_]u64{
+        0, 1, 0x0008_0000_0000_0001, 0x000f_ffff_ffff_ffff, 0x0010_0000_0000_0000, 0x0010_0000_0000_0001,
+        0x001f_ffff_ffff_ffff, 0x0020_0000_0000_0000, 0x1fff_ffff_ffff_ffff, 0x2000_0000_0000_0000,
+        0x2008_0000_0000_0001, 0x3fe0_0000_0000_0000, 0x3fef_ffff_ffff_ffff, 0x3ff0_0000_0000_0000,
+        0x3ff0_0000_0000_0001, 0x4008_0000_0000_0000, 0x5fef_ffff_ffff_ffff, 0x5ff0_0000_0000_0000,
+        0x7fd0_0000_0000_0000, 0x7fdf_ffff_ffff_ffff, 0x7fe0_0000_0000_0000, 0x7fef_ffff_ffff_ffff,
+        0x7ff0_0000_0000_0000, 0x7ff8_0000_0000_1234, 0x7ff0_0000_0000_1234,
+    };
+    const S = struct {
+        /// x in lane `lane` (all ones: every lane), `rest` in the others.
+        fn put(dbl: bool, lanes: u8, lane: usize, x: u64, rest: f64) u128 {
+            var v: u128 = 0;
+            const bits: u7 = if (dbl) 64 else 32;
+            for (0..lanes) |i| {
+                const f: u64 = if (dbl) @bitCast(rest) else @as(u32, @bitCast(@as(f32, @floatCast(rest))));
+                const y = if (i == lane or lane == ~@as(usize, 0)) x else f;
+                v |= @as(u128, y) << @intCast(i * bits);
+            }
+            return v;
+        }
+    };
+    var probe = try Machine.init(t.allocator); // sets jc.simd_ok, jc.fma_ok
+    probe.deinit();
+    for (list) |x| {
+        var ms = [2]Machine{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| m.code(0x10000, &.{ x.w, svc });
+        const edges: []const u64 = if (x.dbl) &d_edges else &s_edges;
+        const sign: u64 = if (x.dbl) 1 << 63 else 1 << 31;
+        const checked = jc.enabled and jc.simd_ok and (x.a == .none or jc.fma_ok);
+        for ([_]u32{ c.FPSR_IXC, c.FPSR_CUMULATIVE }, 1..) |fpsr, level| for ([_]bool{ false, true }) |calls| {
+            // Compiled anew at this level, handing failed results back or
+            // calling the interpreter for them.
+            if (calls and !(checked and jc.table_ok)) continue;
+            if (jc.enabled) {
+                jc.releaseAll(ms[0].cpu);
+                jc.fpCapSet(ms[0].cpu, 0x10000)[0] = .{ .key = ~@as(u64, 0x10000), .until = 0, .level = 2, .backoff = 0, .calls = @intFromBool(calls) };
+            }
+            const before = if (jc.enabled) jitStats(&ms[0]).handbacks else 0;
+            var cases: u64 = 0;
+            const n_a: usize = if (x.a == .none) 1 else edges.len;
+            for (0..n_a) |ia| for (edges, 0..) |en, in| for (edges, 0..) |em, im| {
+                // Two of the eight sign combinations per triple.
+                for (0..2) |k| {
+                    const h = ia * 5 + in * 3 + im + k * 3;
+                    const lane = h % x.lanes;
+                    const n = S.put(x.dbl, x.lanes, lane, en ^ (if (h & 1 != 0) sign else 0), 1.0);
+                    const vm = S.put(x.dbl, x.lanes, if (x.elem) ~@as(usize, 0) else lane, em ^ (if (h & 2 != 0) sign else 0), 1.0);
+                    const va = S.put(x.dbl, x.lanes, lane, edges[ia] ^ (if (h & 4 != 0) sign else 0), 3.0);
+                    for (&ms) |*m| {
+                        m.regs.pc = 0x10000;
+                        m.regs.fpcr = 0;
+                        m.regs.fpsr = fpsr;
+                        m.regs.v[0] = if (x.a == .d) va else 0;
+                        m.regs.v[1] = n;
+                        m.regs.v[2] = vm;
+                        m.regs.v[3] = va;
+                    }
+                    if (jc.enabled) for (jc.pool(ms[0].cpu)) |*e| {
+                        e.fp_miss = 0; // stay at this level
+                    };
+                    try t.expectEqual(ms[1].runRef(100), ms[0].run(100));
+                    if (!std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs))) {
+                        std.debug.print("word {x} level {d}: n {x} m {x} a {x}: {x} fpsr {x}, reference {x} fpsr {x}\n", .{
+                            x.w, level, n, vm, va, ms[0].regs.v[0], ms[0].regs.fpsr, ms[1].regs.v[0], ms[1].regs.fpsr,
+                        });
+                        return error.TestUnexpectedResult;
+                    }
+                    cases += 1;
+                }
+            };
+            if (checked) {
+                try t.expectEqual(@as(?u8, @intCast(level)), fpLevelNow(&ms[0]));
+                const hb = jitStats(&ms[0]).handbacks - before;
+                if (calls) try t.expectEqual(@as(u64, 0), hb) else try t.expect(hb > 0 and hb < cases); // both paths ran
+            }
+        };
+    }
 }
 
 test "a64 jit: failed FP entry checks and zero results of non-zero operands hand back at level 1" {
@@ -304,7 +698,7 @@ test "a64 jit: failed FP entry checks and zero results of non-zero operands hand
     }
 }
 
-test "a64 jit: FP levels: MSR FPCR/FPSR keep a module at level 0, failing modules step down 2, 1, 0" {
+test "a64 jit: FP levels: MSR FPCR/FPSR keep a module at level 0, failing entry checks step a module down 2, 1, 0" {
     if (!jc.enabled) return error.SkipZigTest;
     // msr fpcr, x0; msr fpsr, x0
     for ([_]u32{ 0xd51b_4400, 0xd51b_4420 }) |msr| {
@@ -317,16 +711,18 @@ test "a64 jit: FP levels: MSR FPCR/FPSR keep a module at level 0, failing module
         try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
         try t.expectEqual(@as(u8, 0), jitStats(&m).fp_emit_level);
     }
-    // NaN results fail the checks at level 2 and at level 1.
+    // Compiled with every flag set, then entered with IXC alone, then with none.
     var m = try Machine.init(t.allocator);
     defer m.deinit();
     m.code(0x10000, &fp_checked_words);
-    const nan: f64 = @bitCast(@as(u64, 0x7ff8_0000_0000_1234));
-    for (0..4 * jc.fp_miss_limit) |_| {
-        fpCase(&m, c.FPSR_CUMULATIVE, .{ nan, 1.0, 3.0, 0.75 }, .{ 1.0, 2.0 }, .{ 2.0, 3.0 });
-        try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+    for ([_]u32{ c.FPSR_CUMULATIVE, c.FPSR_IXC, 0 }, [_]u8{ 2, 1, 0 }) |fpsr, cap| {
+        for (0..2 * jc.fp_miss_limit) |_| {
+            fpCase(&m, fpsr, .{ 1.5, 2.25, 3.0, 0.75 }, .{ 1.0, 2.0 }, .{ 2.0, 3.0 });
+            try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+        }
+        if (jitStats(&m).fp_emit_level == 0 and cap != 0) return; // module format v2 takes no level
+        try t.expectEqual(cap, jc.fpCap(m.cpu, 0x10000));
     }
-    try t.expectEqual(@as(u8, 0), jc.fpCap(m.cpu, 0x10000));
     try t.expect(jitStats(&m).frees >= 2);
 }
 
@@ -384,13 +780,14 @@ test "a64 jit: fused FMLA/FMLS behind the FP entry check match the interpreter a
         .{ .n = -0.0, .m = 3.0, .a = 0.0, .l1 = false, .l2 = false }, // signed zeros, exact
         .{ .n = 0.0, .m = inf, .a = 0.0, .l1 = true, .l2 = true }, // 0 x inf: a NaN
         .{ .n = 2.0, .m = 1.0, .a = -2.0, .l1 = true, .l2 = false }, // FMLA cancels to an exact zero
+        .{ .n = 0.0, .m = 3.0, .a = 0x1p-140, .l1 = false, .l2 = false }, // a zero factor: the addend, tiny in single
         .{ .n = 0x1p-80, .m = 0x1p-60, .a = 0.0, .l1 = true, .l2 = false }, // single: subnormal
         .{ .n = 0x1.8p-63, .m = 0x1p-63, .a = 0.0, .l1 = true, .l2 = false }, // single: biased exponent 1
-        .{ .n = 0x1p127, .m = 1.5, .a = 0.0, .l1 = true, .l2 = false }, // single: top binade
+        .{ .n = 0x1p127, .m = 1.5, .a = 0.0, .l1 = false, .l2 = false }, // single: top binade
         .{ .n = 0x1p-80, .m = 0x1p-80, .a = 0.0, .l1 = true, .l2 = false }, // single: underflow to zero
         .{ .n = 0x1p-530, .m = 0x1p-540, .a = 0.0, .l1 = true, .l2 = false }, // double: subnormal
         .{ .n = 0x1.8p-511, .m = 0x1p-511, .a = 0.0, .l1 = true, .l2 = false }, // double: biased exponent 1
-        .{ .n = 0x1p1023, .m = 1.5, .a = 0.0, .l1 = true, .l2 = false }, // double: top binade
+        .{ .n = 0x1p1023, .m = 1.5, .a = 0.0, .l1 = false, .l2 = false }, // double: top binade
         .{ .n = 0x1p-600, .m = 0x1p-600, .a = 0.0, .l1 = true, .l2 = false }, // double: underflow to zero
     };
     const S = struct {
@@ -408,9 +805,9 @@ test "a64 jit: fused FMLA/FMLS behind the FP entry check match the interpreter a
     };
     for (cases, 0..) |case, i| {
         S.case = case;
-        // Rows 4..7 are single-only, 8..11 double-only magnitudes.
-        const in_single = i < 8;
-        const in_double = i < 4 or i >= 8;
+        // Rows 5..8 are single-only, 9..12 double-only magnitudes.
+        const in_single = i < 9;
+        const in_double = i < 5 or i >= 9;
         if (in_single) {
             try fpLevelCase(&single, c.FPSR_IXC, 1, case.l1, &S.setSingle);
             try fpLevelCase(&single, c.FPSR_CUMULATIVE, 2, case.l2, &S.setSingle);
@@ -439,7 +836,7 @@ test "a64 jit: fused FMLA/FMLS behind the FP entry check match the interpreter a
     try fpLevelCase(&double, c.FPSR_IXC, 1, false, &E.setDouble);
 }
 
-test "a64 jit: an FMLA-only member gets the FP entry check: a failed check hands back, failing modules step down" {
+test "a64 jit: an FMLA-only member gets the FP entry check: a failed check hands back, or calls the interpreter once it failed often" {
     if (!jc.enabled) return error.SkipZigTest;
     {
         var probe = try Machine.init(t.allocator); // sets jc.simd_ok, jc.fma_ok
@@ -467,7 +864,7 @@ test "a64 jit: an FMLA-only member gets the FP entry check: a failed check hands
         }
         try t.expect(jitStats(&ms[0]).handbacks >= 1);
     }
-    // A NaN lane fails at level 2 and at level 1: the module steps down to 0.
+    // A NaN lane fails at any level: the module calls the interpreter for it.
     var m = try Machine.init(t.allocator);
     defer m.deinit();
     m.code(0x10000, &words);
@@ -480,8 +877,10 @@ test "a64 jit: an FMLA-only member gets the FP entry check: a failed check hands
         m.regs.v[14] = splat4(1.0);
         try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
     }
-    try t.expectEqual(@as(u8, 0), jc.fpCap(m.cpu, 0x10000));
-    try t.expect(jitStats(&m).frees >= 2);
+    if (jitStats(&m).fp_emit_level == 0) return; // module format v2 takes no level
+    try t.expect(jc.fpCalls(m.cpu, 0x10000));
+    try t.expectEqual(@as(u8, 2), jitStats(&m).fp_emit_level);
+    try t.expectEqual(@as(u64, jc.fp_miss_limit), jitStats(&m).handbacks);
 }
 
 test "a64 jit: a run of grouped .4s FP ops behind the FP entry check matches the interpreter" {
@@ -505,6 +904,100 @@ test "a64 jit: a run of grouped .4s FP ops behind the FP entry check matches the
         S.lane1 = x;
         try fpLevelCase(&words, c.FPSR_IXC, 1, overflow, &S.set);
         try fpLevelCase(&words, c.FPSR_CUMULATIVE, 2, false, &S.set);
+    }
+}
+
+test "a64 jit: .4s and by-element FP ops behind the FP entry check match the interpreter at levels 1 and 2" {
+    // No three groupable ops in a row (vec.zig `emitFpRun`): each op takes
+    // its own checked form.
+    const sum = [_]u32{
+        0x4e2c_d56e, // fadd v14.4s, v11.4s, v12.4s
+        0x4eac_d570, // fsub v16.4s, v11.4s, v12.4s
+        svc,
+    };
+    const mul = [_]u32{
+        0x6e2c_dd6f, // fmul v15.4s, v11.4s, v12.4s
+        0x4fac_916d, // fmul v13.4s, v11.4s, v12.s[1]
+        svc,
+    };
+    const mulx = [_]u32{
+        0x4e2c_dd72, // fmulx v18.4s, v11.4s, v12.4s
+        0x6fac_916e, // fmulx v14.4s, v11.4s, v12.s[1]
+        svc,
+    };
+    const div = [_]u32{ 0x6e2c_fd71, svc }; // fdiv v17.4s, v11.4s, v12.4s
+    const mul_d = [_]u32{
+        0x4fcc_996f, // fmul v15.2d, v11.2d, v12.d[1]
+        0x6fcc_9970, // fmulx v16.2d, v11.2d, v12.d[1]
+        svc,
+    };
+    if (jc.enabled) {
+        var probe = try Machine.init(t.allocator); // sets jc.simd_ok
+        probe.deinit();
+        if (jc.simd_ok) {
+            const vec = @import("vec.zig");
+            for ([_][]const u32{ &sum, &mul, &mulx, &div, &mul_d }) |words| for (words[0 .. words.len - 1]) |w|
+                try t.expect(vec.fpCheckable(vec.decode(w) orelse return error.TestUnexpectedResult));
+            // Q = 0 keeps its own guard: fmul v15.2s, v11.2s, v12.2s
+            try t.expect(!vec.fpCheckable(vec.decode(0x2e2c_dd6f) orelse return error.TestUnexpectedResult));
+        }
+    }
+    const inf = std.math.inf(f64);
+    const S = struct {
+        var n: f64 = 0;
+        var m: f64 = 0;
+        // Lane 1 holds the case, the other lanes are in range for every op.
+        fn setSingle(mc: *Machine) void {
+            mc.regs.v[11] = @bitCast([4]f32{ 1.5, @floatCast(n), 1.5, 3.0 });
+            mc.regs.v[12] = @bitCast([4]f32{ 0.25, @floatCast(m), 0.25, 5.0 });
+        }
+        fn setDouble(mc: *Machine) void {
+            mc.regs.v[11] = @bitCast([2]f64{ 1.5, n });
+            mc.regs.v[12] = @bitCast([2]f64{ 0.25, m });
+        }
+    };
+    // `l1`/`l2`: a hand-back at level 1/2.
+    const Case = struct { words: []const u32, n: f64, m: f64, l1: bool, l2: bool };
+    const cases = [_]Case{
+        .{ .words = &sum, .n = 1.5, .m = 0.25, .l1 = false, .l2 = false },
+        .{ .words = &sum, .n = 2.0, .m = 2.0, .l1 = false, .l2 = false }, // cancels to an exact zero
+        .{ .words = &sum, .n = -0.0, .m = 0.0, .l1 = false, .l2 = false },
+        .{ .words = &sum, .n = 0x1.8p-126, .m = 0x1p-126, .l1 = false, .l2 = false }, // fsub: subnormal, exact
+        .{ .words = &sum, .n = 0x1.8p127, .m = 0x1p127, .l1 = true, .l2 = false }, // fadd overflows
+        .{ .words = &sum, .n = inf, .m = inf, .l1 = true, .l2 = true }, // fsub: a NaN
+        .{ .words = &mul, .n = 1.5, .m = 0.25, .l1 = false, .l2 = false },
+        .{ .words = &mul, .n = -0.0, .m = 3.0, .l1 = false, .l2 = false }, // a zero factor in Vn
+        .{ .words = &mul, .n = 3.0, .m = 0.0, .l1 = false, .l2 = false }, // in Vm, and the selected element
+        .{ .words = &mul, .n = 0x1p-80, .m = 0x1p-60, .l1 = true, .l2 = false }, // subnormal
+        .{ .words = &mul, .n = 0x1.8p-63, .m = 0x1p-63, .l1 = true, .l2 = false }, // biased exponent 1
+        .{ .words = &mul, .n = 0x1p-80, .m = 0x1p-80, .l1 = true, .l2 = false }, // underflows to zero
+        .{ .words = &mul, .n = 0x1p127, .m = 1.5, .l1 = false, .l2 = false }, // top binade
+        .{ .words = &mul, .n = 0.0, .m = inf, .l1 = true, .l2 = true }, // a NaN
+        .{ .words = &mulx, .n = 1.5, .m = 0.0, .l1 = false, .l2 = false },
+        .{ .words = &mulx, .n = 0.0, .m = inf, .l1 = true, .l2 = true }, // FMULX: 2.0
+        .{ .words = &div, .n = 1.5, .m = 0.25, .l1 = false, .l2 = false },
+        .{ .words = &div, .n = -0.0, .m = 3.0, .l1 = false, .l2 = false }, // an exact zero quotient
+        .{ .words = &div, .n = 1.0, .m = inf, .l1 = true, .l2 = false }, // a zero the result test cannot explain
+        .{ .words = &div, .n = 1.0, .m = 0.0, .l1 = true, .l2 = false }, // x / 0
+        .{ .words = &div, .n = 0.0, .m = 0.0, .l1 = true, .l2 = true }, // a NaN
+    };
+    for (cases) |x| {
+        S.n = x.n;
+        S.m = x.m;
+        try fpLevelCase(x.words, c.FPSR_IXC, 1, x.l1, &S.setSingle);
+        try fpLevelCase(x.words, c.FPSR_CUMULATIVE, 2, x.l2, &S.setSingle);
+    }
+    const double = [_]Case{
+        .{ .words = &mul_d, .n = 1.5, .m = 0.25, .l1 = false, .l2 = false },
+        .{ .words = &mul_d, .n = 2.0, .m = -0.0, .l1 = false, .l2 = false },
+        .{ .words = &mul_d, .n = 0x1p-600, .m = 0x1p-600, .l1 = true, .l2 = false }, // underflows to zero
+        .{ .words = &mul_d, .n = 0.0, .m = inf, .l1 = true, .l2 = true },
+    };
+    for (double) |x| {
+        S.n = x.n;
+        S.m = x.m;
+        try fpLevelCase(x.words, c.FPSR_IXC, 1, x.l1, &S.setDouble);
+        try fpLevelCase(x.words, c.FPSR_CUMULATIVE, 2, x.l2, &S.setDouble);
     }
 }
 
@@ -1832,6 +2325,118 @@ test "a64 jit: vector loads with writeback that fill the data TLB or fault in co
     }
 }
 
+test "a64 jit: every single-structure LD1-LD4, ST1-ST4 and LD1R-LD4R matches the reference in a page, across a page end and on a fault" {
+    // Per form one program of its three addressing modes (none, post-index
+    // by immediate and by register), V30 up (the lists wrap to V0). Each
+    // run moves one of the three to a page end or a page that faults.
+    const vec = @import("vec.zig");
+    var forms: [272]u32 = undefined;
+    var nf: usize = 0;
+    for (0..2) |q| for (0..4) |s1| {
+        const selem: u32 = @intCast((q << 30) | ((s1 & 1) << 21) | ((s1 >> 1) << 13));
+        for (0..2) |l| {
+            const w: u32 = 0x0d00_0000 | selem | @as(u32, @intCast(l << 22));
+            for (0..8) |i| { // B lanes: S, size
+                forms[nf] = w | @as(u32, @intCast(i << 10));
+                nf += 1;
+            }
+            for (0..4) |i| { // H: S, size<1>
+                forms[nf] = w | 0x4000 | @as(u32, @intCast(i << 11));
+                nf += 1;
+            }
+            for (0..2) |i| { // S: S
+                forms[nf] = w | 0x8000 | @as(u32, @intCast(i << 12));
+                nf += 1;
+            }
+            forms[nf] = w | 0x8400; // D
+            nf += 1;
+        }
+        for (0..4) |size| { // replicate
+            forms[nf] = 0x0d40_c000 | selem | @as(u32, @intCast(size << 10));
+            nf += 1;
+        }
+    };
+    try t.expectEqual(forms.len, nf);
+
+    var ms = [2]Machine{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| {
+        m.mapData(0x40000, 2); // 0x42000: not mapped
+        m.mapData(0x43000, 2);
+        m.map(0x44000, m.paOf(0x44000), 2); // read only; 0x45000: not mapped
+        m.mapData(0x46000, 1);
+        m.code(0x10000, &.{svc});
+    }
+    var prng = std.Random.DefaultPrng.init(7);
+    const r = prng.random();
+    for (forms) |form| {
+        const load = form & (1 << 22) != 0;
+        const selem = (((form >> 13) & 1) << 1 | ((form >> 21) & 1)) + 1;
+        const esz = @as(u64, 1) << @intCast(switch ((form >> 14) & 3) {
+            0 => @as(u32, 0),
+            1 => 1,
+            2 => 2 + ((form >> 10) & 1),
+            else => (form >> 10) & 3,
+        });
+        const total = esz * selem;
+        const words = [_]u32{
+            form | (5 << 5) | 30, // [x5]
+            form | (1 << 23) | (31 << 16) | (6 << 5) | 30, // [x6], #total
+            form | (1 << 23) | (8 << 16) | (31 << 5) | 30, // [sp], x8
+            svc,
+        };
+        if (jc.enabled and jc.simd_ok) for (words[0..3]) |w| try t.expect(vec.decode(w) != null);
+        for (&ms) |*m| {
+            @memcpy(m.at(0x10000)[0 .. 4 * words.len], std.mem.sliceAsBytes(&words));
+            m.cpu.resetCache();
+            m.cpu.flushAll();
+            try m.cpu.probe(0x40000, .read);
+            try m.cpu.probe(0x40000, .write);
+        }
+        // The page end crossed (or the page hit): both pages mapped, the
+        // second one not mapped, read only, the first one not mapped.
+        for ([_]u64{ 0x41000, 0x42000, 0x44000, 0x46000 }) |end| {
+            // In the first element, between two, in the last one, before it.
+            for ([_]u64{ 1, esz, total - @min(total - 1, 1), total }) |before| {
+                for (0..3) |odd| {
+                    var regs: c.Regs = .{};
+                    for (&regs.v) |*v| v.* = (@as(u128, r.int(u64)) << 64) | r.int(u64);
+                    regs.x[8] = r.int(u64);
+                    regs.x[5] = if (odd == 0) end - before else 0x40101;
+                    regs.x[6] = if (odd == 1) end - before else 0x40203;
+                    regs.sp = if (odd == 2) end - before else 0x40308;
+                    regs.pc = 0x10000;
+                    for (&ms) |*m| m.regs = regs;
+                    const Counts = struct { entries: u64 = 0, handbacks: u64 = 0 };
+                    var was: Counts = .{};
+                    if (jc.enabled) was = .{ .entries = jitStats(&ms[0]).entries, .handbacks = jitStats(&ms[0]).handbacks };
+                    const et = ms[0].run(100);
+                    const er = ms[1].runRef(100);
+                    errdefer std.debug.print("form {x:0>8}, op {d} at 0x{x} - {d}\n", .{ form, odd, end, before });
+                    try t.expectEqual(er, et);
+                    if (et == mach.EV_FAULT) try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].cpu.ev), std.mem.asBytes(&ms[1].cpu.ev)));
+                    try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+                    try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+                    try t.expect(std.mem.eql(u8, ms[0].mem[0..@intCast(ms[0].next)], ms[1].mem[0..@intCast(ms[1].next)]));
+                    if (before < total or end == 0x46000) {
+                        // The interpreter's outcome is the one meant.
+                        const faults = end == 0x42000 or end == 0x46000 or (end == 0x44000 and !load);
+                        try t.expectEqual(@as(u32, if (faults) mach.EV_FAULT else mach.EV_SYSCALL), er);
+                    }
+                    if (jc.enabled and jc.simd_ok and jc.table_ok) {
+                        const st = jitStats(&ms[0]);
+                        try t.expect(st.entries > was.entries);
+                        // Loads run on across a page end; stores and faults
+                        // are handed back.
+                        const back = st.handbacks > was.handbacks;
+                        if (er == mach.EV_FAULT or (!load and before < total)) try t.expect(back) else if (load) try t.expect(!back);
+                    }
+                }
+            }
+        }
+    }
+}
+
 test "a64 jit: a vector load's TLB fill that evicts a hoisted base's entry leaves the loop exact" {
     // ldr x1, [x20] has a loop-invariant base, checked once before the loop
     // (l_hoist); ldr q0, [x21] moves a page per pass, and its middle page
@@ -2783,6 +3388,46 @@ test "a64 jit: scalar fused FMADD at FP level 1: overflow, underflow, inexact ze
     }
 }
 
+test "a64 jit: scalar FADD, FSUB and FSQRT at FP level 1 hand back only what is not finite" {
+    const Case = struct { n: f64, m: f64, word: u32, handback: bool };
+    const add_d = 0x1e62_2820; // fadd d0, d1, d2
+    const sub_d = 0x1e62_3820; // fsub d0, d1, d2
+    const add_s = 0x1e22_2820; // fadd s0, s1, s2
+    const sub_s = 0x1e22_3820; // fsub s0, s1, s2
+    const sqrt_d = 0x1e61_c020; // fsqrt d0, d1
+    const sqrt_s = 0x1e21_c020; // fsqrt s0, s1
+    const inf = std.math.inf(f64);
+    const cases = [_]Case{
+        .{ .word = sub_d, .n = 0x1.8p-1022, .m = 0x1p-1022, .handback = false }, // subnormal, exact
+        .{ .word = sub_d, .n = 1.5, .m = 1.5, .handback = false }, // an exact zero
+        .{ .word = add_d, .n = 0x1p1022, .m = 0x1p1022, .handback = false }, // top binade
+        .{ .word = add_d, .n = 0x1p1023, .m = 0x1p1023, .handback = true }, // overflow
+        .{ .word = sub_d, .n = inf, .m = inf, .handback = true }, // a NaN
+        .{ .word = sub_s, .n = 0x1.8p-126, .m = 0x1p-126, .handback = false },
+        .{ .word = sub_s, .n = 1.5, .m = 1.5, .handback = false },
+        .{ .word = add_s, .n = 0x1p126, .m = 0x1p126, .handback = false },
+        .{ .word = add_s, .n = 0x1p127, .m = 0x1p127, .handback = true },
+        .{ .word = add_s, .n = -inf, .m = 1.0, .handback = true },
+        .{ .word = sqrt_d, .n = -0.0, .m = 0.0, .handback = false },
+        .{ .word = sqrt_d, .n = 0x1p-1070, .m = 0.0, .handback = false },
+        .{ .word = sqrt_d, .n = -1.0, .m = 0.0, .handback = true },
+        .{ .word = sqrt_s, .n = 0x1p-140, .m = 0.0, .handback = false },
+        .{ .word = sqrt_s, .n = -1.0, .m = 0.0, .handback = true },
+    };
+    const S = struct {
+        var x: Case = undefined;
+        fn set(m: *Machine) void {
+            const dbl = x.word & (1 << 22) != 0;
+            m.regs.v[1] = if (dbl) @as(u64, @bitCast(x.n)) else @as(u32, @bitCast(@as(f32, @floatCast(x.n))));
+            m.regs.v[2] = if (dbl) @as(u64, @bitCast(x.m)) else @as(u32, @bitCast(@as(f32, @floatCast(x.m))));
+        }
+    };
+    for (cases) |x| {
+        S.x = x;
+        try fpLevelCase(&.{ x.word, svc }, c.FPSR_IXC, 1, x.handback, &S.set);
+    }
+}
+
 fn blockAt(m: *Machine, pc: u64) ?*kwemu.Block {
     for (m.cpu.blocks()) |*blk| if (blk.pc == pc and blk.n != 0) return blk;
     return null;
@@ -3206,6 +3851,109 @@ test "a64 jit: FP self-loops over strided loads and stores match the interpreter
     if (jc.enabled and jc.simd_ok) try t.expect(levels[1] and levels[2]);
 }
 
+/// `n` runs of `words` with x5 = va on the JIT and the reference: the same
+/// end state each time. Returns the hand-backs.
+fn spanRuns(ms: *[2]Machine, va: u64, n: usize) !u64 {
+    const was = if (jc.enabled) jitStats(&ms[0]).handbacks else 0;
+    for (0..n) |i| {
+        for (ms) |*m| {
+            m.regs.pc = 0x10000;
+            m.regs.x[5] = va;
+            m.regs.x[0] = 6;
+            m.regs.x[1] = i;
+            m.regs.x[2] = ~i;
+        }
+        try t.expectEqual(@as(u32, mach.EV_SYSCALL), ms[0].run(1000));
+        try t.expectEqual(@as(u32, mach.EV_SYSCALL), ms[1].runRef(1000));
+        try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+        try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+    }
+    try t.expect(std.mem.eql(u8, ms[0].mem[0..@intCast(ms[0].next)], ms[1].mem[0..@intCast(ms[1].next)]));
+    return if (jc.enabled) jitStats(&ms[0]).handbacks - was else 0;
+}
+
+test "a64 jit: a block whose shared TLB check keeps crossing a page end is compiled again with a check for each access" {
+    const progs = [_][]const u32{
+        // A cluster of a block.
+        &.{
+            0xf900_00a1, // str x1, [x5]
+            0xf900_08a2, // str x2, [x5, #16]
+            0xf940_00a3, // ldr x3, [x5]
+            0xf940_08a4, // ldr x4, [x5, #16]
+            svc,
+        },
+        // A self-loop's preheader.
+        &.{
+            0xf940_00a3, // ldr x3, [x5]
+            0xf940_08a4, // ldr x4, [x5, #16]
+            0x8b03_00c6, // add x6, x6, x3
+            0xf100_0400, // subs x0, x0, #1
+            0x54ff_ff81, // b.ne the first ldr
+            svc,
+        },
+        // A loop of two blocks (a region's hoisted check).
+        &.{
+            0xf940_00a3, // ldr x3, [x5]
+            0xf940_08a4, // ldr x4, [x5, #16]
+            0x1400_0001, // b the next word
+            0x8b03_00c6, // add x6, x6, x3
+            0xf100_0400, // subs x0, x0, #1
+            0x54ff_ff61, // b.ne the first ldr
+            svc,
+        },
+    };
+    for (progs) |words| {
+        var ms = [2]Machine{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.code(0x10000, words);
+            m.mapData(0x40000, 2);
+        }
+        if (jc.enabled) {
+            // Other blocks' young marks or live caps keep every entry of the
+            // set: the checks stay as they are, and nothing is compiled again.
+            const set = jc.fpCapSet(ms[0].cpu, 0x10000);
+            for ([_]jc.FpCap{
+                .{ .key = ~@as(u64, 0x7000_0000), .until = 0, .level = 2, .backoff = 0, .narrow = 1 },
+                .{ .key = ~@as(u64, 0x7000_0000), .until = 999, .level = 1, .backoff = 0 },
+            }) |other| {
+                _ = try spanRuns(&ms, 0x40100, 8);
+                const was = jitStats(&ms[0]).compiles;
+                for (set) |*cap| cap.* = other;
+                try t.expect(try spanRuns(&ms, 0x40ff0, 3 * jc.span_miss_limit) >= 3 * jc.span_miss_limit);
+                try t.expectEqual(was, jitStats(&ms[0]).compiles);
+                for (set) |cap| try t.expectEqual(other.key, cap.key);
+            }
+            // One entry with an old mark is enough, next to live caps.
+            set[2] = .{ .key = ~@as(u64, 0x7000_0000), .until = 0, .level = 2, .backoff = 0, .narrow = 1 };
+            ms[0].cpu.icount += 1 << 32;
+            ms[1].cpu.icount += 1 << 32;
+        }
+        // Within a page nothing is handed back once the TLB is filled.
+        _ = try spanRuns(&ms, 0x40100, 4);
+        const in_page = try spanRuns(&ms, 0x40100, 300);
+        if (jc.enabled) try t.expectEqual(@as(u64, 0), in_page);
+        // One access on each side of the page end.
+        const crossing = try spanRuns(&ms, 0x40ff0, 2 * jc.span_miss_limit);
+        const compiles = if (jc.enabled) jitStats(&ms[0]).compiles else 0;
+        const after = try spanRuns(&ms, 0x40ff0, 600);
+        if (jc.enabled) {
+            errdefer std.debug.print("{d} words: {d} hand-backs, then {d}\n", .{ words.len, crossing, after });
+            try t.expect(crossing >= jc.span_miss_limit and crossing < 2 * jc.span_miss_limit);
+            try t.expect(jc.narrowChecks(ms[0].cpu, 0x10000));
+            try t.expectEqual(@as(u64, 0), after);
+            try t.expectEqual(compiles, jitStats(&ms[0]).compiles);
+        }
+        // An access that crosses the end itself is still handed back, and
+        // compiles nothing again.
+        const own = try spanRuns(&ms, 0x40ffc, 2 * jc.span_miss_limit);
+        if (jc.enabled) {
+            try t.expect(own >= 2 * jc.span_miss_limit);
+            try t.expectEqual(compiles, jitStats(&ms[0]).compiles);
+        }
+    }
+}
+
 /// A loop of 4 passes over x20 + 8 * x2 whose op 0, the load, is a window
 /// site and whose FADD is behind the FP entry check.
 const short_fp_loop = [_]u32{
@@ -3226,7 +3974,7 @@ test "a64 jit: failed FP entry checks at a short loop's window site do not count
     m.code(0x10000, &short_fp_loop);
     m.mapData(0x40000, 24);
     // Count 4 passes per entry before the compile: no windows, op 0 is a
-    // window site (State.iv_sites).
+    // window site (PoolEntry.iv_sites).
     m.cpu.priv.jit.threshold = 100;
     var page: u64 = 0;
     for (0..12) |_| {
@@ -3295,9 +4043,10 @@ test "a64 jit: page-window hand-backs do not lower a module's FP level, and FP a
                 std.mem.writeInt(u64, m.at(0x40000 + apart + 8 * i)[0..8], @as(u64, @bitCast(@as(f64, @floatFromInt(i)) * 0.25 + 1.0)), .little);
             }
         }
-        // 200 entries of 900 passes; with fp_fails every third one enters
-        // with FPSR.IXC clear, so its FP entry check fails.
-        for (0..200) |e| {
+        // Entries of 900 passes; with fp_fails every third one enters with
+        // FPSR.IXC clear, so its FP entry check fails, often enough to step
+        // down once.
+        for (0..if (fp_fails) 4 * jc.fp_miss_limit else 200) |e| {
             for (&ms) |*m| {
                 m.regs.pc = 0x10000;
                 m.regs.x[0] = 900;
