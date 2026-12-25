@@ -1843,9 +1843,6 @@ export class HttpBase implements DiskBase {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// A read-only disk straight from a base (no overlay): a distro image.
-
 /** A read-only HTTP image split into fixed-size files, with a possibly shorter last file. */
 export class HttpPartsBase implements DiskBase {
 	readonly size: number;
@@ -1898,6 +1895,9 @@ export class HttpPartsBase implements DiskBase {
 		return out;
 	}
 }
+
+// ---------------------------------------------------------------------------
+// A read-only disk straight from a base (no overlay): a distro image.
 
 /**
  * A read-only BlockDevice that reads a DiskBase (e.g. an HttpBase) with no
