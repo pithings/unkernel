@@ -122,6 +122,9 @@ pub const Ext = struct {
     // Region-wide loop-invariant hoist state (set once by beginRegion)
     rg_hoist: [n_hoist_slots]RgHoist = @splat(.{}),
     n_rg_hoist: u8 = 0,
+    /// Bit m: member m (0: a module's only block) shares no TLB check over
+    /// more than one access's bytes (`jc.spanHandBack`).
+    narrow: u16 = 0,
     rg_in_loop: u16 = 0, // bit m = member m is in a region CFG loop
     // Self-loop page windows (set by loopPreheader, read by loopHead)
     iv: [max_iv]IvGroup = @splat(.{}),
@@ -325,7 +328,10 @@ fn emitAddr(e: *Emit, o: Op, at: At, tlb_off: u64, size: u64, is_reg: bool, wb: 
                 vaImm(e, o.b, @bitCast(lo));
             }
             const chk_off: u64 = if (p.is_write) jc.tlb_w_off else jc.tlb_r_off;
-            e.tlbCheck(at.k, at.pc, chk_off, @as(u64, span) + 1);
+            if (p.is_const or narrow(e, if (e.rg) |rg| rg.cur else 0))
+                e.tlbCheck(at.k, at.pc, chk_off, @as(u64, span) + 1)
+            else
+                e.tlbCheckSpan(at.k, at.pc, chk_off, @as(u64, span) + 1);
             const l_base: u32 = cm.l_mem + 1 + @as(u32, p.slot);
             if (e.mem32) e.op(W.i64_ext_u);
             e.tee(l_base);
@@ -364,7 +370,7 @@ fn emitAddr(e: *Emit, o: Op, at: At, tlb_off: u64, size: u64, is_reg: bool, wb: 
                 vaImm(e, h.reg, @bitCast(h.min_off));
             }
             const chk_off: u64 = if (h.is_write) jc.tlb_w_off else jc.tlb_r_off;
-            e.tlbCheck(at.k, at.pc, chk_off, @as(u64, h.span) + 1);
+            e.tlbCheckSpan(at.k, at.pc, chk_off, @as(u64, h.span) + 1);
             if (e.mem32) e.op(W.i64_ext_u);
             e.set(l_base);
             e.get(l_g);
@@ -850,6 +856,19 @@ const Tmp = struct {
     },
 };
 
+/// Before anything of a module is emitted.
+pub fn beginModule(e: *Emit, cpu: *kwemu.Cpu, b: *const kwemu.Block, rg: ?*const jc.Region) void {
+    e.x.mem.narrow = 0;
+    for (0..if (rg) |r| r.n else 1) |m| {
+        const pc = if (rg) |r| r.block(m).pc else b.pc;
+        if (jc.narrowChecks(cpu, pc)) e.x.mem.narrow |= @as(u16, 1) << @intCast(m);
+    }
+}
+
+fn narrow(e: *const Emit, m: usize) bool {
+    return e.x.mem.narrow >> @intCast(m) & 1 != 0;
+}
+
 /// Region-level loop-invariant TLB hoisting planner (called once before
 /// `emitMembers` for v1 regions). Finds up to 4 region-invariant base registers
 /// (never written anywhere in the region, with no generic calls in the region)
@@ -908,7 +927,7 @@ pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, region_use: 
     var n_cand: usize = 0;
 
     for (0..n_m) |m| {
-        if (in_loop_mask & (@as(u16, 1) << @intCast(m)) == 0) continue;
+        if (in_loop_mask & (@as(u16, 1) << @intCast(m)) == 0 or narrow(e, m)) continue;
         const blk = rg.block(m);
         const all = jit.ops(cpu, blk);
         var u: usize = 0;
@@ -996,7 +1015,7 @@ pub fn loopPreheader(e: *Emit, b: *const kwemu.Block, o: []const Op) void {
 
 fn invHoist(e: *Emit, b: *const kwemu.Block, o: []const Op) void {
     const n = @min(o.len, max_plan_ops);
-    if (n == 0) return;
+    if (n == 0 or narrow(e, if (e.rg) |rg| rg.cur else 0)) return;
     const base_slot: usize = e.x.mem.n_rg_hoist;
     if (base_slot >= n_hoist_slots) return;
 
@@ -1109,7 +1128,7 @@ fn invHoist(e: *Emit, b: *const kwemu.Block, o: []const Op) void {
         } else {
             vaImm(e, c.reg, @bitCast(c.min_off));
             const span: u64 = @intCast(c.max_off - c.min_off);
-            e.tlbCheck(0, b.pc, if (c.is_write) jc.tlb_w_off else jc.tlb_r_off, span + 1);
+            e.tlbCheckSpan(0, b.pc, if (c.is_write) jc.tlb_w_off else jc.tlb_r_off, span + 1);
         }
         if (e.mem32) e.op(W.i64_ext_u);
         e.set(l_base);
@@ -1556,9 +1575,10 @@ fn planMember(e: *Emit, o: []const Op, skip_mask: u64) void {
     const n = @min(o.len, max_plan_ops);
     if (n == 0) return;
 
+    const own = narrow(e, if (e.rg) |rg| rg.cur else 0);
     // Check if this member is in a region loop with region-hoisted bases
     const use_rg_hoist = blk: {
-        if (ext.n_rg_hoist == 0) break :blk false;
+        if (ext.n_rg_hoist == 0 or own) break :blk false;
         const rg = e.rg orelse break :blk false;
         break :blk (ext.rg_in_loop & (@as(u16, 1) << @intCast(rg.cur))) != 0;
     };
@@ -1701,6 +1721,7 @@ fn planMember(e: *Emit, o: []const Op, skip_mask: u64) void {
                 const lo = @min(c.min_off, nd.eff_off);
                 const hi = @max(c.max_off, end_off);
                 const span = hi - lo;
+                if (own and (lo != c.min_off or hi != c.max_off)) continue;
                 if (nd.seg == c.seg) {
                     if (span > max_span_seg) continue;
                 } else {

@@ -126,6 +126,9 @@ pub const EmitExt = struct {
     /// The current member starts with the check of `fp_level` (`fpEntry`):
     /// its FP ops may assume it.
     fp_checked: bool = false,
+    /// ... and an FP op whose result fails its check calls the interpreter
+    /// (jitcore.zig `fpHandBack` marked the block) instead of handing back.
+    fp_calls: bool = false,
     alu: alu.Ext = .{},
     alu_rg: alu.RgExt = .{},
     bits: bits.Ext = .{},
@@ -195,6 +198,8 @@ pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bo
         reload(e);
         e.x.stale = false;
     }
+    if (e.x.fp_checked and !e.x.stale) vec.segBefore(e, at);
+    defer vec.segAfter(e, at);
     switch (family(o.h)) {
         .alu => alu.emit(e, o, at),
         .bits => bits.emit(e, o, at),
@@ -225,6 +230,7 @@ fn xzrLoad(o: Op) ?Op {
 /// generic.zig translates; UDF and unallocated space) are handed back
 /// without the call.
 fn generic(e: *Emit, o: Op, at: At) void {
+    std.debug.assert(!e.x.vec.seg.on); // (`vec.segClass`: a segment runs no op that cannot be run again)
     if (alwaysTraps(o.aux())) return e.handBack(at.k, at.pc);
     const u = e.use.?.*;
     if (!e.x.stale) spill(e, u);
@@ -301,10 +307,18 @@ pub fn slots(b: *const Block) u32 {
 
 pub const nextPc = O.nextPc;
 
+/// The core's hook in `Emit.handBack`: from inside an FP check segment the
+/// segment's first op is handed back.
+pub const handBackStart = vec.segHandBack;
+
 pub fn blockUse(o: []const Op) Use {
     var u: Use = .{};
     for (o) |x| u.add(usage(x));
     return u;
+}
+
+pub fn beginModule(e: *Emit, cpu: *Cpu, b: *const Block, rg: ?*const jc.Region) void {
+    mem.beginModule(e, cpu, b, rg);
 }
 
 pub fn beginRegion(e: *Emit, cpu: *Cpu, rg: *const jc.Region, use: Use) void {
@@ -405,6 +419,7 @@ pub fn fpEntry(e: *Emit, b: *const Block, o: []const Op) void {
     } else return;
     const flags: u64 = if (e.x.fp_level == 2) c.FPSR_CUMULATIVE else c.FPSR_IXC;
     e.x.fp_checked = true;
+    e.x.fp_calls = e.table and jc.fpCalls(e.cpu(), b.pc);
     e.get(jc.l_x);
     e.addr();
     e.mem(W.i64_load, 2, gen.fpcr_off);
@@ -413,20 +428,21 @@ pub fn fpEntry(e: *Emit, b: *const Block, o: []const Op) void {
     e.k64(flags << 32);
     e.op(W.i64_ne);
     e.open(W.@"if", W.void_t);
-    fpFail(e);
+    fpFail(e, jc.fp_fail_entry);
     e.handBack(0, b.pc);
     e.close();
     if (e.x.fp_level == 1) vec.fpConsts(e, o);
 }
 
 /// A failed FP guard that hands its op back (`fpEntry`, the ops of a checked
-/// member) counts against the module, so a module whose guards keep failing
-/// is compiled again one level lower, down to level 0, which keeps each op's
-/// own guard with its inline cold path.
-pub fn fpFail(e: *Emit) void {
+/// member) counts against the module (`jc.fpHandBack`): one whose entry
+/// checks keep failing is compiled again one level lower, down to level 0,
+/// which keeps each op's own guard with its inline cold path; one whose
+/// results do, with calls of the interpreter for them (`fp_calls`).
+pub fn fpFail(e: *Emit, what: i32) void {
     e.get(jc.l_cpu);
     e.addr();
-    e.k32(1);
+    e.k32(what);
     e.mem(W.i32_store, 2, jc.jit_off + @offsetOf(jc.State, "fp_flag"));
 }
 

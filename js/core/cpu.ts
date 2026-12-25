@@ -66,7 +66,7 @@ export interface CpuInit {
 	/** The idle task (kw_secondary_entry's argument), unless `go` brings it. */
 	idle: bigint;
 	/**
-	 * A thread started before the kernel asks for it (Kernel.startCpu()):
+	 * A thread started before the kernel asks for it (Kernel.prestartCpus()):
 	 * it instantiates the module, then waits until [0] is 1 (wasm_cpu_start)
 	 * and takes the idle task from the BigInt64 at [1] (bytes 8..15). One
 	 * that fails before then sets [0] to 2 (compareExchange, as the host).

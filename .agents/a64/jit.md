@@ -28,13 +28,13 @@ What is translated:
 | `branch.zig` | side exits, terminators, b_f/bl_f, br/blr, goto; the region hooks `selfLoop`, `targets`, `memberTail`, `indirect` |
 | `generic.zig` | frequent `generic` ops inline: FP/general moves, MOVI, DUP, UMOV, INS, vector logic, MRS of FPCR/FPSR/NZCV/DCZID, FCMP, scalar FP arithmetic and conversions with fast paths, loads into XZR, SVC |
 | `atomic.zig` | exclusives, LDAR/STLR, LSE LD<op>/SWP/CAS, CLREX, barriers, DC ZVA |
-| `vec.zig` | with SIMD: integer AdvSIMD (SDOT/UDOT included), AdvSIMD FP fast paths, permutes, LD1-4/ST1-4 (multiple structures), LD1/ST1 single lane, LD1R, V-register pairs, AES, PMULL, SHA1, SHA256, SHA512, SHA3 |
+| `vec.zig` | with SIMD: integer AdvSIMD (SDOT/UDOT included), AdvSIMD FP fast paths, permutes, LD1-4/ST1-4 (multiple structures and single lane), LD1R-LD4R, V-register pairs, AES, PMULL, SHA1, SHA256, SHA512, SHA3 |
 | `crc.zig` | CRC32B/H/W/X, CRC32CB/CH/CW/CX |
 | `emit.zig` | the core's hooks, family dispatch, `generic` calls |
 | `common.zig` | locals, slot access, `Use` helpers |
 | `kindtest.zig`, `tests.zig` | test helpers and the core's tests |
 
-The other `generic` ops (LD2-4/ST2-4 single lane and replicate, the rest of AdvSIMD
+The other `generic` ops (the rest of AdvSIMD
 (also all of it without SIMD), other system ops, exclusive pairs, CASP,
 FP off its fast path) are calls of the reference interpreter through the
 kernel's function table (Generic ops, below); a host without the table
@@ -58,9 +58,9 @@ but SVC, UDF and unallocated space) are handed back without a call.
   block end, and `noteExit` (region growth). `jc.code_syscall` (an SVC,
   the last op of its block, retired; pc past it, nothing to refund):
   `run` returns KW_EV_SYSCALL as `trapEvent` would. With chaining (kwemu.md,
-  Regions) the module that returns may be a later one that compiled code
-  entered itself: `jc.lastBlock` and `jc.lastSlot` name it, and jl counts
-  everything it ran.
+  Regions), the module that returns may have been reached by a tail call
+  or by the v1 loop in `jc.enter`. `jc.lastBlock` and `jc.lastSlot` name
+  the last block and module, and jl accounts for the whole chain.
 - Hand-back (`code < 64`): op `code` of `lastBlock` and the rest of that
   pass run through `runOps` from op k of the same decode. `run` stores 0
   into slot 32 first (compiled code writes pc there at every exit, and
@@ -86,9 +86,10 @@ pc, result code, data address, TLB entry), 8..11 region state, 12 NZCV,
 X0..X30 and SP (slot
 s: 37 + s), 69 TPIDR_EL0, 70 `l_vtmp`, 71..78 `l_u` (vec.zig scratch).
 Without SIMD the V halves follow as i64 (79..142, slot 36 + j: 79 + j);
-with SIMD a v128 group (79..110 V0..V31, 111..118 `l_q`, 119..121 `l_fpk`) and an i32 group
-(122..137 `l_w`), then a second i64 group (138..146 `l_iv`: a self-loop's
-page windows, Memory). A module declares locals only up to the highest index
+with SIMD a v128 group (79..110 V0..V31, 111..118 `l_q`, 119..121 `l_fpk`, 122..143 `l_seg`: FP
+check segments) and an i32 group
+(144..159 `l_w`), then a second i64 group (160..168 `l_iv`: a self-loop's
+page windows, Memory; 169..174 `l_segx`: FP check segments). A module declares locals only up to the highest index
 its code uses (each group's count is a padded LEB patched after the body;
 a group needed after another makes that one full), which is why the rare
 ones are last.
@@ -141,7 +142,9 @@ What `emit` may do, with the core's `Emit` (jitcore.zig):
   address for a memory32 kernel), `e.open(kind, type)`/`e.close()`,
   opcodes in `jc.W`.
 - Hand back: `e.handBack(at.k, at.pc)` leaves before the op (the
-  interpreter runs it), so emit it before the op has written anything.
+  interpreter runs it), so emit it before the op has written anything. In
+  an FP check segment (below) it puts the registers back and names the
+  segment's first op; `State.miss_op` keeps `at.k`.
 - Memory: address in `cm.l_va`, then `e.tlbCheck(at.k, at.pc,
   jc.tlb_r_off or jc.tlb_w_off, size)` leaves the host address on the
   stack or hands the op back on a miss (unmapped, straddling the page end,
@@ -295,7 +298,7 @@ guest, where CPU 0's `kw_cpu` lies above 2 GiB: `cb-nbody` +6%, `chol`
   2^64), an STP Q whose 32 bytes cross a page end, and stores into a
   page holding decoded code (the interpreter stores and tracks them).
 - Except loads into V registers (LDR B/H/S/D/Q in every addressing mode,
-  LDP Q here; LDP S/D/Q, LD1-4 and LD1 one lane/LD1R in vec.zig; a
+  LDP Q here; LDP S/D/Q, LD1-4 (also one lane) and LD1R-LD4R in vec.zig; a
   literal within its page and a load whose base the member computes from
   constants keep a plain `tlbCheck`: `vCheck`, `planMember`): on the
   miss `tlbCheckSplit` calls `Cpu.jitLoadSplit` (through env.table; 4 i64
@@ -334,7 +337,21 @@ call in it) are checked once outside the loop into `l_hoist`: before a
 self-loop's `loop` (`loopPreheader`, 128-byte span) and, in a v1
 region, on the first pass through a region loop (`beginRegion`, a bit
 in `l_g` per slot). A cluster or hoisted span that crosses a page end
-misses on every pass, also when each access alone would not.
+misses on every pass, also when each access alone would not, and the
+interpreter runs the rest of the block. `tlbCheckSpan` flags such a miss
+(`State.span_flag`); once the interpreter ran 2^14 instructions after
+them in one module within 2^24 (`jc.spanHandBack`, `span_insns_limit`)
+the block that made the last one is marked (`FpCap.narrow`, in the
+`fp_cap` table) and the module compiled again at the start of the next
+`run` with the same members (`fpRelevel`): a check in that block then
+covers one access's bytes only (`Ext.narrow`; accesses inside another's
+bytes still share it), and nothing in it is hoisted. That costs every
+pass, so a block that crosses only now and then is left alone. (Against
+no marks at all, on 1 CPU: Geekbench's Structure from Motion 7% and
+Asset Compression 4% faster, Text Processing 2% slower, 2026-12-25.) A
+mark takes no entry of its set (4 ways) that has another block's live
+cap or a mark younger than 2^32 instructions (`fp_mark_hold`), and gives
+way to another block's cap only when no other entry of the set can.
 
 **Page windows** (`ivPlan`, `loopHead`, `fillExit`; with SIMD, not in
 v2). In a self-loop, accesses before the first side exit whose address
@@ -504,31 +521,75 @@ because a factor or the dividend is zero, scalar fused FMADD also an exact
 cancellation as in `fmaFused`), at
 level 2 that it is no NaN (Arm's payload); scalar FADD to FSQRT keep
 `fpDomain`'s V-register form and fused FMADD `fmaFused`'s, without their
-FPCR/FPSR test and cold paths. Anything else hands the op back. The
+FPCR/FPSR test and cold paths. Anything else hands the op back, or, in a
+block whose results failed often (Calls, below), calls the interpreter. The
 vector forms test all of it in one mask without a branch on zero lanes
 (`noFlagMask`): Geekbench's Object Remover squares pixel differences that
 are zero at random, and with such a branch its loop ran 1.3 times slower at
 level 1 than at level 0. Its constants are locals (`cm.l_fpk`, `fpConsts`), since
 a `v128.const` takes 18 bytes and larger code leaves loops of several
-blocks split over modules. A run of grouped .4s ops
+blocks split over modules; the branch tests the mask's `bitmask`
+(`notAllLanes`), fewer instructions than `all_true` on x86-64. A run of grouped .4s ops
 (`emitFpRun`) in such a member skips its FPCR and FPSR.IXC test. FPSR is
-exact at every point: nothing is deferred.
+exact at every exit: a check segment (next) leaves its flags to its end, and
+no exit from inside one keeps what it did.
+
+**FP check segments** (vec.zig `Seg`, `segBefore`, `segAfter`). In a checked
+member, three or more .4s FADD, FSUB, FMUL, FMLA or FMLS (Q = 1, by element
+too), with nothing between them but loads into V registers and ALU ops
+without NZCV, test their results once, after the last one. Until then only V
+and X registers change. Those that the segment reads and then overwrites
+(any X it writes) are copied to locals first (up to 20 V and 6 X, else it
+ends earlier); a failed test, a fault or a TLB miss puts them back and hands
+the segment's first op back, so the interpreter runs all of it, with exact
+FPSR, NaNs and fault state. The budget, polls, side exits, stores, flags and
+interpreter calls are never inside one. The test rejects some results that
+each op's own passes (tiny factors) and passes others (an exact zero of a
+sum), both exactly:
+
+- Level 1: each factor lane is zero or at least 2^-51 in magnitude, so that
+  products and their sums are multiples of 2^-149 and a tiny result is exact
+  (no UFC); and each result is finite. An infinity or a NaN goes on into the
+  result of an op that takes it as a whole operand, so only results that no
+  later op of the segment takes so are tested.
+- Level 2: no such result is a NaN.
+
+A failure counts as an op's result does (Calls, below), and a block marked
+for it has no segments, only the per-op checks. A load into V registers that
+misses the TLB runs on and shares no check (Memory), so only a fault or the
+miss of a constant address leaves from inside: it counts for its own access
+(`jc.missedOp`, `ivHandBack`), while `run` resumes at the segment's first
+op, and a shared check across a page end (`spanHandBack`) is never inside
+one. Without segments the checks took 55% of the time of Geekbench's
+Background Blur and 31% of Structure from Motion's, about 14 x86
+instructions per op (2026-12-24).
 
 A module's level follows what the guest does:
 
-- **Down.** Each failure counts against the module (`fpFail`,
-  `jc.fpHandBack`). At 256 within 2^24 instructions that the CPU retired
-  (`fp_miss_limit`, `fp_window_shift`) the module is compiled again one
-  level lower at the start of the next `run`, down to level 0, where every
+- Each failure counts against the module (`fpFail`, `jc.fpHandBack`). At
+  256 within 2^24 instructions that the CPU retired (`fp_miss_limit`,
+  `fp_window_shift`) the module is compiled again at the start of the next
+  `run`, in one of two ways by what failed last.
+- **Calls.** An op's result: the block is marked (`FpCap.calls`) and the
+  module keeps its level (or takes a higher one that the FP state allows by
+  then). The marked block's ops call the interpreter for a result that fails
+  its check (`Ext.fp_calls`, `checkFailed`) and run on, each op with its own. A lower level would
+  not help: level 1 rejects every result that level 2 does (a NaN), and
+  level 0 calls the interpreter for them too. A block is marked once, so
+  this costs one compile per block (Ray Tracer's ray and box tests make a
+  NaN of infinity times zero). If other blocks' marks and caps hold its
+  set, or the host has no table, the module goes down instead.
+- **Down.** The FP state at a member's entry: the module is compiled one
+  level lower, down to level 0, where every
   op keeps its own guard and inline cold path. Rarer failures and short
   bursts (a new thread, whose FPSR is clear) lower nothing: compiling
   again costs more, as the engine runs a new module in its slow tier at
   first. The module keeps its members (`fpRelevel`): freed blocks would
   gather into other regions once each is hot again.
 - **Caps.** Lowering caps the level of the module's blocks (`jc.fpCap`,
-  `State.fp_cap`: 1024 pcs per CPU, direct-mapped) for 2^28 instructions.
+  `State.fp_cap`: 1024 pcs per CPU, 4 ways) for 2^28 instructions.
   A block that fails again soon after its cap ran out is capped four times
-  as long, up to 2^40 (`fpLower`), so values that always fail cost a
+  as long, up to 2^40 (`fpLower`), so entry checks that always fail cost a
   number of compiles that grows with the logarithm of the running time.
   A module keeps the end of its blocks' caps (`PoolEntry.fp_hold`), so an
   evicted cap does not let it be raised early.
@@ -693,11 +754,11 @@ exactly that meaning.
   TBL/TBX: `i8x16.swizzle` per table register on the index minus 16 j
   (swizzle gives 0 from 16 on, TBL's rule), TBX a bitselect.
 - **Loads and stores.** LD1-4/ST1-4 (multiple structures, 1-4 registers),
-  LD1/ST1 (one lane), LD1R, LDP/STP/LDNP/STNP of S, D and Q: one TLB check
+  LD1-4/ST1-4 (one lane), LD1R-LD4R, LDP/STP/LDNP/STNP of S, D and Q: one TLB check
   over the whole access (else handed back; a load runs on after a miss
   unless it faults, Memory), then v128 loads and stores
-  (with byte shuffles for LD2-4/ST2-4), writeback last. LD2-4/ST2-4 single
-  lane and replicate are calls.
+  (with byte shuffles for LD2-4/ST2-4; one lane or splat access per
+  register for the single-structure forms), writeback last.
 - **AES.** Table lookups in `jc.AesTab` (cpu-relative, filled from core.aes
   by `jitcore.init`). AESE/AESD do AddRoundKey and leave the state pending
   in a v128 scratch (`vec.Ext`); if the next op is AESMC (AESIMC) of that
