@@ -3699,6 +3699,25 @@ console.log(r.stdout + r.stderr);
 		assert.deepEqual((await vm.snapshot()).devices.vsock?.mounts?.mounts.map((m) => m.path), ["/mnt/m"]);
 	});
 
+	test("worker mode: mount() during a plain snapshot() waits for it: the snapshot has no mount the guest would find dead",
+		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+		const vm = await boot(t, { worker: true, log: () => {} });
+		assert.ok(vm instanceof sdk.WorkerKernel);
+		await vm.exec("true");
+		const saved = vm.snapshot();
+		const mounting = vm.mount("/mnt/m", new MemoryFs({ "m.txt": "memory\n" }));
+		assert.equal(vm.mounts.size, 0, "not started: the worker takes this snapshot as one without mounts");
+		const snap = await saved;
+		assert.equal(snap.devices.vsock?.mounts, undefined);
+		await mounting;
+		assert.equal((await vm.exec("cat", ["/mnt/m/m.txt"])).stdout, "memory\n");
+		await vm.stop({ reason: "test" });
+		const vm2 = await boot(t, { worker: true, log: () => {}, restore: snap });
+		assert.ok(vm2 instanceof sdk.WorkerKernel);
+		assert.equal(await guest9p(vm2), "");
+		await vm2.stop({ reason: "test" });
+	});
+
 	test("worker mode: snapshot({ commit }) with a host file system mounted is not failed by packets the host sends on other connections",
 		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
 		const mounts = () => ({ "/mnt/m": new MemoryFs({ "m.txt": "memory\n" }) });

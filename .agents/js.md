@@ -649,6 +649,9 @@ parts that are easy to get wrong.
   `commit` or `hold` of the caller's makes its own (a commit that keeps
   the snapshot, a hold that answers "stop" for `stop` and "continue"
   otherwise, `dropCaches` as for a plain snapshot) and posts `snapshot`.
+  Whether anything is mounted is looked at once, when the snapshot is
+  asked for: a `mount()` meanwhile waits (above), or the snapshot would have
+  the guest's side of the mount only.
   The owner saves the mounts in `#commitHeld()`, while the kernel waits at its
   consistent point: the guest's side is quiet there, and the owner's is
   unless a request is unanswered (`MountTable.snapshotBusy()`) or a packet
