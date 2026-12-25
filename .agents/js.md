@@ -1310,7 +1310,10 @@ parts that are easy to get wrong.
   at CID 2, behind `vm.vsock`.
 - Credit: each connection advertises `bufferSize` (256 KiB default) and
   counts as consumed only what the reader took from `readable` (pull
-  stream, highWaterMark 0). CREDIT_UPDATE goes out when the guest's view
+  stream, highWaterMark 0), or what an internal `directVsockConnection()`
+  consumer (the 9p server) took in `onData` while unpaused (pausing holds
+  unread chunks in `#rx` for backpressure; synchronous replies piggyback
+  the updated `fwd_cnt`). CREDIT_UPDATE goes out when the guest's view
   of free space falls below half of the guest's window, which is the
   smaller of `bufferSize` and the guest's `buf_alloc` (Linux caps sends to
   its own buffer and never asks; measuring against `bufferSize` alone
@@ -1325,8 +1328,11 @@ parts that are easy to get wrong.
   and waits up to 8 s (`VSOCK_CLOSE_TIMEOUT`) for the guest's RST, then
   resets. The guest sees a host RST as EOF on reads and EPIPE on writes; a
   refused guest connect is ECONNRESET.
-- User callbacks run from a microtask, never inside the kernel's import.
-  Packets from the guest are copies.
+- Public listener callbacks run from a microtask, never inside the
+  kernel's import. The internal 9p server attaches via
+  `directVsockConnection()` and dispatches synchronous `Fs` calls inside
+  `wasm_driver_vsock_send` (catching all handler and log errors so nothing
+  throws into the import). Packets from the guest are copies.
 - Do not feed a throughput test from busybox `head -c`: it copies a byte
   at a time (~22 MiB/s by itself).
 - Test: `test/api.test.ts` (inline and worker) with
