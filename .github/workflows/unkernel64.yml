@@ -1,0 +1,175 @@
+# Build and publish the wasm64 (memory64) reference kernel — the artifact the
+# Release workflow compiles but never publishes: the releases ship only the
+# 32-bit lowered build (vmlinux32.wasm, bundled into unkernel.wasm /
+# unkernel-up.wasm / unkernel-smp.wasm), while the wasm64 vmlinux
+# (vendor/build/kernel/vmlinux, the kernel's native memory type) is left in
+# the build directory. Hosts whose engines support memory64 (Chrome/Chromium
+# >= 137, Node >= 24, Electron >= 45) can run the wasm64 bundle directly; the
+# lowered build stays the fallback for everything else.
+#
+# Runs by hand (Actions > unkernel64 > Run workflow):
+#   unkernel_ref   the branch or v* tag to build (default: main)
+#   with_distros   also build the alpine and debian erofs images and the
+#                  distros.json index (guest/build.sh distro, then index).
+#                  The images add significant runner time, so this is off by
+#                  default. The index is computed against the standard
+#                  (lowered) base bundle that `kernel/build.sh base` produces,
+#                  the same one the Release workflow's distros.json names.
+#
+# Every build step is the Release workflow's own (the same action pins, apt
+# list, KW_RELEASE=1 and kernel/build.sh targets), with KW_SMP=0 so only the
+# UP kernel is built. The bundle is UP-only: --smp pairs an UP and an SMP
+# kernel of one tree and requires the same memory index type, so a wasm64 UP
+# kernel cannot carry the SMP patch. Guest RAM stays below 4 GiB by the
+# kernel's design in both builds; this publishes the wasm64 artifact, it does
+# not raise that limit.
+#
+# Before upload the module is compiled on the runner and its target_features
+# custom section is asserted to contain memory64, and meta.json records the
+# built ref, the size, the sha256 and the memory64 flag.
+
+name: unkernel64
+
+on:
+  workflow_dispatch:
+    inputs:
+      unkernel_ref:
+        description: The branch or v* tag to build
+        required: true
+        default: main
+      with_distros:
+        description: Also build the alpine and debian erofs images and distros.json (slow)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unkernel64-${{ inputs.unkernel_ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build the wasm64 kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      # The base build then writes base.cpio, which the bundle gets, without
+      # kwtest, abitest and kwbench.
+      KW_RELEASE: "1"
+      # The UP kernel only: the wasm64 vmlinux, no SMP build.
+      KW_SMP: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.unkernel_ref }}
+          persist-credentials: false
+
+      - name: Install clang 22 and host tools
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-22.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            clang-22 lld-22 llvm-22 cmake ninja-build flex bison bc m4 e2fsprogs patch meson pkg-config
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+
+      # 24 compiles the memory64 module fine, and bundle.mjs runs on it
+      # (it imports js/core/kpatch.ts, which Node strips the types of).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Check prerequisites
+        run: ./setup.sh --check
+
+      - name: Build the patched wasm-ld
+        run: kernel/build.sh toolchain
+
+      - name: Build the wasm64 UP kernel
+        run: |
+          kernel/build.sh kernel
+          ls -la vendor/build/kernel/
+
+      # The base initramfs pulls the busybox and the root file systems from
+      # the network, and GitHub-hosted runners saw transient 404s there, so
+      # the step is retried.
+      - name: Lower and build the base initramfs
+        run: |
+          for attempt in 1 2 3; do
+            kernel/build.sh lower && kernel/build.sh base && break
+            echo "attempt $attempt failed; retrying in 60 s"
+            sleep 60
+          done
+          test -f vendor/build/initramfs/base.cpio
+
+      - name: Build the data disk template
+        run: kernel/build.sh datadisk
+
+      - name: Bundle the wasm64 kernel
+        run: |
+          mkdir -p out
+          node kernel/tools/bundle.mjs vendor/build/kernel/vmlinux vendor/build/initramfs/base.cpio \
+            --datadisk vendor/build/disk/kwdata.kwsparse.gz \
+            --cmdline "console=hvc0 rdinit=/init" \
+            -o out/unkernel64.wasm
+
+      - name: Verify memory64 and write meta.json
+        env:
+          KW_REF: ${{ inputs.unkernel_ref }}
+        run: |
+          node <<'EOF'
+          const { readFileSync, writeFileSync } = require('node:fs');
+          const { createHash } = require('node:crypto');
+          const bytes = readFileSync('out/unkernel64.wasm');
+          const mod = new WebAssembly.Module(bytes);
+          const [features] = WebAssembly.Module.customSections(mod, 'target_features');
+          if (!features) throw new Error('the module has no target_features section');
+          const text = Buffer.from(features).toString('latin1');
+          if (!text.includes('memory64')) throw new Error('the module is not memory64: ' + JSON.stringify(text));
+          const sha256 = createHash('sha256').update(bytes).digest('hex');
+          const meta = { ref: process.env.KW_REF, size: bytes.length, sha256, memory64: true };
+          writeFileSync('out/meta.json', JSON.stringify(meta, null, 2) + '\n');
+          console.log('unkernel64.wasm', bytes.length, 'bytes, sha256', sha256, '- memory64 confirmed');
+          EOF
+
+      - name: Build the distro images and distros.json
+        if: inputs.with_distros
+        env:
+          # The erofs images are what a release attaches (distros.json names
+          # them); the ext4 twins are skipped to keep the runner time down.
+          KW_DISTRO_FORMATS: erofs
+        run: |
+          guest/build.sh distro
+          guest/build.sh index
+          mkdir -p out/distro
+          cp vendor/build/distro/*.erofs vendor/build/distro/distros.json out/distro/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unkernel64
+          if-no-files-found: error
+          path: |
+            out/unkernel64.wasm
+            out/meta.json
+            vendor/build/initramfs/base.cpio
+            vendor/build/disk/kwdata.kwsparse.gz
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.with_distros
+        with:
+          name: unkernel64-distros
+          if-no-files-found: error
+          path: out/distro
