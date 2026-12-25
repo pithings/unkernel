@@ -989,7 +989,7 @@ test("snapshots: of two FileDisks of one image at one generation, only the first
 	}
 });
 
-test("snapshots: a FileDisk takes over the sidecar lock of a process that died with it", () => {
+test("snapshots: a FileDisk takes over the sidecar lock of a process that died with it", (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kwblk-snap-"));
 	try {
 		const file = path.join(dir, "disk.img");
@@ -997,7 +997,12 @@ test("snapshots: a FileDisk takes over the sidecar lock of a process that died w
 		const d = new FileDisk(file);
 		d.snapshotSeal();
 		fs.writeFileSync(`${d.sidecar}.lock`, "");
+		// A clock that goes 100 ms on each time it is read, so the wait is short.
+		let clock = 0;
+		const now = t.mock.method(performance, "now", () => (clock += 100));
 		d.write(0, [fill(1)]);
+		now.mock.restore();
+		assert.ok(clock > 5000, "not before the lock has been there for a while");
 		assert.equal(d.gen, 1);
 		assert.equal(fs.existsSync(`${d.sidecar}.lock`), false);
 		d.close();
@@ -1043,7 +1048,9 @@ test("snapshots: of two FileDisks that wait for one stale sidecar lock, only one
 		// Worker 0 stops right before it removes the stale lock, until worker 1
 		// has passed the generation check; worker 1 stops there until worker 0
 		// is done. Each goes on after a while if the other cannot get there.
-		const flags = new Int32Array(new SharedArrayBuffer(12)); // worker 1 checked, worker 0 done, workers ready
+		// Once both have found the stale lock, their clocks jump past the wait
+		// for it; any later lock is waited for in real time.
+		const flags = new Int32Array(new SharedArrayBuffer(12)); // worker 1 checked, worker 0 done, workers at the stale lock
 		const code = `
 			const { parentPort, workerData: { url, file, sidecar, lock, flags, id } } = require("node:worker_threads");
 			const fs = require("node:fs");
@@ -1060,8 +1067,15 @@ test("snapshots: of two FileDisks that wait for one stale sidecar lock, only one
 			};
 			import(url).then(({ FileDisk }) => {
 				const disk = new FileDisk(file);
-				if (Atomics.add(flags, 2, 1) === 0) Atomics.wait(flags, 2, 1);
-				else Atomics.notify(flags, 2);
+				const now = performance.now.bind(performance);
+				let reads = 0; // the first is before the lock is tried, the second after it was found
+				performance.now = () => {
+					if (++reads === 2) {
+						if (Atomics.add(flags, 2, 1) === 0) Atomics.wait(flags, 2, 1);
+						else Atomics.notify(flags, 2);
+					}
+					return now() + (reads > 2 ? 5001 : 0);
+				};
 				let error = null;
 				try { disk.write(0, [new Uint8Array(512).fill(id + 1)]); } catch (e) { error = e.message; }
 				if (id === 0) set(1);
