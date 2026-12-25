@@ -35,7 +35,7 @@ nodeModule.enableCompileCache?.();
 const {
 	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, FakeGattCentral, FakeSerialBackend, FakeUsbBackend, KernelInstance, VirtualLeController, fakeDemoPeripheral, NetStack, bundledBoot, cliCamera, cliSound, cliSoundIn, createImageFromKwsparse, createKernelOn,
 	decodeSnapshot, directBackend, distroFetcher, domCodeToLinux, encodeSnapshot, formatProfile, frameToPpm, isCheckout,
-	moduleIsMemory64, nodeFs, nodePlatform, openDisk, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, tailscaleArgs, wispBackend,
+	moduleIsMemory64, nodeFs, nodePlatform, openDisk, prestartNodeWorker, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, tailscaleArgs, wispBackend,
 } = await import("./node/cli-imports.ts");
 
 // Next to this file, like the Node entry's (this module is an entry too, so
@@ -390,7 +390,7 @@ const t0 = performance.now();
 const cliPlatform = nodePlatform(bundledKernelUrl);
 // Start the kernel worker before patching/compiling the Wasm module so worker
 // startup overlaps smpKernelFromBundle() and WebAssembly.compile().
-let preWorker = worker && existsSync(kernelPath) ? cliPlatform.spawnWorker!() : undefined;
+const prestarted = worker && existsSync(kernelPath) ? prestartNodeWorker() : undefined;
 let module: WebAssembly.Module;
 let kernelHasErofs = false;
 try {
@@ -723,8 +723,8 @@ try {
 		profile,
 		onTailscale,
 	};
-	const workerPlatform = preWorker ? { ...cliPlatform, spawnWorker: () => { const w = preWorker; preWorker = undefined; return w ?? cliPlatform.spawnWorker!(); } } : cliPlatform;
-	vm = worker ? await createKernelOn(workerPlatform, {
+	// createKernelOn() starts one worker: it gets the one started above.
+	vm = worker ? await createKernelOn(prestarted ? { ...cliPlatform, spawnWorker: () => prestarted } : cliPlatform, {
 		...common, worker: true, disks: diskSpecsOut, net: netSpec,
 		shared: workerTransport === "messages" ? false : workerTransport === "shared" ? true : undefined,
 		transferRestore: true,

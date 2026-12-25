@@ -389,6 +389,17 @@ console.log(stdout.trim());
 		assert.equal(stdout.trim(), String(cpus));
 	});
 
+	test("CLI: a kernel worker that fails while the SMP kernel is still made from the bundle is a failed boot",
+		{ skip: !hasSmpPatch && "the kernel under test carries no SMP kernel" }, async () => {
+		const cli = fileURLToPath(new URL(process.env.UNKERNEL_DIST ? "../dist/cli.mjs" : "../js/cli.ts", import.meta.url));
+		const fail = `import { isMainThread } from "node:worker_threads"; if (!isMainThread) throw new Error("no worker today");`;
+		const r = await promisify(execFile)(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(fail)}`, cli,
+			"--distro", "none", "--cpus", "2", "--timeout", "60", ...(testKernel ? ["--kernel", testKernel] : [])], { timeout: 90_000 })
+			.then(() => ({ code: 0, stderr: "" }), (e: { code?: number; stderr?: string }) => ({ code: e.code, stderr: e.stderr ?? "" }));
+		assert.equal(r.code, 1, r.stderr);
+		assert.match(r.stderr, /\[host\] boot failed: [^\n]*no worker today/, r.stderr);
+	});
+
 	// The CLI's {suspend=FILE} stops the machine only once FILE is written, and replaces FILE
 	// as a whole: a file it cannot write leaves the guest running and the input going on.
 	test("CLI {suspend=FILE}: stops after the file is written, and runs on when it cannot be", async (t) => {
