@@ -50,6 +50,11 @@
 # archive (rdinit=/usr/bin/kwtest, abitest, kwbench, kwrec, kwcap): base-test.cpio always
 # has them, base.cpio too unless KW_RELEASE=1. Outputs go to
 # vendor/build/initramfs, or to $KW_BASE_OUT (guest/lib/env.sh).
+#
+# KW_GL=0 omits the guest GL vtest-bridge from kwbox and its profile setup.
+# KW_VK=0 and KW_VA=0 omit the guest Vulkan ICD and VA-API driver. Their
+# defaults remain enabled for the regular distro/GPU build; the base-only
+# release opts out of all three.
 set -euo pipefail
 
 . "$(dirname "$0")/../lib/env.sh"     # root, zig, dl, base_out, cc_guest, fetch_verified, need_zig
@@ -61,14 +66,16 @@ out="$base_out"
 src="$guest/base"
 mkdir -p "$out" "$dl"
 
-fetch_verified "$BUSYBOX_STATIC_URL" "$dl/$BUSYBOX_STATIC_APK" "$BUSYBOX_STATIC_SHA256"
+fetch_verified "$BUSYBOX_AARCH_URL" "$dl/$BUSYBOX_AARCH_ARCHIVE" "$BUSYBOX_AARCH_SHA256"
 stage="$out/base-root"
 rm -rf "$stage" "$out/base-apk"
 mkdir -p "$stage/bin" "$out/base-apk"
 # An apk is gzipped tar segments (signature, control, data); tar reads them
 # as one archive and warns about apk's own pax headers.
-tar -xzf "$dl/$BUSYBOX_STATIC_APK" -C "$out/base-apk" bin/busybox.static 2>/dev/null
-install -m 755 "$out/base-apk/bin/busybox.static" "$stage/bin/busybox"
+tar -xaf "$dl/$BUSYBOX_AARCH_ARCHIVE" -C "$out/base-apk" ./busybox
+install -m 755 "$out/base-apk/busybox" "$stage/bin/busybox"
+echo "stat busybox: $(stat -c %s "$stage/bin/busybox") bytes"
+
 rm -rf "$out/base-apk"
 # Every applet as a relative link in /bin, so /run/kw-lower/bin works after
 # the switch whatever the distro has in /bin. The names come from busybox's
@@ -77,10 +84,11 @@ rm -rf "$out/base-apk"
 python3 -I - "$stage/bin/busybox" > "$out/base-applets" <<'EOF'
 import re, sys
 b = open(sys.argv[1], "rb").read()
-i = b.find(b"\0[\0[[\0")
-if i < 0 or b.find(b"\0[\0[[\0", i + 1) >= 0:
+pat = b"[\0[[\0"
+i = b.find(pat)
+if i < 0 or b.find(pat, i + 1) >= 0:
     sys.exit("busybox: no unique applet name table")
-names, j = [], i + 1
+names, j = [], i
 while True:
     k = b.index(b"\0", j)
     n = b[j:k].decode("ascii", "replace")
@@ -97,6 +105,37 @@ for a in sh mount umount pivot_root chroot dd tr init sed awk mountpoint udhcpc 
 done
 while read -r a; do ln -s busybox "$stage/bin/$a"; done < "$out/base-applets"
 rm "$out/base-applets"
+
+if false; then
+	# RAF: add static wget with TLS support, in such a way base can https its own system
+	wget_dir="$out/busybox-static"
+	if [ ! -x "$wget_dir/wget" ]; then
+	  if ! sha256sum "$dl/$BUSYBOX_WGET_ARCHIVE" 2>/dev/null | grep -q "$BUSYBOX_WGET_SHA256"; then
+	    fetch_verified "$BUSYBOX_WGET_URL" "$dl/$BUSYBOX_WGET_ARCHIVE" "$BUSYBOX_WGET_SHA256"
+	  fi
+	  rm -rf "$wget_dir"
+	  mkdir -p "$wget_dir"
+	  tar -xJf "$dl/$BUSYBOX_WGET_ARCHIVE" -C "$wget_dir" ./wget
+	fi
+	# RAF: still might not exist for whatever reason, check
+	if [ ! -x "$wget_dir/wget" ]; then
+	  echo "base: archive does not contain executable ./wget" >&2
+	  exit 1
+	fi
+	# RAF: replacing already created link /bin/wget -> busybox
+	rm "$stage/bin/wget"
+	install -m 755 "$wget_dir/wget" "$stage/bin/wget"
+	echo "standalone wget: $(stat -c %s "$stage/bin/wget") bytes"
+	rm -rf "$wget_dir"
+fi
+# RAF: install an essential root CA (still missing s_client)
+cacrtdir="$stage/etc/ssl/certs"
+cacrtnme="$cacrtdir/ca-certificates.crt"
+fetch_verified "$CA_BUNDLE_URL" "$dl/$CA_BUNDLE_FILE" "$CA_BUNDLE_SHA256"
+mkdir -p "$cacrtdir"
+install -m 644 "$dl/$CA_BUNDLE_FILE" "$cacrtnme"
+ln -s certs/ca-certificates.crt "$cacrtdir/cert.pem"
+echo "CA bundle: $(stat -c %s "$cacrtnme") bytes"
 
 # Mount points and the directories /init uses.
 mkdir -p "$stage"/{dev,proc,sys,run,tmp,data,mnt,root,etc,kw/distro,kw/tmp,kw/lib,usr/bin,usr/sbin,usr/lib}
@@ -125,12 +164,25 @@ for t in "${tools[@]}"; do
 	"${cc_guest[@]}" -c "-Dmain=${t}_main" -o "$obj/$t.o" "$guest/src/$t.c"
 	objs+=("$obj/$t.o")
 done
+kwbox_flags=()
+kwbox_objs=()
+if [ "${KW_GL:-1}" != 0 ]; then
 "${cc_guest[@]}" -c -DVTEST_BRIDGE_STREAM_ONLY -Dmain=vtest_bridge_main -o "$obj/vtest-bridge.o" "$root/gl/bridge/vtest-bridge.c"
-"${cc_guest[@]}" -o "$layer/usr/bin/kwbox" "$guest/src/kwbox.c" "${objs[@]}" "$obj/vtest-bridge.o"
+	kwbox_objs+=("$obj/vtest-bridge.o")
+else
+	echo "base: omitting the guest GL vtest-bridge (KW_GL=0)"
+	kwbox_flags+=(-DKW_NO_GL)
+fi
+"${cc_guest[@]}" "${kwbox_flags[@]}" -o "$layer/usr/bin/kwbox" "$guest/src/kwbox.c" "${objs[@]}" "${kwbox_objs[@]}"
 rm -rf "$obj"
 ln -s /kw/layer/usr/bin/kwbox "$stage/usr/bin/kwbox"   # for the base shell
 ln -s ../../bin/kwbox "$layer/usr/lib/kw/kwwasi"
 install_tree "$src/rootfs" "$layer"
+# The GL profile only configures Mesa for the vtest-bridge above. Do not
+# ship a dead GL configuration in a base-only build without that bridge.
+if [ "${KW_GL:-1}" = 0 ]; then
+	rm -f "$layer/etc/profile.d/kw-gl.sh"
+fi
 # Guest Vulkan's ICD (vk/icd/build.sh, .agents/vk.md): the Vulkan loader's
 # driver for the SDK's `vk` option, in the layer for the reason vtest-bridge
 # is (its link protocol belongs to the SDK). Its manifest is in the
@@ -189,3 +241,4 @@ else
 	cp "$out/base-test.cpio" "$out/base.cpio"
 fi
 echo "initramfs: $out/base.cpio ($(du -k --apparent-size "$out/base.cpio" | cut -f1) KiB, $(gzip -9c "$out/base.cpio" | wc -c | awk '{ printf "%d", $1 / 1024 }') KiB gzipped)"
+echo "initramfs bytes: $(stat -c %s "$out/base.cpio")"
