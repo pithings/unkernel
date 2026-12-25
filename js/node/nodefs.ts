@@ -14,10 +14,10 @@
 // `dir` when it is walked. Symlinks are listed and read as symlinks (lstat,
 // readlink) and never followed here: the guest resolves them itself,
 // inside its own tree. Opens use O_NOFOLLOW, and O_NONBLOCK so that a FIFO
-// in the tree cannot block open (anything but a regular file refuses to open). A hard link checks every directory on both its paths
-// and that its source is a regular file (Darwin's link(2) follows a
-// symlink), and no rename, remove or symlink in the directory runs during
-// it (SwapLock).
+// in the tree cannot block open (anything but a regular file refuses to
+// open). A hard link checks every directory on both its paths and that its
+// source is a regular file (Darwin's link(2) follows a symlink), and no
+// rename, remove or symlink in the directory runs during it (SwapLock).
 //
 // A path is only below `dir` if no directory on it is a symlink. The guest
 // could otherwise keep a fid, remove its directory, and put a symlink out
@@ -39,7 +39,10 @@
 // that are not UTF-8 are left out of listings (the guest could not name
 // them).
 
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, fsync, ftruncateSync, futimesSync, lstatSync, lutimesSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, statfsSync, utimesSync, writeSync } from "node:fs";
+import {
+	chmodSync, closeSync, constants, fchmodSync, fstatSync, fsync, ftruncateSync, futimesSync, lstatSync, lutimesSync, mkdirSync,
+	openSync, readdirSync, readlinkSync, readSync, realpathSync, statfsSync, utimesSync, writeSync,
+} from "node:fs";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
 import { FsError, type Fs, type FsAttr, type FsDirEntry, type FsFile, type FsStatFs } from "../core/fs.ts";
