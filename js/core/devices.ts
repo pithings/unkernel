@@ -18,7 +18,8 @@
 //                  overlay (in memory; in browsers saved in IndexedDB
 //                  under `persist`; the CLI's --disk URL, openHttpDisk()),
 //                  or with readOnly read straight from the server (a
-//                  distro image)
+//                  distro image); an image split into `parts` is always
+//                  read-only, with no overlay
 //          "data"  the persistent data disk (browsers: IndexedDB, or with
 //                  backend "opfs" OPFS extent files in a dedicated worker;
 //                  from the kernel bundle's unkernel.datadisk template or
