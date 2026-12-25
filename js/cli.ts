@@ -35,7 +35,7 @@ nodeModule.enableCompileCache?.();
 const {
 	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, FakeGattCentral, FakeSerialBackend, FakeUsbBackend, KernelInstance, VirtualLeController, fakeDemoPeripheral, NetStack, bundledBoot, cliCamera, cliSound, cliSoundIn, createImageFromKwsparse, createKernelOn,
 	decodeSnapshot, directBackend, distroFetcher, domCodeToLinux, encodeSnapshot, formatProfile, frameToPpm, isCheckout,
-	moduleIsMemory64, nodeFs, nodePlatform, openDisk, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, tailscaleArgs, wispBackend,
+	moduleIsMemory64, nodeFs, nodePlatform, openDisk, prestartNodeWorker, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, tailscaleArgs, wispBackend,
 } = await import("./node/cli-imports.ts");
 
 // Next to this file, like the Node entry's (this module is an entry too, so
@@ -46,7 +46,7 @@ const fetchDistro = distroFetcher(new URL("..", String(import.meta.url)));
 
 const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro alpine|debian|none|FILE|URL]
        [--initrd none|NAME|file.cpio[.gz]] [--append "cmdline"] [--user NAME] [--aslr]
-       [--mem MiB] [--zram[=MiB] | --zswap[=MiB]] [--timeout seconds] [--input "text"] [--input-delay seconds]
+       [--mem MiB] [--zram[=MiB] | --zswap[=MiB]] [--code-cache MiB] [--timeout seconds] [--input "text"] [--input-delay seconds]
        [--size COLSxROWS] [--stats] [--profile FILE [--profile-hz N] [--profile-insns N] [--profile-root DIR]]
        [--disk image.ext4[:ro]|URL[:ro]]... [--snapshot]
        [--data FILE [--data-template FILE.kwsparse.gz]]
@@ -98,6 +98,13 @@ Guest address-space layout randomisation (ASLR) is off: the bundled initramfs
 sets kernel.randomize_va_space to 0, so a program gets the same addresses in
 every run. --aslr turns it on (Linux's default, 2), appending kw.aslr=1 to the
 command line.
+
+--code-cache sets the most kwemu's caches of decoded and compiled guest code
+may grow to in MiB per guest CPU, from 9 to 24 (the kernel's default, unless
+--mem is small for the CPUs), appending kw.cache=MiB to the command line.
+They start at 9, and a CPU that runs a compiler or another program with much
+hot code takes the rest; the memory is part of --mem, and the guest uses it
+until then. --code-cache 9 keeps them at 9.
 
 --kernel (or a positional path) replaces the kernel: a bundle, or a plain build
 (vendor/build/kernel/vmlinux32.wasm, or the wasm64 reference build
@@ -387,6 +394,10 @@ if (workerTransport && workerTransport !== "shared" && workerTransport !== "mess
 }
 
 const t0 = performance.now();
+const cliPlatform = nodePlatform(bundledKernelUrl);
+// Start the kernel worker before patching/compiling the Wasm module so worker
+// startup overlaps smpKernelFromBundle() and WebAssembly.compile().
+const prestarted = worker && existsSync(kernelPath) ? prestartNodeWorker() : undefined;
 let module: WebAssembly.Module;
 let kernelHasErofs = false;
 try {
@@ -437,6 +448,11 @@ const sizeFlag = (name: string): boolean | number | undefined => {
 	return v;
 };
 const zram = sizeFlag("zram"), zswap = sizeFlag("zswap");
+const codeCacheArg = opt("code-cache");
+if (flag("code-cache") && (!/^\d+$/.test(codeCacheArg ?? "") || Number(codeCacheArg) < 9 || Number(codeCacheArg) > 24)) {
+	process.stderr.write("[host] --code-cache MiB: a whole number from 9 to 24\n");
+	process.exit(1);
+}
 if (zram && zswap) {
 	process.stderr.write("[host] --zram and --zswap: choose one\n");
 	process.exit(1);
@@ -700,7 +716,7 @@ async function forward(sock: Socket, guestPort: number): Promise<void> {
 }
 try {
 	const common = {
-		kernel: module, initrd, cmdline, memoryMiB, zram, zswap, consoleSize, log, jit: !flag("no-jit"), aslr: flag("aslr"), cpus: smpCpus, onOutput: (bytes: Uint8Array) => process.stdout.write(bytes),
+		kernel: module, initrd, cmdline, memoryMiB, zram, zswap, consoleSize, log, jit: !flag("no-jit"), aslr: flag("aslr"), codeCacheMiB: codeCacheArg === undefined ? undefined : Number(codeCacheArg), cpus: smpCpus, onOutput: (bytes: Uint8Array) => process.stdout.write(bytes),
 		display: displaySize ?? (flag("display") || flag("gpu")),
 		gpu: flag("gpu"),
 		onDisplay: (m: DisplayMode | null) => log(m ? `[host] display: ${m.width}x${m.height}, stride ${m.stride}` : "[host] display: closed"),
@@ -719,12 +735,13 @@ try {
 		profile,
 		onTailscale,
 	};
-	vm = worker ? await createKernelOn(nodePlatform(bundledKernelUrl), {
+	// createKernelOn() starts one worker: it gets the one started above.
+	vm = worker ? await createKernelOn(prestarted ? { ...cliPlatform, spawnWorker: () => prestarted } : cliPlatform, {
 		...common, worker: true, disks: diskSpecsOut, net: netSpec,
 		shared: workerTransport === "messages" ? false : workerTransport === "shared" ? true : undefined,
 		transferRestore: true,
 	})
-		: await createKernelOn(nodePlatform(bundledKernelUrl), { ...common, disks, net: net ?? netSpec });
+		: await createKernelOn(cliPlatform, { ...common, disks, net: net ?? netSpec });
 	if (worker) log(`[host] kernel worker: input and frames by ${vm.transport === "shared" ? "shared memory" : "messages"}`);
 	if (vm.distro) log(`[host] distro: ${/^https?:/.test(vm.distro.name) ? vm.distro.name : rel(vm.distro.name)} is /dev/wda (${vm.distro.fs}, label ${vm.distro.label}, ${(vm.distro.size / 1048576).toFixed(1)} MiB, read-only)`);
 	if (flag("wasi")) serveWasiPrograms(vm.vsock!, { log });
