@@ -1646,11 +1646,16 @@ test("http disk parts: core and web registries open a multipart distro image", a
 		assert.equal(distro!.disk.info.fs, "ext4");
 		assert.equal(distro!.disk.info.label, "kwroot");
 		assert.equal(distro!.disk.size, img.length);
+		assert.equal(distro!.disk.info.name, "https://example.invalid/distro.0 (3 parts)");
+		assert.equal(distro!.disk.snapshotState().name, "https://example.invalid/distro.0 (3 parts)");
 		const tail = new Uint8Array(1024);
 		await distro!.disk.read(img.length - tail.length, [tail]);
 		assert.deepEqual(tail, img.subarray(img.length - tail.length));
 		distro!.disk.close();
 	}
+	img.fill(0);
+	await assert.rejects(openDisks({ kind: "http", parts, partSize, chunkSize: partSize }, [], coreDevices, diskCtx()),
+		{ message: "distro: https://example.invalid/distro.0 (3 parts) is neither an erofs nor an ext4 image" });
 });
 
 test("openDisks: a distro and two http disks behind a slow server open in about one round trip, in their given order", async () => {
