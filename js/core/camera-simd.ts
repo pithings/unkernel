@@ -121,11 +121,16 @@ function asBytes(src: ArrayLike<number>): Uint8Array | null {
 	return null;
 }
 
+/** The plane's rows are all inside `src` (else the plain loops, which read missing bytes as 0). */
+function planeFits(src: Uint8Array, p: PlaneLayout, rowBytes: number, rows: number): boolean {
+	return p.offset >= 0 && p.stride >= 0 && p.offset + (rows - 1) * p.stride + rowBytes <= src.length;
+}
+
 /** @internal Accelerated RGBA -> I420/NV12; returns false if fallback is needed. */
 export function rgbaTo420Simd(src: ArrayLike<number>, width: number, height: number, out: Uint8Array, planar: boolean): boolean {
 	if (width < 16 || height < 2 || (width & 1) !== 0 || (height & 1) !== 0) return false;
 	const bytes = asBytes(src);
-	if (!bytes) return false;
+	if (!bytes || bytes.length < width * height * 4 || out.length < width * height * 3 / 2) return false;
 	const simd = getSimd();
 	if (!simd) return false;
 	const pairBytes = width * 11; // 2 rows RGBA (8w) + 2 rows Y (2w) + 1 row chroma (w)
@@ -163,7 +168,7 @@ export function rgbaTo420Simd(src: ArrayLike<number>, width: number, height: num
 export function rgbaToYuyvSimd(src: ArrayLike<number>, width: number, height: number, out: Uint8Array): boolean {
 	if (width < 16 || height < 1 || (width & 1) !== 0) return false;
 	const bytes = asBytes(src);
-	if (!bytes) return false;
+	if (!bytes || bytes.length < width * height * 4 || out.length < width * height * 2) return false;
 	const simd = getSimd();
 	if (!simd) return false;
 	const rowBytes = width * 6; // RGBA (4w) + YUYV (2w)
@@ -273,9 +278,11 @@ export function yuv420ToYuyvSimd(
 	isNv12: boolean, width: number, height: number, out: Uint8Array,
 ): boolean {
 	if (width < 16 || height < 2 || (width & 1) !== 0 || (height & 1) !== 0) return false;
+	const cw = width >> 1, ch = height >> 1, w2 = width * 2;
+	if (out.length < w2 * height || !planeFits(src, yp, width, height)) return false;
+	if (isNv12 ? !planeFits(src, up, width, ch) : !planeFits(src, up, cw, ch) || !planeFits(src, vp, cw, ch)) return false;
 	const simd = getSimd();
 	if (!simd) return false;
-	const cw = width >> 1, w2 = width * 2;
 	// Scratch layout per 2 rows: Y0 (w) + Y1 (w) + chroma (w) + YUYV0 (2w) + YUYV1 (2w) = 7w
 	if (width * 7 > MEM_BYTES) return false;
 	const { fn, mem } = simd;

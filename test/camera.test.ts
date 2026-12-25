@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import {
-	CAMERA_FOURCC_I420, CAMERA_FOURCC_NV12, CAMERA_FOURCC_YUYV, blackFrame, cameraFourcc, cameraFrameBytes, cameraPixelFormat, rgbaToI420, rgbaToNv12,
+	CAMERA_FOURCC_I420, CAMERA_FOURCC_NV12, CAMERA_FOURCC_YUYV, blackFrame, camera420Layout, cameraFourcc, cameraFrameBytes, cameraPixelFormat, rgbaToI420, rgbaToNv12,
 	rgbaToYuyv, testPattern, yuv420To, type CameraPixelFormat,
 } from "../js/core/camera-pixels.ts";
 import { CAMERA_SIMD_WASM_B64, cameraSimdAvailable, deinterleaveUvSimd, interleaveUvSimd } from "../js/core/camera-simd.ts";
@@ -515,6 +515,43 @@ describe("camera Wasm SIMD parity", () => {
 		}
 		yuv420To(src, layout, "I420", w, h, "NV12", got);
 		assert.deepEqual(got, want);
+	});
+
+	test("buffers of the wrong size take the plain loops: a short source reads as 0, a short output drops the rest", () => {
+		const w = 64, h = 4, n = w * h;
+		// (leaves bytes of its own in the module's scratch memory)
+		const dirty = () => rgbaToNv12(new Uint8Array(n * 4).fill(200), w, h, new Uint8Array(n * 3 / 2));
+		const src = Uint8Array.from({ length: n * 4 }, (_, i) => (i * 7 + 1) & 255);
+		for (const [name, fn, bytes] of [["I420", rgbaToI420, n * 3 / 2], ["NV12", rgbaToNv12, n * 3 / 2], ["YUYV", rgbaToYuyv, n * 2]] as const) {
+			const half = src.subarray(0, n * 2), padded = new Uint8Array(n * 4);
+			padded.set(half);
+			const want = new Uint8Array(bytes), got = new Uint8Array(bytes);
+			fn(padded, w, h, want);
+			dirty();
+			fn(half, w, h, got);
+			assert.deepEqual(got, want, `${name}, half the source`);
+			fn(src, w, h, want);
+			const short = new Uint8Array(bytes - 10);
+			fn(src, w, h, short);
+			assert.deepEqual(short, want.subarray(0, bytes - 10), `${name}, a short output`);
+		}
+		for (const chroma of ["I420", "NV12"] as const) {
+			const layout = camera420Layout(chroma, w, h), frame = src.subarray(0, n * 3 / 2);
+			// Cut inside the last chroma plane, and inside Y (no chroma at all).
+			for (const cut of [n * 3 / 2 - 8, n - 8]) {
+				const padded = new Uint8Array(n * 3 / 2);
+				padded.set(frame.subarray(0, cut));
+				const want = new Uint8Array(n * 2), got = new Uint8Array(n * 2);
+				yuv420To(padded, layout, chroma, w, h, "YUYV", want);
+				dirty();
+				yuv420To(frame.subarray(0, cut), layout, chroma, w, h, "YUYV", got);
+				assert.deepEqual(got, want, `${chroma} to YUYV, ${cut} bytes of source`);
+			}
+			const want = new Uint8Array(n * 2), short = new Uint8Array(n * 2 - 10);
+			yuv420To(frame, layout, chroma, w, h, "YUYV", want);
+			yuv420To(frame, layout, chroma, w, h, "YUYV", short);
+			assert.deepEqual(short, want.subarray(0, n * 2 - 10), `${chroma} to YUYV, a short output`);
+		}
 	});
 
 	test("embedded camera-simd.wasm matches js/core/camera-simd.zig built with Zig 0.16", (t) => {
