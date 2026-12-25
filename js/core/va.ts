@@ -31,6 +31,7 @@
 // VideoDecoder (Node) `va` is ignored with a log line. State is not in
 // snapshots: a restore drops the connections.
 
+import { interleaveUvSimd } from "./camera-simd.ts";
 import { av1Adapter } from "./va-av1.ts";
 import { encodeStats, ENCODERS, encWebCodecs, probeEncoders, VaEncoders, type EncSource, type EncSupport, type VaEncodeContextStats, type VaEncodeStats } from "./va-enc.ts";
 import type { CodecAdapter, CodecChunk, CodecConfig, CodecMode, VaBuffer, VaPicture } from "./va-codec.ts";
@@ -406,11 +407,13 @@ export async function frameToNv12(frame: VideoFrameLike, log?: (msg: string) => 
 			const layout = [{ offset: 0, stride: pitch }, { offset: u0, stride: cw }, { offset: v0, stride: cw }];
 			if (fmt === "I420A") layout.push({ offset: v0 + cw * ch, stride: w });
 			await frame.copyTo(buf, { layout });
-			for (let y = 0; y < ch; y++) {
-				let o = offsets[1] + y * pitch, u = u0 + y * cw, v = v0 + y * cw;
-				for (let x = 0; x < cw; x++) {
-					buf[o++] = buf[u++]!;
-					buf[o++] = buf[v++]!;
+			if (!interleaveUvSimd(buf, u0, cw, buf, v0, cw, buf, offsets[1], pitch, cw, ch)) {
+				for (let y = 0; y < ch; y++) {
+					let o = offsets[1] + y * pitch, u = u0 + y * cw, v = v0 + y * cw;
+					for (let x = 0; x < cw; x++) {
+						buf[o++] = buf[u++]!;
+						buf[o++] = buf[v++]!;
+					}
 				}
 			}
 			return { data: buf.subarray(0, size), width: w, height: h };

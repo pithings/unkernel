@@ -9,11 +9,16 @@
 //
 //   node --test test/camera.test.ts
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import {
 	CAMERA_FOURCC_I420, CAMERA_FOURCC_NV12, CAMERA_FOURCC_YUYV, blackFrame, cameraFourcc, cameraFrameBytes, cameraPixelFormat, rgbaToI420, rgbaToNv12,
 	rgbaToYuyv, testPattern, yuv420To, type CameraPixelFormat,
 } from "../js/core/camera-pixels.ts";
+import { CAMERA_SIMD_WASM_B64, cameraSimdAvailable, deinterleaveUvSimd, interleaveUvSimd } from "../js/core/camera-simd.ts";
 import { CameraFramesReader, CameraFramesWriter, CameraHost, createCameraFrames, type CameraFormat } from "../js/core/camera.ts";
 import { createCamera, type Camera } from "../js/web/camera.ts";
 
@@ -411,5 +416,111 @@ describe("createCamera", { concurrency: 1 }, () => {
 		await settle();
 		assert.equal(cam.state, "unavailable");
 		assert.equal(cam.read!(new Uint8Array(F.bytes), F), false);
+	});
+});
+
+describe("camera Wasm SIMD parity", () => {
+	test("SIMD conversions match pure JS bit-for-bit across widths, tails, strips and extreme RGB values", () => {
+		assert.equal(cameraSimdAvailable(), true, "Wasm SIMD128 should be available in Node 24");
+		let seed = 0x12345678;
+		const nextByte = () => {
+			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+			return seed >>> 24;
+		};
+		const extremes = [0, 1, 2, 127, 128, 253, 254, 255];
+		for (const [w, h] of [[16, 2], [18, 4], [34, 6], [64, 30], [322, 42]] as const) {
+			const clamped = new Uint8ClampedArray(w * h * 4);
+			for (let i = 0; i < clamped.length; i++) clamped[i] = i < 256 ? extremes[i % extremes.length]! : nextByte();
+			const plain = Array.from(clamped); // forces pure-JS fallback
+			for (const [name, fn, bytes] of [
+				["I420", rgbaToI420, cameraFrameBytes("I420", w, h)],
+				["NV12", rgbaToNv12, cameraFrameBytes("NV12", w, h)],
+				["YUYV", rgbaToYuyv, cameraFrameBytes("YUYV", w, h)],
+			] as const) {
+				const got = new Uint8Array(bytes);
+				const want = new Uint8Array(bytes);
+				fn(clamped, w, h, got);
+				fn(plain, w, h, want);
+				assert.deepEqual(got, want, `${name} ${w}x${h}`);
+			}
+			// Also test yuv420To (contiguous + padded) and interleave/deinterleave
+			for (const pad of [0, 5]) {
+				for (const srcFmt of ["I420", "NV12"] as const) {
+					const ys = w + pad;
+					const cs = srcFmt === "I420" ? (w >> 1) + pad : w + pad;
+					const layout = srcFmt === "I420"
+						? [{ offset: 0, stride: ys }, { offset: ys * h, stride: cs }, { offset: ys * h + cs * (h >> 1), stride: cs }]
+						: [{ offset: 0, stride: ys }, { offset: ys * h, stride: cs }];
+					const buf = new Uint8Array(ys * h + (srcFmt === "I420" ? 2 : 1) * cs * (h >> 1));
+					for (let i = 0; i < buf.length; i++) buf[i] = nextByte();
+					for (const dstFmt of ["I420", "NV12", "YUYV"] as const) {
+						const got = new Uint8Array(cameraFrameBytes(dstFmt, w, h));
+						yuv420To(buf, layout, srcFmt, w, h, dstFmt, got);
+						// Reference check directly from buf
+						const cw = w >> 1, ch = h >> 1;
+						if (dstFmt === "I420" && srcFmt === "NV12") {
+							const refU = new Uint8Array(cw * ch), refV = new Uint8Array(cw * ch);
+							for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+								refU[y * cw + x] = buf[layout[1]!.offset + y * cs + x * 2]!;
+								refV[y * cw + x] = buf[layout[1]!.offset + y * cs + x * 2 + 1]!;
+							}
+							assert.deepEqual(got.subarray(w * h, w * h + cw * ch), refU, `NV12->I420 U ${w}x${h} pad=${pad}`);
+							assert.deepEqual(got.subarray(w * h + cw * ch), refV, `NV12->I420 V ${w}x${h} pad=${pad}`);
+						} else if (dstFmt === "NV12" && srcFmt === "I420") {
+							const refUv = new Uint8Array(w * ch);
+							for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+								refUv[y * w + x * 2] = buf[layout[1]!.offset + y * cs + x]!;
+								refUv[y * w + x * 2 + 1] = buf[layout[2]!.offset + y * cs + x]!;
+							}
+							assert.deepEqual(got.subarray(w * h), refUv, `I420->NV12 UV ${w}x${h} pad=${pad}`);
+						} else if (dstFmt === "YUYV") {
+							const ref = new Uint8Array(w * h * 2);
+							let o = 0;
+							for (let y = 0; y < h; y++) {
+								const yi0 = layout[0]!.offset + y * ys;
+								const cy = y >> 1;
+								for (let x = 0; x < w; x += 2) {
+									ref[o++] = buf[yi0 + x]!;
+									ref[o++] = srcFmt === "NV12" ? buf[layout[1]!.offset + cy * cs + x]! : buf[layout[1]!.offset + cy * cs + (x >> 1)]!;
+									ref[o++] = buf[yi0 + x + 1]!;
+									ref[o++] = srcFmt === "NV12" ? buf[layout[1]!.offset + cy * cs + x + 1]! : buf[layout[2]!.offset + cy * cs + (x >> 1)]!;
+								}
+							}
+							assert.deepEqual(got, ref, `${srcFmt}->YUYV ${w}x${h} pad=${pad}`);
+						}
+					}
+				}
+			}
+		}
+		// Direct check of interleave/deinterleave helpers on odd chroma width (e.g. 33)
+		const u = Uint8Array.from({ length: 33 * 5 }, (_, i) => (i * 7) & 255);
+		const v = Uint8Array.from({ length: 33 * 5 }, (_, i) => (i * 13 + 3) & 255);
+		const uv = new Uint8Array(66 * 5);
+		assert.equal(interleaveUvSimd(u, 0, 33, v, 0, 33, uv, 0, 66, 33, 5), true);
+		const outUv = new Uint8Array(33 * 5 * 2);
+		assert.equal(deinterleaveUvSimd(uv, 0, 66, outUv, 0, 33 * 5, 33, 5), true);
+		assert.deepEqual(outUv.subarray(0, 33 * 5), u);
+		assert.deepEqual(outUv.subarray(33 * 5), v);
+	});
+
+	test("embedded camera-simd.wasm matches js/core/camera-simd.zig built with Zig 0.16", (t) => {
+		let ver = "";
+		try { ver = execFileSync("zig", ["version"], { encoding: "utf8" }).trim(); } catch {}
+		if (!ver.startsWith("0.16.")) { t.skip(`requires Zig 0.16 (found ${ver || "none"})`); return; }
+		const dir = mkdtempSync(join(tmpdir(), "camera-simd-"));
+		try {
+			const out = join(dir, "camera-simd.wasm");
+			execFileSync("zig", [
+				"build-exe", "js/core/camera-simd.zig", "-target", "wasm32-freestanding",
+				"-mcpu=generic+simd128", "-O", "ReleaseFast", "-fstrip", "--stack", "0", "-fno-entry",
+				"--export=rgba_to_420", "--export=rgba_to_yuyv", "--export=interleave_uv",
+				"--export=deinterleave_uv", "--export=yuv420_to_yuyv_row",
+				"--import-memory", "--initial-memory=131072", "--max-memory=131072",
+				"--global-base=16", `-femit-bin=${out}`,
+			]);
+			assert.equal(readFileSync(out).toString("base64"), CAMERA_SIMD_WASM_B64);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
