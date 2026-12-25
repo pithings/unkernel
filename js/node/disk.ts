@@ -95,7 +95,12 @@ function takeLock(lock: string): () => void {
  * Two machines restored from one snapshot at the same time both find the
  * image unwritten. The first to write it stores the next generation; from
  * then on the other's writes and snapshots fail, since the sidecar no
- * longer has the generation it knows.
+ * longer has the generation it knows. The same goes for an object that is
+ * kept open while another FileDisk of the image writes, even if that one is
+ * closed by then: it is refused for good, so open a new one.
+ *
+ * Storing a generation takes a lock file next to the sidecar, so the image's
+ * directory must be writable, even when the sidecar exists already.
  */
 export class FileDisk implements BlockDevice {
 	path: string;
