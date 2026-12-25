@@ -1658,6 +1658,28 @@ test("http disk parts: core and web registries open a multipart distro image", a
 		{ message: "distro: https://example.invalid/distro.0 (3 parts) is neither an erofs nor an ext4 image" });
 });
 
+test("http disk parts: options that need an overlay are refused, and `parts: undefined` is a plain url", async (t) => {
+	const image = new Uint8Array(4096).fill(0x5a), url = "https://example.invalid/disk";
+	let asked = 0;
+	t.mock.method(globalThis, "fetch", async (_: string, init?: RequestInit) => {
+		asked++;
+		const m = /bytes=(\d+)-(\d+)/.exec(new Headers(init?.headers).get("range")!)!;
+		const start = Number(m[1]), end = Math.min(Number(m[2]), image.length - 1);
+		return new Response(image.slice(start, end + 1), { status: 206, headers: { "content-range": `bytes ${start}-${end}/${image.length}`, etag: '"x"' } });
+	});
+	for (const registry of [coreDevices, webDevices]) {
+		const build = (spec: object) => buildDisks([{ kind: "http", ...spec } as DiskSpec], registry, diskCtx());
+		asked = 0;
+		await assert.rejects(build({ parts: [url], partSize: 4096, readOnly: false }), /disk 0 \(http\): .*always read-only.*`readOnly: false`/);
+		await assert.rejects(build({ parts: [url], partSize: 4096, persist: "x" }), /always read-only.*`persist`/);
+		assert.equal(asked, 0, "refused before any request");
+		assert.equal((await build({ parts: [url], partSize: 4096, readOnly: true })).disks[0]!.readOnly, true);
+		const plain = (await build({ url, parts: undefined })).disks[0]!;
+		assert.ok(plain instanceof CowDisk);
+		assert.equal(plain.size, image.length);
+	}
+});
+
 test("openDisks: a distro and two http disks behind a slow server open in about one round trip, in their given order", async () => {
 	const DELAY = 400, size = 1024 * KiB;
 	const images: Record<string, Uint8Array> = { "/distro": diskImage(size, 0, true), "/a": diskImage(size, 0xaa), "/b": diskImage(size, 0xbb) };

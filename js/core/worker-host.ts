@@ -13,7 +13,7 @@
 // The platform starts the worker (Platform.spawnWorker: node/worker.ts,
 // web/worker.ts).
 
-import { isDiskSpec, isNetSpec, startTailscale, type DiskSpec, type DiskState, type NetSpec, type SkippedDisk } from "./devices.ts";
+import { isDiskSpec, isHttpParts, isNetSpec, startTailscale, type DiskSpec, type DiskState, type NetSpec, type SkippedDisk } from "./devices.ts";
 import type { TailscaleClient } from "./tailscale/client.ts";
 import { distroSpecOf, readOnlySpec, type DistroInfo } from "./distro.ts";
 import type { DisplayFrame, DisplayMode, DisplayOption, DisplaySize } from "./display.ts";
@@ -88,7 +88,7 @@ function toWorkerDisks(specs: DiskSpec[], platform: Platform): [DiskSpec[], Arra
 				if (!url) throw new BootError("download", `cannot resolve the relative disk URL ${src} for the worker`);
 				return url;
 			};
-			return "parts" in s ? { ...s, parts: s.parts.map(resolve) } : { ...s, url: resolve(s.url) };
+			return isHttpParts(s) ? { ...s, parts: s.parts.map(resolve) } : { ...s, url: resolve(s.url) };
 		}
 		return { ...s };
 	});

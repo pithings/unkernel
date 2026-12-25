@@ -205,13 +205,13 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 		const [{ nodePlatform }, { createKernelOn }] = await Promise.all([import("../js/node/platform.ts"), import("../js/core/create-kernel.ts")]);
 		const resolved: string[] = [], parts = ["image.0", "image.1"];
 		const vm = await createKernelOn({ ...nodePlatform(pathToFileURL(kernelFile)), absoluteUrl: (src) => { resolved.push(src); return new URL(src, base).href; } }, {
-			worker: true, kernel: kernelModule, memoryMiB: 512, log: () => {}, disks: [{ kind: "http", parts, partSize: image.length }],
+			worker: true, kernel: kernelModule, memoryMiB: 512, log: () => {}, disks: [{ kind: "http", parts, partSize: image.length }, { kind: "http", url: "plain", parts: undefined }],
 		});
 		t.after(() => vm.stop({ reason: "test cleanup" }));
 		const result = await vm.exec("sh", ["-c", "sha256sum /dev/wda"]);
 		assert.equal(result.exitCode, 0, result.stderr);
 		assert.equal(result.stdout.trim().split(/\s+/)[0], createHash("sha256").update(image).update(image).digest("hex"));
-		assert.deepEqual(resolved, parts);
+		assert.deepEqual(resolved, [...parts, "plain"], "`parts: undefined` is a plain url");
 		assert.deepEqual(parts, ["image.0", "image.1"], "the caller's spec is not changed");
 	});
 

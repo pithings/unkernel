@@ -32,7 +32,7 @@
 //          caller's thread: in worker mode the worker's NetStack passes the
 //          tunnel's packets to the owner, net-tunnel.ts RemoteTunnel)
 
-import { BaseDisk, CowDisk, F_RO, HttpBase, HttpPartsBase, type BlockDevice, type CowDiskStats } from "./block.ts";
+import { BaseDisk, CowDisk, F_RO, HttpBase, HttpPartsBase, type BlockDevice, type CowDiskStats, type HttpBaseOptions } from "./block.ts";
 import { OpfsDisk, type OpfsDiskStats } from "./opfs-disk.ts";
 import { BootError } from "./load.ts";
 import { NetStack, type NetBackend, type NetTunnel } from "./net.ts";
@@ -194,12 +194,25 @@ export interface DeviceRegistry {
 	backends: Record<string, (spec: never, ctx: DeviceContext) => NetBackend>;
 }
 
+/** Whether an "http" spec is an image split into parts (`parts: undefined` is a plain `url` spec). */
+export function isHttpParts(spec: HttpDiskSpec | HttpPartsDiskSpec): spec is HttpPartsDiskSpec {
+	return (spec as { parts?: unknown }).parts !== undefined;
+}
+
+/** The disk of a parts spec. It has no overlay, so the options that ask for one (which the types refuse) are errors. */
+export async function openHttpParts(spec: HttpPartsDiskSpec, opts: HttpBaseOptions): Promise<BaseDisk> {
+	const { readOnly, persist } = spec as { readOnly?: boolean; persist?: string };
+	if (readOnly === false || persist)
+		throw new Error(`an HTTP disk in parts is always read-only: it takes no ${persist ? "`persist`" : "`readOnly: false`"}`);
+	return new BaseDisk(await HttpPartsBase.open(spec.parts, spec.partSize, opts));
+}
+
 /** The universal kinds: "http" disks with the overlay in memory, and Wisp. */
 export const coreDevices: DeviceRegistry = {
 	disks: {
 		async http(spec: HttpDiskSpec | HttpPartsDiskSpec, ctx: DeviceContext) {
 			const opts = { chunkSize: spec.chunkSize, prefetch: spec.prefetch, ignoreValidator: spec.ignoreValidator, cacheTurns: spec.cacheTurns, log: ctx.log };
-			if ("parts" in spec) return new BaseDisk(await HttpPartsBase.open(spec.parts, spec.partSize, opts));
+			if (isHttpParts(spec)) return openHttpParts(spec, opts);
 			if (spec.readOnly) return new BaseDisk(await HttpBase.open(spec.url, { ...opts, strict: true }));
 			return new CowDisk(await HttpBase.open(spec.url, opts), { log: ctx.log });
 		},
