@@ -149,7 +149,8 @@ export interface CreateKernelOptions {
 	 * path or file: URL (Node), an http(s) URL served with Range support,
 	 * read lazily and never cached across sessions (browsers: relative to
 	 * the page), a disk spec (made read-only: { kind: "file", path } on
-	 * Node, { kind: "http", url }), or a BlockDevice (inline only; wrapped
+	 * Node, { kind: "http", url }, or { kind: "http", parts, partSize } for
+	 * an image split into files), or a BlockDevice (inline only; wrapped
 	 * read-only). The guest never writes it. In a snapshot it is the first
 	 * disk, identified by its content (DistroDisk). Needs an initramfs: the
 	 * bundled one by default, or `initrd`, unless `cmdline` is given. On
