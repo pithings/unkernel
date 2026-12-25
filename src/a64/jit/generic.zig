@@ -218,9 +218,9 @@ pub fn decode(raw: u32) ?Fast {
             else => {},
         }
     }
-    // FCMP, FCMPE (single, double; register or #0.0)
+    // FCMP, FCMPE (single, double; register or #0.0; bit 4 = E/signal)
     if (raw & 0xffa0_fc07 == 0x1e20_2000) {
-        return .{ .kind = .fcmp, .n = n, .m = m, .h = @intCast(bits(raw, 22, 22)), .zero = raw & 8 != 0 };
+        return .{ .kind = .fcmp, .n = n, .m = m, .h = @intCast(bits(raw, 22, 22)), .zero = raw & 8 != 0, .op = @intCast(bits(raw, 4, 4)) };
     }
     return decodeFp(raw, d, n, m);
 }
@@ -271,7 +271,7 @@ fn decodeFp(raw: u32, d: u8, n: u8, m: u8) ?Fast {
         };
     }
     if (sf) return null; // M
-    if (bits(raw, 11, 10) == 0b01) return .{ .kind = .fccmp, .n = n, .m = m, .h = h, .d = d & 15, .k = ops.condMask(@intCast(bits(raw, 15, 12))) };
+    if (bits(raw, 11, 10) == 0b01) return .{ .kind = .fccmp, .n = n, .m = m, .h = h, .d = d & 15, .op = @intCast(bits(raw, 4, 4)), .k = ops.condMask(@intCast(bits(raw, 15, 12))) };
     // 1 source: opcode 10000 Rn Rd
     if (bits(raw, 14, 10) == 0b10000) {
         return switch (bits(raw, 20, 15)) {
@@ -362,8 +362,19 @@ fn isNan(e: *Emit, r: u8, double: bool) void {
     fp(e, r, double);
     e.op(if (double) W.f64_ne else 0x5c); // f32.ne
 }
+/// Push the i32 "operand is a signalling NaN": a NaN whose quiet bit,
+/// shifted up to bit 63, is clear (`nan`: the operand is known to be one).
+fn isSnan(e: *Emit, r: u8, double: bool, nan: bool) void {
+    if (!nan) isNan(e, r, double);
+    cm.get(e, vlo(r));
+    e.k64(if (double) 12 else 41);
+    e.op(W.i64_shl);
+    e.k64(0);
+    e.op(W.i64_ge_s);
+    if (!nan) e.op(W.i32_and);
+}
 
-const fpcr_off = cm.off(ops.nzcv_slot) + 4;
+pub const fpcr_off = cm.off(ops.nzcv_slot) + 4;
 
 pub fn emit(e: *Emit, f: Fast, at: At) void {
     switch (f.kind) {
@@ -482,19 +493,46 @@ pub fn emit(e: *Emit, f: Fast, at: At) void {
                 e.open(W.@"if", W.void_t);
             }
             const dbl = f.h == 1;
-            // NaNs and denormals flushed by FZ need the interpreter
-            // to produce the comparison flags and FPSR.IOC/IDC.
+            // Denormals flushed by FZ need the interpreter for IDC before NaN
+            // handling (FPCompare flushes inputs first). NaN operands are
+            // handled inline (unordered = C|V, IOC on FCMPE/FCCMPE or sNaN).
+            // One branch leaves the ordered case, as before NaNs were inline.
+            fzOk(e, if (f.zero) &.{f.n} else &.{ f.n, f.m }, dbl, null, .registers);
+            e.op(W.i64_ext_u);
+            e.tee(cm.l_t);
+            e.op(W.i64_eqz);
             isNan(e, f.n, dbl);
             if (!f.zero) {
                 isNan(e, f.m, dbl);
                 e.op(W.i32_or);
             }
-            fzOk(e, if (f.zero) &.{f.n} else &.{ f.n, f.m }, dbl, null, .registers);
-            e.op(W.i32_eqz);
             e.op(W.i32_or);
+            e.open(W.@"if", W.void_t);
+            e.get(cm.l_t);
+            e.op(W.i64_eqz);
             e.open(W.@"if", W.void_t);
             e.handBack(at.k, at.pc);
             e.close();
+            // FPSR.IOC (bit 0) always for the E forms, else for a
+            // signalling NaN; ORing in 0 needs no branch.
+            comptime std.debug.assert(c.FPSR_IOC == 1);
+            e.get(jc.l_x);
+            e.addr();
+            e.get(jc.l_x);
+            e.addr();
+            e.mem(W.i32_load, 2, fpsr_off);
+            if (f.op == 1) e.k32(c.FPSR_IOC) else {
+                isSnan(e, f.n, dbl, f.zero);
+                if (!f.zero) {
+                    isSnan(e, f.m, dbl, false);
+                    e.op(W.i32_or);
+                }
+            }
+            e.op(W.i32_or);
+            e.mem(W.i32_store, 2, fpsr_off);
+            e.k64(c.C | c.V);
+            e.set(cm.l_nzcv);
+            e.op(W.@"else");
             // less: N; equal: Z C; greater: C
             e.k64(c.N);
             e.k64(c.Z | c.C);
@@ -508,6 +546,7 @@ pub fn emit(e: *Emit, f: Fast, at: At) void {
             e.op(if (dbl) W.f64_lt else W.f32_lt);
             e.op(W.select);
             e.set(cm.l_nzcv);
+            e.close();
             if (f.kind == .fccmp) {
                 e.op(W.@"else");
                 e.k64(@as(u64, f.d) << 28);
@@ -1165,6 +1204,7 @@ fn fpDomain(e: *Emit, f: Fast, at: At) void {
     e.tee(vr);
     e.vlane(cm.S.i64x2_extract_lane, 0);
     e.set(t0);
+    if (e.x.fp_checked) return fpCheckedResult(e, f, at, dbl, t0, vr);
     inRange(e, t0, dbl);
     fastIxc(e, t7);
     e.op(W.i32_and);
@@ -1182,6 +1222,66 @@ fn fpDomain(e: *Emit, f: Fast, at: At) void {
         e.set(lm);
     }
     if (f.kind == .farith and f.op >= 2) coldAddSub(e, f, at, dbl, ln, lm) else coldExactOrZero(e, f, at, dbl, ln, lm);
+    e.close();
+}
+
+/// fpDomain in a member behind an FP entry check (emit.zig `fpEntry`):
+/// FPCR and FPSR hold e.x.fp_level's state and nothing in the module
+/// changes them, so at level 1 a finite sum or root raises nothing new, nor
+/// does a product or quotient in range or an exact zero (a product with a
+/// zero factor; a quotient of a zero), and at level 2 only a NaN result
+/// (whose payload is Arm's, not wasm's) needs the interpreter. Anything else
+/// hands the op back or calls it (`checkFailed`). t0 holds the result's bits, vr the result as a v128
+/// (other lanes zero); the operands are read only for a zero result.
+fn fpCheckedResult(e: *Emit, f: Fast, at: At, dbl: bool, t0: u32, vr: u32) void {
+    if (e.x.fp_level == 2) {
+        pushF(e, t0, dbl);
+        pushF(e, t0, dbl);
+        fop(e, dbl, Fo.f64_ne, Fo.f32_ne);
+    } else if (f.kind != .farith or f.op > 1) {
+        // A sum is exact when it is tiny and a root never is, so a finite
+        // result raised nothing but IXC (no branch on a zero, as in vec.zig
+        // `noFlagMask`).
+        e.get(t0);
+        e.k64(if (dbl) 1 else 33);
+        e.op(W.i64_shl);
+        e.k64(@as(u64, if (dbl) 0x7ff else 0xff) << (if (dbl) 53 else 56));
+        e.op(W.i64_ge_u);
+    } else {
+        inRange(e, t0, dbl);
+        e.op(W.i32_eqz);
+        e.open(W.@"if", W.i32_t);
+        isZero(e, t0, dbl);
+        isZero(e, srcLocal(e, vlo(f.n), cm.l_t + 4), dbl);
+        if (f.op == 0) {
+            isZero(e, srcLocal(e, vlo(f.m), cm.l_t + 5), dbl);
+            e.op(W.i32_or);
+        }
+        e.op(W.i32_and);
+        e.op(W.i32_eqz);
+        e.op(W.@"else");
+        e.k32(0);
+        e.close();
+    }
+    e.open(W.@"if", W.void_t);
+    checkFailed(e, f, at);
+    e.get(vr);
+    if (f.neg) negLane0(e, dbl);
+    cm.setV(e, f.d);
+    if (e.x.fp_calls) e.close();
+}
+
+/// The rest of an `if` that a failed check of f's result opened: hand the op
+/// back and close it, or (`fp_calls`) call the interpreter and leave the
+/// `else` open for the result.
+fn checkFailed(e: *Emit, f: Fast, at: At) void {
+    if (e.x.fp_calls) {
+        fpSlow(e, f, at);
+        e.op(W.@"else");
+        return;
+    }
+    jit.fpFail(e, jc.fp_fail_value);
+    e.handBack(at.k, at.pc);
     e.close();
 }
 
@@ -1546,6 +1646,7 @@ fn fmaFused(e: *Emit, f: Fast, at: At) void {
         e.op(W.i64_ext_u);
     }
     e.set(t0);
+    if (e.x.fp_checked) return fmaChecked(e, f, at, dbl);
     inRange(e, t0, dbl);
     fastIxc(e, t7);
     e.op(W.i32_and);
@@ -1596,6 +1697,50 @@ fn fmaFused(e: *Emit, f: Fast, at: At) void {
     fpSlow(e, f, at);
     e.close();
     e.close();
+}
+
+/// fmaFused in a member behind an FP entry check (emit.zig `fpEntry`, level
+/// e.x.fp_level), with the result in t0 (and, double, in l_q as a v128):
+/// FPCR and FPSR need no test. Level 2: only a NaN result goes back to the
+/// interpreter; level 1: anything but a result in range or an exact zero
+/// (as in fmaFused). A failure hands the op back or calls it (`checkFailed`).
+fn fmaChecked(e: *Emit, f: Fast, at: At, dbl: bool) void {
+    const t0 = cm.l_t;
+    if (e.x.fp_level == 2) {
+        pushF(e, t0, dbl);
+        pushF(e, t0, dbl);
+        fop(e, dbl, Fo.f64_ne, Fo.f32_ne);
+    } else {
+        inRange(e, t0, dbl);
+        e.op(W.i32_eqz);
+        e.open(W.@"if", W.i32_t);
+        isZero(e, t0, dbl);
+        const ln = srcLocal(e, vlo(f.n), cm.l_t + 4);
+        const lm = srcLocal(e, vlo(f.m), cm.l_t + 5);
+        const la = srcLocal(e, vlo(f.a), cm.l_t + 6);
+        isZero(e, la, dbl);
+        isZero(e, ln, dbl);
+        isZero(e, lm, dbl);
+        e.op(W.i32_or);
+        e.op(W.i32_and);
+        fineProduct(e, ln, lm, dbl);
+        e.op(W.i32_or);
+        e.op(W.i32_and);
+        e.op(W.i32_eqz);
+        e.op(W.@"else");
+        e.k32(0);
+        e.close();
+    }
+    e.open(W.@"if", W.void_t);
+    checkFailed(e, f, at);
+    if (dbl) {
+        e.get(cm.l_q);
+        cm.setV64(e, f.d);
+    } else {
+        e.get(t0);
+        cm.setScalar(e, vlo(f.d));
+    }
+    if (e.x.fp_calls) e.close();
 }
 
 /// The cold path of FMUL, FDIV, FSQRT (t0 the result, t7 FPCR and FPSR).
