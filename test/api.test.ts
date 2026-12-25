@@ -3718,6 +3718,30 @@ console.log(r.stdout + r.stderr);
 		await vm2.stop({ reason: "test" });
 	});
 
+	for (const worker of [false, true]) {
+		test(`mount() during a snapshot that is held or stops the kernel (${worker ? "worker" : "inline"}): ETIMEDOUT, ECONNABORTED, and none is left half done`,
+			{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+			const vm = await boot(t, { worker, log: () => {} });
+			assert.ok(vm instanceof sdk.KernelInstance || vm instanceof sdk.WorkerKernel);
+			await vm.exec("true");
+			const fs = () => new MemoryFs({ "m.txt": "memory\n" });
+			let go!: () => void;
+			const release = new Promise<void>((r) => (go = r));
+			const held = vm.snapshot({ commit: () => {}, hold: async () => { await release; return "continue" as const; } });
+			await assert.rejects(vm.mount("/mnt/m", fs(), { timeout: 100 }), { code: "ETIMEDOUT" });
+			assert.equal(vm.mounts.size, 0);
+			const later = vm.mount("/mnt/m", fs());
+			go();
+			await held;
+			await later;
+			assert.equal(await guest9p(vm), "/mnt/m");
+			const stopped = vm.snapshot({ stop: true });
+			await assert.rejects(vm.mount("/mnt/n", fs()), { code: "ECONNABORTED" });
+			assert.deepEqual((await stopped).devices.vsock?.mounts?.mounts.map((m) => m.path), ["/mnt/m"]);
+			assert.equal((await vm.exited).kind, "stopped");
+		});
+	}
+
 	test("worker mode: snapshot({ commit }) with a host file system mounted is not failed by packets the host sends on other connections",
 		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
 		const mounts = () => ({ "/mnt/m": new MemoryFs({ "m.txt": "memory\n" }) });
