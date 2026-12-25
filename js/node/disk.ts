@@ -152,6 +152,7 @@ export class FileDisk implements BlockDevice {
 			const fd = fs.openSync(this.sidecar, "w");
 			try {
 				fs.writeFileSync(fd, JSON.stringify({ uid: this.uid, gen }) + "\n");
+				this.gen = gen; // the sidecar has it, even if the sync fails: a retry must know it
 				fs.fdatasyncSync(fd);
 			} finally {
 				fs.closeSync(fd);
@@ -204,7 +205,7 @@ export class FileDisk implements BlockDevice {
 		if (this.#sealed) {
 			// A new generation, durable before the data it covers.
 			if (this.uid !== undefined) this.#writeSidecar(this.gen + 1);
-			this.gen++;
+			else this.gen++;
 			this.#sealed = false;
 		}
 		let covered = views.length > 1 ? fs.writevSync(this.fd, views, off) : 0;

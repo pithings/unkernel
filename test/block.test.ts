@@ -1006,6 +1006,30 @@ test("snapshots: a FileDisk takes over the sidecar lock of a process that died w
 	}
 });
 
+test("snapshots: a FileDisk whose sidecar was written but not synced can write again", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kwblk-snap-"));
+	try {
+		const file = path.join(dir, "disk.img");
+		fs.writeFileSync(file, new Uint8Array(16 * B));
+		const d = new FileDisk(file);
+		const snap = d.snapshotSeal().state;
+		const other = new FileDisk(file);
+		const sync = t.mock.method(fs, "fdatasyncSync", () => { throw new Error("sync failed"); });
+		for (let i = 0; i < 2; i++) assert.throws(() => d.write(0, [fill(1)]), /sync failed/);
+		assert.equal(fs.readFileSync(file)[0], 0, "no data before its generation is durable");
+		sync.mock.restore();
+		d.write(0, [fill(1)]);
+		assert.equal(fs.readFileSync(file)[0], 1);
+		assert.ok(d.gen > snap.gen);
+		assert.deepEqual(JSON.parse(fs.readFileSync(d.sidecar, "utf8")), { uid: d.uid, gen: d.gen });
+		assert.throws(() => other.write(0, [fill(2)]), /another machine has written this image/);
+		d.close();
+		other.close();
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("snapshots: of two FileDisks that wait for one stale sidecar lock, only one writes", async () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kwblk-snap-"));
 	try {
