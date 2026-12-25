@@ -177,7 +177,7 @@ export function yuv420To(src: Uint8Array, layout: readonly PlaneLayout[], chroma
 		for (let y = 0; y < height; y++) out.set(src.subarray(yp.offset + y * yp.stride, yp.offset + y * yp.stride + width), y * width);
 		let o = width * height;
 		const cw = width >> 1, ch = height >> 1;
-		if (chroma === "I420" && interleaveUvSimd(src, up.offset, up.stride, src, vp.offset, vp.stride, out, o, width, cw, ch)) return;
+		if (chroma === "I420" && interleaveUvSimd(src, up.offset, up.stride, src, vp.offset, vp.stride, out, o, cw * 2, cw, ch)) return;
 		for (let y = 0; y < ch; y++) {
 			if (chroma === "NV12") {
 				out.set(src.subarray(up.offset + y * up.stride, up.offset + y * up.stride + width), o);

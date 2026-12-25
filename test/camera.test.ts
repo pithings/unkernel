@@ -503,6 +503,20 @@ describe("camera Wasm SIMD parity", () => {
 		assert.deepEqual(outUv.subarray(33 * 5), v);
 	});
 
+	test("I420 to NV12 at an odd width packs the chroma rows at 2 * (width >> 1) bytes, as the plain loop does", () => {
+		const w = 33, h = 4, cw = w >> 1, ch = h >> 1, n = w * h;
+		const src = Uint8Array.from({ length: n + 2 * cw * ch }, (_, i) => (i * 7 + 1) & 255);
+		const layout = [{ offset: 0, stride: w }, { offset: n, stride: cw }, { offset: n + cw * ch, stride: cw }];
+		const want = new Uint8Array(cameraFrameBytes("NV12", w, h)), got = want.slice();
+		want.set(src.subarray(0, n));
+		for (let i = 0; i < cw * ch; i++) {
+			want[n + 2 * i] = src[n + i]!;
+			want[n + 2 * i + 1] = src[n + cw * ch + i]!;
+		}
+		yuv420To(src, layout, "I420", w, h, "NV12", got);
+		assert.deepEqual(got, want);
+	});
+
 	test("embedded camera-simd.wasm matches js/core/camera-simd.zig built with Zig 0.16", (t) => {
 		let ver = "";
 		try { ver = execFileSync("zig", ["version"], { encoding: "utf8" }).trim(); } catch {}
