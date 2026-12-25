@@ -18,6 +18,8 @@
 //   ?size=N          the rows' size (default 1)
 //   ?mem=MiB         guest memory (default 512)
 //   ?rows=a,b        rows (default all: k1..k6, ps, sh)
+//   ?tail=1          "on" uses tail calls also where this browser's default avoids
+//                    them (they can crash the tab: iPadOS 27.2.1)
 //   ?label=NAME      a name for the report
 //   ?post=URL        also POST the JSON report there when done
 import workPl from "../../test/guest/work/work.pl?raw";
@@ -44,6 +46,7 @@ interface Env {
 }
 interface State {
 	started: string; rounds: number; runs: number; size: number; mem: number; rows: string[]; post: string;
+	tail?: boolean; // ?tail=1: "on" forces tail calls.
 	steps: { variant: Variant; round: number }[]; next: number; tries: number; boots: Boot[]; env: Env; done: boolean; error?: string;
 }
 
@@ -115,6 +118,7 @@ function reportText(s: State): string {
 	const f = (x: number) => Number.isFinite(x) ? String(Math.round(x)) : "-";
 	for (const t of table(s)) L.push(`${(ROW_NAME[t.row] ?? t.row).padEnd(14)}${pad(f(t.offFirst), 10)}${pad(f(t.onFirst), 10)}${pad(pct(t.offFirst, t.onFirst), 8)}${pad(f(t.off), 11)}${pad(f(t.on), 10)}${pad(pct(t.off, t.on), 8)}   ${t.offRange} | ${t.onRange}`);
 	L.push("", "boots:");
+	if (s.tail) L.push("  Tail calls forced (?tail=1).");
 	if (s.boots.some((b) => b.transfer === "loop")) {
 		L.push("  The mode is the host request. Kernels without loop support leave chaining off.");
 	}
@@ -155,8 +159,8 @@ const CMD: Record<string, (n: number) => string> = {
 for (const k of [1, 2, 3, 4, 5, 6]) CMD[`k${k}`] = (n) => `perl /t/work.pl ${n} a ${k}`;
 
 async function boot(s: State, step: { variant: Variant; round: number }): Promise<Boot> {
-	// Never force cross-instance tail calls where the host avoids them.
-	const on = env.transferDefault === "tail" ? "1" : "loop";
+	// Cross-instance tail calls where the host avoids them only when asked (?tail=1).
+	const on = s.tail || env.transferDefault === "tail" ? "1" : "loop";
 	(globalThis as { KW_JIT_TAIL?: string }).KW_JIT_TAIL = step.variant === "on" ? on : "0";
 	const transfer = jitTransfer();
 
@@ -254,7 +258,7 @@ function start() {
 	for (let r = 1; r <= rounds; r++) for (const v of (r % 2 ? ["off", "on"] : ["on", "off"]) as Variant[]) steps.push({ variant: v, round: r });
 	const s: State = {
 		started: new Date().toISOString(), rounds, runs: num("runs", 2, 8), size: num("size", 1, 8), mem: num("mem", 128, 4096),
-		rows: rows.length ? rows : ALL_ROWS, post: q.get("post") ?? "", steps, next: 0, tries: 0, boots: [], env, done: false,
+		rows: rows.length ? rows : ALL_ROWS, post: q.get("post") ?? "", tail: q.get("tail") === "1", steps, next: 0, tries: 0, boots: [], env, done: false,
 	};
 	logEl.textContent = "";
 	void step(s);
