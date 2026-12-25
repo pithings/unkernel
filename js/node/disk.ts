@@ -37,8 +37,50 @@ function fileStamp(fd: number): string {
 	return `size=${st.size} mtime=${st.mtimeNs}`;
 }
 
-/** How long a FileDisk waits for the sidecar's lock before it takes it for one that a dead process left. */
+/** How long a FileDisk waits for one holder of the sidecar's lock before it takes it for a dead process. */
 const SIDECAR_LOCK_MS = 5000;
+
+/** Which lock file is there now (a new one at the same path differs); undefined without one. */
+function lockId(lock: string): string | undefined {
+	const st = fs.statSync(lock, { bigint: true, throwIfNoEntry: false });
+	return st && `${st.ino} ${st.mtimeNs}`;
+}
+
+/**
+ * Create a lock file, waiting for its holder; returns what releases it. A
+ * lock that stays the same file for SIDECAR_LOCK_MS is stale. It is removed
+ * only under a lock of its own (`<lock>.lock`, taken in the same way) and if
+ * it is still that file, so a waiter never removes the lock of another
+ * waiter that took the stale one over first.
+ */
+function takeLock(lock: string): () => void {
+	let seen: string | undefined;
+	for (let t0 = performance.now(); ;) {
+		try {
+			fs.closeSync(fs.openSync(lock, "wx"));
+			const own = lockId(lock);
+			return () => {
+				if (lockId(lock) === own) fs.rmSync(lock, { force: true });
+			};
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+		}
+		const id = lockId(lock);
+		if (id !== seen) {
+			seen = id;
+			t0 = performance.now();
+		} else if (id !== undefined && performance.now() - t0 > SIDECAR_LOCK_MS) {
+			const release = takeLock(`${lock}.lock`);
+			try {
+				if (lockId(lock) === id) fs.rmSync(lock, { force: true });
+			} finally {
+				release();
+			}
+			continue;
+		}
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+	}
+}
 
 /**
  * A disk image file, read and written in place (synchronous pread/pwrite).
@@ -102,17 +144,7 @@ export class FileDisk implements BlockDevice {
 	/** Store a generation. Throws if another FileDisk of the image (another machine's) stored one that this one does not know. */
 	#writeSidecar(gen: number): void {
 		// Held for the check and the write, so that of two machines at one generation only one gets the next.
-		const lock = `${this.sidecar}.lock`;
-		for (const t0 = performance.now(); ;) {
-			try {
-				fs.closeSync(fs.openSync(lock, "wx"));
-				break;
-			} catch (e) {
-				if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-				if (performance.now() - t0 > SIDECAR_LOCK_MS) fs.rmSync(lock, { force: true });
-				else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
-			}
-		}
+		const release = takeLock(`${this.sidecar}.lock`);
 		try {
 			const now = this.#readSidecar();
 			if (now && (now.uid !== this.uid || now.gen !== this.gen))
@@ -125,7 +157,7 @@ export class FileDisk implements BlockDevice {
 				fs.closeSync(fd);
 			}
 		} finally {
-			fs.rmSync(lock, { force: true });
+			release();
 		}
 	}
 
