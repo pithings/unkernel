@@ -1199,8 +1199,9 @@ parts that are easy to get wrong.
   5, ... (as wasmtime's `--tcplisten`; exit 126 when one of those is already
   open). A write to a socket whose peer went
   away is EPIPE, not SIGPIPE.
-- Threads (wasi-threads: Rust `wasm32-wasip1-threads`, wasi-sdk
-  `wasm32-wasi-threads`, Zig's std.Thread with a shared memory): a module
+- Threads (wasi-threads: Rust and wasi-sdk `wasm32-wasip1-threads`, the
+  latter linked with `-Wl,--import-memory,--export-memory,--max-memory=N`,
+  Zig's std.Thread with a shared memory): a module
   importing `wasi.thread-spawn` must import a shared `env.memory` and export
   `wasi_thread_start`. The owner makes the memory from the limits in the
   module's import section (`importedMemory()`, read when it compiles: the
