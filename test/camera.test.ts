@@ -9,11 +9,12 @@
 //
 //   node --test test/camera.test.ts
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
 	CAMERA_FOURCC_I420, CAMERA_FOURCC_NV12, CAMERA_FOURCC_YUYV, blackFrame, camera420Layout, cameraFourcc, cameraFrameBytes, cameraPixelFormat, rgbaToI420, rgbaToNv12,
 	rgbaToYuyv, testPattern, yuv420To, type CameraPixelFormat,
@@ -419,6 +420,12 @@ describe("createCamera", { concurrency: 1 }, () => {
 	});
 });
 
+const root = fileURLToPath(new URL("..", import.meta.url));
+const zig = process.env.ZIG ?? "zig";
+const zigVersion = spawnSync(zig, ["version"], { encoding: "utf8" });
+const noZig = zigVersion.status !== 0 ? `no ${zig} on PATH` :
+	!zigVersion.stdout.startsWith("0.16.") ? `zig ${zigVersion.stdout.trim()}, not 0.16` : false;
+
 describe("camera Wasm SIMD parity", () => {
 	test("SIMD conversions match pure JS bit-for-bit across widths, tails, strips and extreme RGB values", () => {
 		assert.equal(cameraSimdAvailable(), true, "Wasm SIMD128 should be available in Node 24");
@@ -554,21 +561,18 @@ describe("camera Wasm SIMD parity", () => {
 		}
 	});
 
-	test("embedded camera-simd.wasm matches js/core/camera-simd.zig built with Zig 0.16", (t) => {
-		let ver = "";
-		try { ver = execFileSync("zig", ["version"], { encoding: "utf8" }).trim(); } catch {}
-		if (!ver.startsWith("0.16.")) { t.skip(`requires Zig 0.16 (found ${ver || "none"})`); return; }
+	test("embedded camera-simd.wasm matches js/core/camera-simd.zig built with Zig 0.16", { skip: noZig }, () => {
 		const dir = mkdtempSync(join(tmpdir(), "camera-simd-"));
 		try {
 			const out = join(dir, "camera-simd.wasm");
-			execFileSync("zig", [
+			execFileSync(zig, [
 				"build-exe", "js/core/camera-simd.zig", "-target", "wasm32-freestanding",
 				"-mcpu=generic+simd128", "-O", "ReleaseFast", "-fstrip", "--stack", "0", "-fno-entry",
 				"--export=rgba_to_420", "--export=rgba_to_yuyv", "--export=interleave_uv",
 				"--export=deinterleave_uv", "--export=yuv420_to_yuyv_row",
 				"--import-memory", "--initial-memory=131072", "--max-memory=131072",
 				"--global-base=16", `-femit-bin=${out}`,
-			]);
+			], { cwd: root });
 			assert.equal(readFileSync(out).toString("base64"), CAMERA_SIMD_WASM_B64);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
