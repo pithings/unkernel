@@ -345,6 +345,24 @@ export function bundledBoot(module: WebAssembly.Module): { initrd?: Uint8Array; 
 	};
 }
 
+/**
+ * The most CPUs the kernel runs on by itself with this command line
+ * (nosmp, maxcpus=, nr_cpus=; the last nosmp or maxcpus= counts, and what
+ * follows "--" is init's). Only for what to start ahead: a CPU it leaves
+ * out still starts when the kernel asks for it.
+ */
+function cmdlineMaxCpus(cmdline: string): number {
+	let max = Infinity, possible = Infinity;
+	for (const arg of cmdline.split(/\s+/)) {
+		if (arg === "--") break;
+		if (arg === "nosmp") max = 1;
+		const m = /^(maxcpus|nr_cpus)=(\d+)$/.exec(arg);
+		if (m?.[1] === "maxcpus") max = Math.max(1, Number(m[2]));
+		else if (m && Number(m[2]) > 0) possible = Number(m[2]);
+	}
+	return Math.min(max, possible);
+}
+
 type Resolver = (task: bigint) => void;
 
 /**
@@ -673,11 +691,14 @@ export class Kernel {
 	 * Pre-start every secondary CPU's thread (1..cpus-1) in standby right
 	 * before the kernel enters _start/kw_resume so thread startup and module
 	 * instantiation overlap CPU 0's early boot (or snapshot resume). Each
-	 * waits on its CpuInit.go until startCpu() hands it its idle task.
+	 * waits on its CpuInit.go until startCpu() hands it its idle task. Not
+	 * those `cmdline` keeps offline (undefined at a restore: the kernel
+	 * does not read one).
 	 */
-	prestartCpus(): void {
+	prestartCpus(cmdline: string | undefined): void {
 		if (!this.opts.spawnCpu || this.cpus <= 1 || this.result) return;
-		for (let c = 1; c < this.cpus; c++) {
+		const cpus = Math.min(this.cpus, cmdline === undefined ? Infinity : cmdlineMaxCpus(cmdline));
+		for (let c = 1; c < cpus; c++) {
 			if (this.standby.has(c)) continue;
 			const go = new Int32Array(new SharedArrayBuffer(16));
 			const started = this.spawnCpuThread(c, 0n, go, false);
@@ -1544,7 +1565,7 @@ export class Kernel {
 		this.onStage("start");
 		// Start secondary CPU threads now so their worker startup and module
 		// instantiation overlap CPU 0's early Linux boot (or snapshot resume).
-		this.prestartCpus();
+		this.prestartCpus(restore ? undefined : cmdline);
 		start().then(() => this.fatal(`${entry} returned`), (e) => this.onTrap(e));
 		if (restore?.input.length) this.sendInput(restore.input.slice());
 		return this.exited;

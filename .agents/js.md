@@ -847,7 +847,8 @@ parts that are easy to get wrong.
   2026-11-16). In worker mode the kernel worker starts the CPU threads
   itself (`ServeKernelOptions.spawnCpu`). `Kernel.boot()` starts the
   secondary CPU threads (`1..cpus-1`) in standby right before `_start`
-  (or `kw_resume`), which instantiate the module and wait on their
+  (or `kw_resume`), except those the command line keeps offline (`nosmp`,
+  `maxcpus=`, `nr_cpus=`). They instantiate the module and wait on their
   `CpuInit.go` (a SharedArrayBuffer: the flag, then the idle task) for
   their turn, overlapping their startup with CPU 0's early boot (a
   thread takes tens of milliseconds to start: about 75 ms for a Node
