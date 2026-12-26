@@ -2265,6 +2265,45 @@ test "a64 jit: vector loads that miss the data TLB in their page fill it and run
     }
 }
 
+test "a64 jit: a DC ZVA that faults reports Xt, not the start of its block, in every engine" {
+    const zva = [_]u32{ movz_x0_7, 0xd50b_7423, svc }; // dc zva, x3
+    const page = 0x40000;
+    // The interpreter (runRef), then kw_run: the tier, compiled code with a JIT.
+    for ([_]bool{ true, false }) |ref| {
+        for ([_]u64{ 0, 0x40, 0x44, 0x7f, 0xfc0, 0xfff }) |off| {
+            var m = try Machine.init(t.allocator);
+            defer m.deinit();
+            m.mapData(page, 1);
+            @memset(m.at(page), 0xee);
+            const pa = m.paOf(page);
+            m.code(0x10000, &zva);
+            m.regs.x[3] = page + off;
+            // Read-only, then unmapped, then writable: the block is zeroed.
+            for ([_]?u64{ 2, null, 6 }) |prot| {
+                if (prot) |p| m.map(page, pa, p) else m.unmap(page);
+                m.regs.pc = 0x10000;
+                const ev = if (ref) m.runRef(100) else m.run(100);
+                const block = off & ~@as(u64, 63);
+                if (prot == 6) {
+                    try t.expectEqual(@as(u32, mach.EV_SYSCALL), ev);
+                    for (m.bytes(pa), 0..) |byte, i| try t.expectEqual(@as(u8, if (i & ~@as(u64, 63) == block) 0 else 0xee), byte);
+                } else {
+                    try t.expectEqual(@as(u32, mach.EV_FAULT), ev);
+                    try t.expectEqual(page + off, m.cpu.ev.addr);
+                    try t.expectEqual(@as(u32, 1), m.cpu.ev.access);
+                    try t.expectEqual(@as(u64, 0x10004), m.regs.pc);
+                    for (m.bytes(pa)) |byte| try t.expectEqual(@as(u8, 0xee), byte);
+                }
+            }
+            if (jc.enabled and !ref) {
+                const st = jitStats(&m);
+                try t.expect(st.entries >= 1);
+                try t.expect(st.handbacks >= 2);
+            }
+        }
+    }
+}
+
 test "a64 jit: vector loads with writeback that fill the data TLB or fault in compiled code match the reference" {
     // Every addressing form that writes its base back, each load on a page
     // of its own (a flushed TLB misses each). In turn each page is unmapped

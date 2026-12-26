@@ -403,7 +403,7 @@ fn ror(v: u64, r: u6, esize: u7) u64 {
 // unaligned and page-straddling accesses; they record the fault address and
 // access themselves and return error.PageFault. A single access either
 // happens completely or not at all. Instructions with several accesses
-// (pairs, 128-bit, structures, DC ZVA) must not leave memory half written:
+// (pairs, 128-bit, structures) must not leave memory half written:
 // call `probeWrite` over the whole range before the first store.
 
 pub inline fn load(s: St, comptime T: type, va: u64) Error!T {

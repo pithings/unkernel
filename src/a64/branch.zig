@@ -278,9 +278,11 @@ fn sysOp(s: c.St, inst: u32, op1: u32, crn: u32, crm: u32, op2: u32, rt: u32) c.
 }
 
 /// DC ZVA: zero the aligned `zva_bytes` block that holds va, all or nothing.
+/// A fault reports va itself, not the block's start (as FAR_EL1 does); the
+/// block never crosses a page, so probing va covers it.
 pub fn dcZva(s: c.St, va: u64) c.Error!void {
+    try s.m.probe(va, .write);
     const base = va & ~(zva_bytes - 1);
-    try c.probeWrite(s, base, zva_bytes);
     var i: u64 = 0;
     while (i < zva_bytes) : (i += 8) try c.store(s, u64, base + i, 0);
 }
