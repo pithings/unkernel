@@ -407,7 +407,7 @@ find_wasm_opt() {
 	for w in "${WASM_OPT:-}" "$vendor/toolchain/binaryen/bin/wasm-opt" "$(command -v wasm-opt || true)"; do
 		[ -n "$w" ] && [ -x "$w" ] || continue
 		# Older releases cannot lower table64, and Binaryen <= 133 drops
-		# atomic.fence in --precompute (-O2), breaking SMP barriers.
+		# atomic.fence in --precompute (-O2), breaking barriers made of it.
 		ver="$("$w" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p')"
 		if [ "${ver:-0}" -ge 134 ] && [[ "$("$w" --help 2>/dev/null)" == *--table64-lowering* ]]; then
 			echo "$w"
