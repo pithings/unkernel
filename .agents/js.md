@@ -2346,11 +2346,11 @@ parts that are easy to get wrong.
   (`pnpm test:distro`) boots each built image.
 - The Node CLI's `--image REPO:TAG` and `--image-tar FILE` boot Linux arm64
   Docker images. The importer caches an uncompressed EROFS disk, attached
-  read-only as `/dev/wda`, under `erofs-uncompressed-v1/` in the system
-  temporary cache (`UNKERNEL_IMAGE_CACHE_DIR` overrides the cache root).
+  read-only as `/dev/wda`, under `images/erofs-uncompressed-v1/` in the
+  unkernel cache (`UNKERNEL_IMAGE_CACHE_DIR` overrides the `images/` path).
   The guest keeps writes in a temporary overlay. The command after `--`
   replaces `CMD` and its exit status becomes the CLI's exit status. Images
-  that set `USER` need a base bundle with `kwbox image-user`.
+  need a base bundle with `kw.root=image` support.
 - Distro images by name (`js/node/distro-fetch.ts`, `fetchDistro(name,
   opts)` in node.ts, the CLI's `--distro NAME`): in a source checkout
   (the package root has `kernel/build.sh`) `vendor/build/distro/NAME.erofs`

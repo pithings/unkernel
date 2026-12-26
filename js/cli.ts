@@ -99,15 +99,15 @@ if needed. It streams docker image save to disk on a cache miss.
 --image-tar FILE imports a local docker image save archive. It selects the only
 Linux arm64 image, or the unique :latest among tags of one repository.
 Both options boot the root from an uncompressed, read-only EROFS disk in the
-system temporary directory (UNKERNEL_IMAGE_CACHE_DIR overrides it). Missing or
+unkernel cache's images/ directory (UNKERNEL_IMAGE_CACHE_DIR overrides it). Missing or
 incomplete entries are rebuilt with mkfs.erofs (erofs-utils), or a temporary
 Docker builder if it is unavailable.
 The image runs its ENTRYPOINT and CMD, with the arguments after -- replacing
 CMD. Runtime changes are kept in a temporary overlay in guest memory.
-The CLI returns the image command's exit status. Images that set USER require
-a base bundle with kwbox image-user (kernel/build.sh base in a source checkout).
+The CLI returns the image command's exit status. Images require a base bundle
+with kw.root=image support (kernel/build.sh base in a source checkout).
 Both image options are incompatible with --distro, --initrd, --append, --user, --data,
---mount, --restore and --wasi.
+--zswap, --mount, --restore, --wasi and --run. Use --zram for in-memory swap.
 
 The distro images' console and the SDK's sessions run as the user "user" (uid
 1000, home /home/user), who has sudo without a password; --user NAME makes the
@@ -386,6 +386,10 @@ if (!image && imageCommand.length) {
 	process.exit(1);
 }
 if (image) {
+	if (args.some((arg) => arg === "--zswap" || arg.startsWith("--zswap="))) {
+		process.stderr.write(`[host] ${image.option} cannot be combined with --zswap (requires --data); use --zram instead\n`);
+		process.exit(1);
+	}
 	const conflict = ["distro", "initrd", "append", "user", "data", "mount", "restore", "wasi", "run"].find(flag);
 	if (conflict) {
 		process.stderr.write(`[host] ${image.option} cannot be combined with --${conflict}\n`);
@@ -516,7 +520,7 @@ const initrdPath = useBundle ? "bundled" : initrdName === "none" || /[/.]/.test(
 const userArg = opt("user");
 // An image's command starts right after boot, before the kernel would bring
 // up the other CPUs (on its first idle): kw.smp=boot brings them up first.
-const cmdline = (image ? `console=hvc0 rdinit=/kw/image-init${smpCpus > 1 ? " kw.smp=boot" : ""}` : appendArg ?? (useBundle && bundled.cmdline ? bundled.cmdline
+const cmdline = (image ? `console=hvc0 rdinit=/init kw.root=image${smpCpus > 1 ? " kw.smp=boot" : ""}` : appendArg ?? (useBundle && bundled.cmdline ? bundled.cmdline
 	: (diskSpecs.length || distroOpt) && initrdPath === "none" ? `console=hvc0 root=/dev/wda ${distroOpt ? "ro" : "rw"}` : "console=hvc0 rdinit=/init"))
 	+ (userArg ? ` kw.user=${userArg}` : "");
 // --zram[=MiB], --zswap[=MiB]: swap (CreateKernelOptions.zram, zswap).
@@ -553,10 +557,14 @@ try {
 if (image) {
 	const local = image.option === "--image-tar";
 	const name = local ? rel(image.value) : image.value;
-	process.stderr.write(`[host] importing Docker image ${name}\n`);
 	try {
+		const base = initrd ?? bundled.initrd!;
+		const cpio = base[0] === 0x1f && base[1] === 0x8b ? (await import("node:zlib")).gunzipSync(base)
+			: Buffer.from(base.buffer, base.byteOffset, base.byteLength);
+		if (!cpio.includes("exec /kw/image-init")) throw new Error("the base initramfs lacks kw.root=image support (rebuild with kernel/build.sh base)");
+		process.stderr.write(`[host] importing Docker image ${name}\n`);
 		const { prepareDockerImage } = await import("./node/docker-image.ts");
-		const prepared = await prepareDockerImage(local ? { archive: image.value } : { ref: image.value }, initrd ?? bundled.initrd!, imageCommand);
+		const prepared = await prepareDockerImage(local ? { archive: image.value } : { ref: image.value }, base, imageCommand);
 		initrd = prepared.initrd;
 		imageDisk = prepared.path;
 		imageOutput = prepared.output;

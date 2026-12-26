@@ -40,13 +40,13 @@ out.write(head);
 process.stdin.pipe(out);
 `, { mode: 0o755 });
 
-function tar(entries: [name: string, data: Buffer | string, type?: string, target?: string][]): Buffer {
+function tar(entries: [name: string, data: Buffer | string, type?: string, target?: string, mode?: number][]): Buffer {
 	const chunks: Buffer[] = [];
-	for (const [name, content, type = "0", target = ""] of entries) {
+	for (const [name, content, type = "0", target = "", mode = 0o755] of entries) {
 		const data = Buffer.isBuffer(content) ? content : Buffer.from(content);
 		const header = Buffer.alloc(512);
 		header.write(name);
-		header.write("0000755", 100);
+		header.write(mode.toString(8).padStart(7, "0"), 100);
 		header.write(data.length.toString(8).padStart(11, "0"), 124);
 		header.fill(32, 148, 156);
 		header.write(type, 156);
@@ -117,6 +117,67 @@ const cli = fileURLToPath(new URL("../js/cli.ts", import.meta.url));
 const busybox = "/run/unkernel/busybox";
 const imageFlags = [cli, "--kernel", kernel, "--no-vsock", "--timeout", "15"];
 
+test("Docker image CLI rejects disk-backed swap before import", () => {
+	for (const [option, swap] of [["--image", "--zswap"], ["--image-tar", "--zswap=64"]] as const) {
+		const result = spawnSync(process.execPath, [cli, "--kernel", join(temp, "missing.wasm"), option, "missing", swap], { encoding: "utf8" });
+		assert.equal(result.status, 1, result.stderr);
+		assert.match(result.stderr, /cannot be combined with --zswap/);
+		assert.doesNotMatch(result.stderr, /importing Docker image/);
+	}
+});
+
+test("Docker image CLI rejects an older base before importing the archive", () => {
+	const legacy = join(temp, "legacy.wasm");
+	const name = Buffer.from("unkernel.initrd");
+	const section = Buffer.concat([Buffer.of(name.length), name, gzipSync("old base")]);
+	writeFileSync(legacy, Buffer.concat([Buffer.of(0, 97, 115, 109, 1, 0, 0, 0, 0, section.length), section]));
+	const result = spawnSync(process.execPath, [cli, "--kernel", legacy, "--image-tar", "missing"], { encoding: "utf8" });
+	assert.equal(result.status, 1, result.stderr);
+	assert.match(result.stderr, /kw\.root=image.*kernel\/build\.sh base/);
+	assert.doesNotMatch(result.stderr, /importing Docker image/);
+});
+
+test("kw.root=image halts instead of starting a shell without the launcher", { skip: !existsSync(kernel) }, () => {
+	const result = spawnSync(process.execPath, [...imageFlags, "--distro", "none", "--append", "console=hvc0 rdinit=/init kw.root=image"], {
+		encoding: "utf8", timeout: 20000,
+	});
+	assert.ifError(result.error);
+	assert.equal(result.status, 1, result.stderr);
+	assert.match(result.stdout, /cannot execute \/kw\/image-init/);
+});
+
+test("Docker image boot applies the base init's ASLR and zram settings", { skip: noImageBoot }, () => {
+	const path = join(temp, "boot.tar");
+	writeFileSync(path, archive({ layers: [], entrypoint: [] }));
+	for (const flags of [[], ["--aslr", "--zram=64"]]) {
+		const script = `${busybox} cat /proc/cmdline; printf 'aslr='; ${busybox} cat /proc/sys/kernel/randomize_va_space /sys/block/zram0/disksize /proc/swaps; exit 42`;
+		const result = spawnSync(process.execPath, [...imageFlags, ...flags, "--input", "{0}", "--image-tar", path, "--", busybox, "sh", "-c", script], {
+			env: { ...process.env, UNKERNEL_MKFS_EROFS: formatter }, encoding: "utf8", timeout: 20000,
+		});
+		assert.ifError(result.error);
+		assert.equal(result.status, 42, result.stderr);
+		assert.match(result.stdout, /rdinit=\/init kw\.root=image/);
+		assert.match(result.stdout, flags.includes("--aslr") ? /^aslr=2\r?$/m : /^aslr=0\r?$/m);
+		if (flags.includes("--zram=64")) {
+			assert.match(result.stdout, /^67108864\r?$/m);
+			assert.match(result.stdout, /^\/dev\/zram0\s/m);
+		} else assert.doesNotMatch(result.stdout, /^\/dev\/zram0\s/m);
+	}
+});
+
+test("Docker image boot preserves /run contents and permissions through /var/run", { skip: noImageBoot }, () => {
+	const path = join(temp, "run.tar");
+	const layer = tar([["run/mysqld", "", "5", "", 0o777], ["run/mysqld/marker", "from image\n"], ["var/run", "", "2", "/run"]]);
+	writeFileSync(path, archive({ layers: [layer], entrypoint: [] }));
+	const script = `${busybox} stat -c %a /run/mysqld && ${busybox} cat /var/run/mysqld/marker`;
+	const result = spawnSync(process.execPath, [...imageFlags, "--input", "{0}", "--image-tar", path, "--", busybox, "sh", "-c", script], {
+		env: { ...process.env, UNKERNEL_MKFS_EROFS: formatter }, encoding: "utf8", timeout: 20000,
+	});
+	assert.ifError(result.error);
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /^777\r?\nfrom image\r?$/m);
+});
+
 test("Docker image CLI preserves explicit environment values on cold and cached boots", { skip: noImageBoot }, () => {
 	const path = join(temp, "env.tar");
 	const env = ["PWD=/image/pwd", "SHLVL=9", "HOME=/image/home", "PATH=/opt/bin:/bin", "EMPTY=", "VALUE=a=b 'quoted' $literal\nnext"];
@@ -176,6 +237,18 @@ test("Docker save resolves relative layer links and rejects cycles", async () =>
 	])), /cyclic link in Docker archive/);
 });
 
+test("Docker layers resolve symlink parents inside the image for files, whiteouts and hard links", async () => {
+	const lower = tar([["bin", "", "2", "usr/bin"], ["usr/bin/old", "lower"], ["usr/local", "", "2", "../bin"], ["tools", "", "2", "/usr/local"]]);
+	const upper = tar([["bin/hello", "upper"], ["tools/.wh.old", ""], ["usr/local/alias", "", "1", "tools/hello"]]);
+	const { entries } = await load(archive({ layers: [lower, upper] }));
+	assert.equal(entries.get("bin")?.link, "usr/bin");
+	assert.equal(entries.has("usr/bin/old"), false);
+	assert.equal(readMetadata(entries.get("usr/bin/hello")!.data).toString(), "upper");
+	assert.equal(entries.get("usr/bin/alias")?.link, "usr/bin/hello");
+	const cycle = tar([["bin", "", "2", "bin"]]);
+	await assert.rejects(load(archive({ layers: [cycle, tar([["bin/hello", ""]])] })), /too many.*symlinks/);
+});
+
 test("Docker layers preserve binary PAX xattrs on the file's inode", async () => {
 	const attrs = new Map([
 		["SCHILY.xattr.user.binary", Buffer.from([0, 0xff, 10, 61])],
@@ -220,6 +293,20 @@ test("Docker save selects the only arm64 image or one repository's unique latest
 	await assert.rejects(load(archive(arm, { ...latest, tag: "elsewhere:latest" })), /multiple linux\/arm64 images \(sample:1, elsewhere:latest\)/);
 	await assert.rejects(load(archive(arm, { ...latest, tag: "sample:2" })), /multiple linux\/arm64 images \(sample:1, sample:2\)/);
 	await assert.rejects(load(archive(latest, { layers: [], tag: null })), /multiple linux\/arm64 images \(sample:latest, <untagged>\)/);
+});
+
+test("Docker image cache defaults to the shared cache's images directory", async () => {
+	const previous = process.env.UNKERNEL_CACHE_DIR;
+	process.env.UNKERNEL_CACHE_DIR = join(temp, "shared");
+	delete process.env.UNKERNEL_IMAGE_CACHE_DIR;
+	try {
+		const { path } = await load(archive({ layers: [tar([["payload", "shared cache"]])] }));
+		assert.ok(path.startsWith(join(temp, "shared", "images/")), path);
+	} finally {
+		process.env.UNKERNEL_IMAGE_CACHE_DIR = join(temp, "cache");
+		if (previous === undefined) delete process.env.UNKERNEL_CACHE_DIR;
+		else process.env.UNKERNEL_CACHE_DIR = previous;
+	}
 });
 
 test("concurrent imports publish one cached disk and regenerate the command per boot", async () => {

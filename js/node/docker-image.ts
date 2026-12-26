@@ -5,13 +5,13 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createWriteStream, lstatSync, mkdirSync, mkdtempSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { createGunzip, createZstdDecompress, gzipSync } from "node:zlib";
 import { probeDistro } from "../core/distro.ts";
+import { defaultCacheDir } from "./distro-fetch.ts";
 import { archivePath, readMetadata, readTar, streamRange, tarHeader, tarPadding, wholeFile, type FileRange, type TarEntry } from "./image-tar.ts";
 
 type Inode = Omit<TarEntry, "name" | "data" | "link"> & {
@@ -25,21 +25,33 @@ type Directory = Inode & { type: "5"; children: Map<string, Inode> };
 const emptyDirectory = (): Directory => ({ type: "5", mode: 0o755, uid: 0, gid: 0, mtime: 0, major: 0, minor: 0, children: new Map() });
 const fileTypes = new Set(["0", "2", "3", "4", "5", "6", "7"]);
 
-function mkdir(root: Directory, path: string): Map<string, Inode> {
-	let children = root.children;
-	for (const part of path.split("/").filter((part) => part && part !== ".")) {
+function directory(root: Directory, path: string, create = false): Map<string, Inode> | undefined {
+	const stack = [root.children];
+	const pending = path.split("/").reverse();
+	let symlinks = 0;
+	while (pending.length) {
+		const part = pending.pop()!;
+		if (!part || part === ".") continue;
+		if (part === "..") {
+			if (stack.length > 1) stack.pop();
+			continue;
+		}
+		const children = stack.at(-1)!;
 		let entry = children.get(part);
-		if (!entry) children.set(part, entry = emptyDirectory());
-		if (!entry.children) throw new Error(`not a directory in image: ${path}`);
-		children = entry.children;
+		if (!entry && create) children.set(part, entry = emptyDirectory());
+		if (entry?.type === "2" && entry.link) {
+			if (++symlinks > 40) throw new Error(`too many image symlinks: ${path}`);
+			if (entry.link.startsWith("/")) stack.length = 1;
+			pending.push(...entry.link.split("/").reverse());
+			continue;
+		}
+		if (!entry?.children) {
+			if (!create) return;
+			throw new Error(`not a directory in image: ${path}`);
+		}
+		stack.push(entry.children);
 	}
-	return children;
-}
-
-function lookup(root: Inode, path: string): Inode | undefined {
-	let entry: Inode | undefined = root;
-	for (const part of path.split("/").filter((part) => part && part !== ".")) entry = entry?.children?.get(part);
-	return entry;
+	return stack.at(-1);
 }
 
 async function unpack(data: FileRange, file: string): Promise<FileRange> {
@@ -60,7 +72,7 @@ function applyLayer(root: Directory, tar: FileRange): void {
 			continue;
 		}
 		// A whiteout only hides entries from earlier layers.
-		const parent = lookup(root, posix.dirname(entry.name))?.children;
+		const parent = directory(root, posix.dirname(entry.name));
 		if (base === ".wh..wh..opq") parent?.clear();
 		else if (base.length > 4) parent?.delete(base.slice(4));
 		else throw new Error("empty image whiteout");
@@ -79,7 +91,7 @@ function applyLayer(root: Directory, tar: FileRange): void {
 			Object.assign(root, node);
 			continue;
 		}
-		const parent = mkdir(root, posix.dirname(name));
+		const parent = directory(root, posix.dirname(name), true)!;
 		const base = posix.basename(name);
 		if (type === "5") node.children = parent.get(base)?.children ?? new Map();
 		if (node.type === "0") node.data = data;
@@ -92,13 +104,13 @@ function applyLayer(root: Directory, tar: FileRange): void {
 	const linking = new Set<string>();
 	function link(name: string): Inode | undefined {
 		const entry = links.get(name);
-		if (!entry) return lookup(root, name);
+		if (!entry) return directory(root, posix.dirname(name))?.get(posix.basename(name));
 		if (linking.has(name)) throw new Error(`cyclic image hard link: ${name}`);
 		linking.add(name);
 		const node = link(entry.target);
 		if (!name || !node || node.children) throw new Error(`invalid image hard link ${name} -> ${entry.target}`);
 		if (entry.xattrs) node.xattrs = new Map([...(node.xattrs ?? []), ...entry.xattrs]);
-		mkdir(root, posix.dirname(name)).set(posix.basename(name), node);
+		directory(root, posix.dirname(name), true)!.set(posix.basename(name), node);
 		linking.delete(name);
 		links.delete(name);
 		return node;
@@ -150,14 +162,9 @@ const words = (args: string[]) => args.map(quote).join(" ");
 // Runs under the base initramfs. Mounts and DHCP are owned by the base;
 // only the image command runs with the imported tree as its root.
 const bootScript = (exitToken: string) => `#!/bin/busybox sh
-export PATH=/bin
 fail() { echo "unkernel image: $*" >&2; halt -f; }
 image=/kw/image
-mount -t devtmpfs devtmpfs /dev &&
-mount -t proc -o nosuid,nodev,noexec proc /proc &&
-mount -t sysfs -o nosuid,nodev,noexec sysfs /sys &&
-mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs /run &&
-ln -s / /run/kw-lower || fail "cannot set up kernel mounts"
+ln -s / /run/kw-lower || fail "cannot set up /run/kw-lower"
 mkdir "$image" /kw/image-disk /run/kw-image-upper /run/kw-image-work &&
 mount -t erofs -o ro /dev/wda /kw/image-disk &&
 mount -t overlay overlay -o lowerdir=/kw/image-disk,upperdir=/run/kw-image-upper,workdir=/run/kw-image-work,redirect_dir=off,index=off,xino=off,metacopy=off "$image" || fail "cannot mount image root disk"
@@ -167,8 +174,8 @@ mount -t overlay overlay -o lowerdir=/kw/image-disk,upperdir=/run/kw-image-upper
 mount --rbind /dev "$image/dev" &&
 mount --bind /proc "$image/proc" &&
 mount --rbind /sys "$image/sys" &&
-mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs "$image/run" &&
-mkdir "$image/run/unkernel" &&
+[ ! -L "$image/run/unkernel" ] && mkdir -p "$image/run/unkernel" &&
+mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs "$image/run/unkernel" &&
 cp /bin/busybox /kw/layer/usr/bin/kwbox /kw/image-launch "$image/run/unkernel/" || fail "cannot set up image mounts"
 if [ -s /etc/resolv.conf ]; then
 	cp /etc/resolv.conf "$image/run/unkernel/resolv.conf" || fail "cannot copy DNS configuration"
@@ -416,7 +423,11 @@ async function imageRoot(archive: FileRange, work: string) {
 	}
 	const root = emptyDirectory();
 	for (const [i, layer] of selected.layers.entries()) applyLayer(root, await unpack(member(layer), join(work, `layer-${i}.tar`)));
-	for (const path of ["dev", "proc", "sys", "run"]) mkdir(root, path);
+	for (const path of ["dev", "proc", "sys", "run"]) {
+		const entry = root.children.get(path);
+		if (!entry) root.children.set(path, emptyDirectory());
+		else if (!entry.children) throw new Error(`not a directory in image: ${path}`);
+	}
 	return { root, config: jsonObject(selected.config.config ?? {}) };
 }
 
@@ -452,7 +463,7 @@ async function buildDisk(root: Inode, output: string): Promise<void> {
 
 function imageCache(): string {
 	const uid = process.getuid?.();
-	const cache = process.env.UNKERNEL_IMAGE_CACHE_DIR || join(tmpdir(), `unkernel-images${uid === undefined ? "" : `-${uid}`}`);
+	const cache = process.env.UNKERNEL_IMAGE_CACHE_DIR || join(defaultCacheDir(), "images");
 	mkdirSync(cache, { recursive: true, mode: 0o700 });
 	const st = lstatSync(cache);
 	if (!st.isDirectory() || (uid !== undefined && (st.uid !== uid || (st.mode & 0o077) !== 0)))
