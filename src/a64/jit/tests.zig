@@ -2274,13 +2274,15 @@ test "a64 jit: a DC ZVA that faults reports Xt, not the start of its block, in e
             var m = try Machine.init(t.allocator);
             defer m.deinit();
             m.mapData(page, 1);
-            @memset(m.at(page), 0xee);
             const pa = m.paOf(page);
             m.code(0x10000, &zva);
             m.regs.x[3] = page + off;
-            // Read-only, then unmapped, then writable: the block is zeroed.
-            for ([_]?u64{ 2, null, 6 }) |prot| {
-                if (prot) |p| m.map(page, pa, p) else m.unmap(page);
+            // Writable, twice: the first misses the write TLB, the second hits
+            // it (compiled code zeroes the block itself). Then read-only and
+            // unmapped.
+            for ([_]?u64{ 6, 6, 2, null }, 0..) |prot, pass| {
+                if (pass != 1) if (prot) |p| m.map(page, pa, p) else m.unmap(page);
+                @memset(m.bytes(pa), 0xee);
                 m.regs.pc = 0x10000;
                 const ev = if (ref) m.runRef(100) else m.run(100);
                 const block = off & ~@as(u64, 63);
@@ -2294,11 +2296,11 @@ test "a64 jit: a DC ZVA that faults reports Xt, not the start of its block, in e
                     try t.expectEqual(@as(u64, 0x10004), m.regs.pc);
                     for (m.bytes(pa)) |byte| try t.expectEqual(@as(u8, 0xee), byte);
                 }
-            }
-            if (jc.enabled and !ref) {
-                const st = jitStats(&m);
-                try t.expect(st.entries >= 1);
-                try t.expect(st.handbacks >= 2);
+                if (jc.enabled and !ref) {
+                    const st = jitStats(&m);
+                    try t.expectEqual(pass + 1, st.entries);
+                    try t.expectEqual(([_]u64{ 1, 1, 2, 3 })[pass], st.handbacks); // all but the TLB hit
+                }
             }
         }
     }
