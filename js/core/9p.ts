@@ -61,7 +61,7 @@
 import type { MaybePromise } from "./block.ts";
 import { ERRNO, FS_DEFAULT_OWNER, FsError, type Fs, type FsAttr, type FsDirEntry, type FsFile, type FsFileType, type FsSetAttr } from "./fs.ts";
 import type { MountStats } from "./mounts.ts";
-import { saveVsockConnection, type Vsock, type VsockConnection, type VsockConnSnapshot, type VsockListener } from "./vsock.ts";
+import { directVsockConnection, saveVsockConnection, type Vsock, type VsockConnection, type VsockConnSnapshot, type VsockDirect, type VsockListener } from "./vsock.ts";
 import { errorText } from "./output.ts";
 
 /** The 9p server's vsock port (the 9P well-known port; kw9p's). */
@@ -242,6 +242,61 @@ class Reader {
 		this.at += n;
 		return b;
 	}
+}
+
+type Reply = Uint8Array | { hdr: Uint8Array; payload: Uint8Array };
+
+function isThenable<T>(v: MaybePromise<T>): v is Promise<T> {
+	return v !== null && (typeof v === "object" || typeof v === "function") && typeof (v as Promise<T>).then === "function";
+}
+
+function readReply(tag: number, data: Uint8Array, count: number): Reply {
+	const n = Math.min(data.length, count);
+	const hdr = new Uint8Array(HDR + 4);
+	const dv = new DataView(hdr.buffer);
+	dv.setUint32(0, HDR + 4 + n, true);
+	dv.setUint8(4, Tread + 1);
+	dv.setUint16(5, tag, true);
+	dv.setUint32(HDR, n, true);
+	return { hdr, payload: n === data.length ? data : data.subarray(0, n) };
+}
+
+function writeTimespec(w: Writer, t: number): void {
+	const s = Math.floor(t / 1000);
+	w.u64(s).u64(Math.min(999999999, Math.round((t - s * 1000) * 1e6)));
+}
+
+function getattrWriter(path: string, a: FsAttr, byPath: boolean): Writer {
+	const size = a.size ?? 0;
+	const perm = a.mode ?? (a.type === "dir" ? 0o755 : a.type === "symlink" ? 0o777 : 0o644);
+	const fmt = a.type === "dir" ? S_IFDIR : a.type === "symlink" ? S_IFLNK : S_IFREG;
+	const w = new Writer(HDR + 153).u64(P9_STATS_BASIC).qid(qidOf(path, a, byPath)).u32(fmt | (perm & 0o7777))
+		.u32(a.uid ?? FS_DEFAULT_OWNER).u32(a.gid ?? FS_DEFAULT_OWNER).u64(a.nlink ?? (a.type === "dir" ? 2 : 1)).u64(0).u64(size).u64(4096)
+		.u64(Math.ceil(size / 512));
+	const m = a.mtimeMs ?? Date.now();
+	writeTimespec(w, a.atimeMs ?? m);
+	writeTimespec(w, m);
+	writeTimespec(w, a.ctimeMs ?? m);
+	return w.u64(0).u64(0).u64(0).u64(0);
+}
+
+function readdirWriter(f: Fid, offset: number, count: number, msize: number, byPath: boolean): Writer {
+	const max = Math.min(count, msize - HDR - 4);
+	const w = new Writer(Math.min(max, 65536) + HDR + 4);
+	w.u32(0);
+	const start = w.n;
+	const dir = f.dir!;
+	for (let i = offset; i < dir.length; i++) {
+		const e = dir[i]!;
+		const name = enc.encode(e.name);
+		if (w.n - start + 24 + name.length > max) break;
+		const path = e.name === "." ? f.path : e.name === ".." ? parent(f.path) : join(f.path, e.name);
+		w.u8(qidType(e.type)).u32(0).u64(inode(path, byPath ? undefined : e.ino, e.dev));
+		w.u64(i + 1).u8(e.type === "dir" ? DT_DIR : e.type === "symlink" ? DT_LNK : DT_REG);
+		w.u16(name.length).bytes(name);
+	}
+	w.dv.setUint32(HDR, w.n - start, true);
+	return w;
 }
 
 const typeOf = (frame: Uint8Array) => frame[4]!;
@@ -431,7 +486,7 @@ class Server implements P9Server {
 	#closed = false;
 
 	constructor(vsock: Vsock, log: (msg: string) => void) {
-		this.log = log;
+		this.log = (msg) => { try { log(msg); } catch {} };
 		this.#listener = vsock.listen(P9_PORT, (conn) => {
 			const c = new Connection(this, conn);
 			this.#conns.add(c);
@@ -504,7 +559,8 @@ class Server implements P9Server {
 class Connection {
 	#server: Server;
 	#conn: VsockConnection;
-	#writer: WritableStreamDefaultWriter<Uint8Array | string>;
+	#direct: VsockDirect | undefined;
+	#writer: WritableStreamDefaultWriter<Uint8Array | string> | undefined;
 	#asm: P9FrameAssembler;
 	#msize: number;
 	#session: Session | undefined;
@@ -519,7 +575,8 @@ class Connection {
 	constructor(server: Server, conn: VsockConnection, session?: Session) {
 		this.#server = server;
 		this.#conn = conn;
-		this.#writer = conn.writable.getWriter();
+		this.#direct = directVsockConnection(conn);
+		if (!this.#direct) this.#writer = conn.writable.getWriter();
 		this.#msize = session?.msize ?? MSIZE;
 		this.#asm = new P9FrameAssembler(MSIZE);
 		this.#session = session;
@@ -545,7 +602,47 @@ class Connection {
 		this.#conn.reset();
 	}
 
-	async run(): Promise<void> {
+	run(): Promise<void> {
+		if (this.#direct) {
+			return new Promise<void>((resolve) => {
+				const finish = () => {
+					if (this.#done) return;
+					this.#done = true;
+					this.#conn.close();
+					this.#queue = [];
+					this.#session?.destroy();
+					this.#session?.exp.opened(this, false);
+					resolve();
+				};
+				this.#direct!.attach(
+					(chunk) => {
+						if (this.#done) return;
+						try {
+							if (!this.#asm.buffered && chunk.length >= HDR) {
+								const size = (chunk[0]! | (chunk[1]! << 8) | (chunk[2]! << 16) | (chunk[3]! << 24)) >>> 0;
+								if (size === chunk.length && size <= this.#asm.maxSize) {
+									this.#frame(chunk);
+									if (this.#queue.length >= QUEUE) this.#direct!.pause();
+									return;
+								}
+							}
+							this.#asm.push(chunk);
+							for (let f = this.#asm.next(); f; f = this.#asm.next()) this.#frame(f);
+							if (this.#queue.length >= QUEUE) this.#direct!.pause();
+						} catch (e) {
+							this.#server.log(`[9p] ${this.#session?.exp.name ?? "connection"}: ${(e as Error)?.message ?? e}; resetting`);
+							try { this.#conn.reset(); } catch {}
+							try { finish(); } catch {}
+						}
+					},
+					() => finish(),
+				);
+			});
+		}
+		return this.#runStream();
+	}
+
+	async #runStream(): Promise<void> {
 		const reader = this.#conn.readable.getReader();
 		try {
 			for (;;) {
@@ -575,15 +672,27 @@ class Connection {
 		}
 	}
 
-	#send(frame: Uint8Array): void {
+	#send(reply: Reply): void {
 		if (this.#done) return;
 		const s = this.#session?.exp.stats;
-		if (s) {
-			const t = typeOf(frame);
-			if (t === Rlerror) s.errors++;
-			else if (t === Tread + 1) s.bytesRead += frame.length - HDR - 4;
+		if (reply instanceof Uint8Array) {
+			if (s) {
+				const t = typeOf(reply);
+				if (t === Rlerror) s.errors++;
+				else if (t === Tread + 1) s.bytesRead += reply.length - HDR - 4;
+			}
+			if (this.#direct) this.#direct.writeOwned(reply);
+			else void this.#writer!.write(reply).catch(() => {});
+			return;
 		}
-		void this.#writer.write(frame).catch(() => {});
+		if (s) s.bytesRead += reply.payload.length;
+		if (this.#direct) this.#direct.writeOwned2(reply.hdr, reply.payload);
+		else {
+			const out = new Uint8Array(reply.hdr.length + reply.payload.length);
+			out.set(reply.hdr, 0);
+			out.set(reply.payload, reply.hdr.length);
+			void this.#writer!.write(out).catch(() => {});
+		}
 	}
 
 	#frame(frame: Uint8Array): void {
@@ -635,6 +744,21 @@ class Connection {
 			this.#send(errorReply(tag, type === Tauth ? ERRNO.EOPNOTSUPP! : ERRNO.EBADF!));
 			return;
 		}
+		if (this.#inFlight < WINDOW && !this.#queue.length) {
+			const res = this.#session!.dispatch(frame);
+			if (!isThenable(res)) {
+				if (res) this.#send(res);
+				return;
+			}
+			this.#inFlight++;
+			void res.then((reply) => {
+				if (reply) this.#send(reply);
+			}).finally(() => {
+				this.#inFlight--;
+				this.#pump();
+			});
+			return;
+		}
 		this.#queue.push({ frame, tag });
 		this.#pump();
 	}
@@ -643,8 +767,13 @@ class Connection {
 	#pump(): void {
 		while (this.#session && this.#inFlight < WINDOW && this.#queue.length) {
 			const q = this.#queue.shift()!;
+			const res = this.#session.dispatch(q.frame);
+			if (!isThenable(res)) {
+				if (res) this.#send(res);
+				continue;
+			}
 			this.#inFlight++;
-			void this.#session.call(q.frame).then((reply) => {
+			void res.then((reply) => {
 				if (reply) this.#send(reply);
 			}).finally(() => {
 				this.#inFlight--;
@@ -652,6 +781,7 @@ class Connection {
 			});
 		}
 		if (this.#queue.length < QUEUE) {
+			this.#direct?.resume();
 			const w = this.#wake;
 			this.#wake = undefined;
 			w?.();
@@ -687,7 +817,7 @@ interface Fid {
 	/** Directory listing taken at readdir offset 0 (with . and ..). */
 	dir?: FsDirEntry[];
 	/** Writes, truncation, fsync and clunk through this fid run in order. */
-	chain: Promise<unknown>;
+	chain?: Promise<unknown>;
 }
 
 /** What names a directory apart from its path: the backend's (dev, ino); "" without one (0 counts as none) or for anything else. */
@@ -707,8 +837,9 @@ const unbig = (v: string | undefined) => (v === undefined ? undefined : BigInt(v
 /** A running request: `dead` once it was flushed or timed out (its result is dropped). */
 interface Pending {
 	dead: boolean;
-	resolve: (r: Uint8Array | null) => void;
-	timer?: ReturnType<typeof setTimeout>;
+	type: number;
+	deadline: number;
+	resolve: (r: Reply | null) => void;
 	/** Waiting for the path gate: leave its queue (the request died). */
 	cancel?: () => void;
 }
@@ -731,13 +862,18 @@ class PathGate {
 	#alone = false;
 	#waiting: Array<{ alone: boolean; go: (entered: boolean) => void }> = [];
 
-	/** True once entered (at once when nothing is in the way); false if `state` died while waiting. */
-	enter(alone: boolean, state: Pending): true | Promise<boolean> {
+	tryEnter(alone: boolean): boolean {
 		if (!this.#waiting.length && !this.#alone && !(alone && this.#shared)) {
 			if (alone) this.#alone = true;
 			else this.#shared++;
 			return true;
 		}
+		return false;
+	}
+
+	/** True once entered (at once when nothing is in the way); false if `state` died while waiting. */
+	enter(alone: boolean, state: Pending): true | Promise<boolean> {
+		if (this.tryEnter(alone)) return true;
 		return new Promise((go) => {
 			const w = { alone, go };
 			this.#waiting.push(w);
@@ -775,6 +911,9 @@ class Session {
 	#msize: number;
 	#pending = new Map<number, Pending>();
 	#gate = new PathGate();
+	#sweepTimer: ReturnType<typeof setTimeout> | undefined;
+	#sweepAt = 0;
+	#sweepRefd = false;
 	#destroyed = false;
 
 	constructor(exp: Export, msize: number) {
@@ -828,7 +967,7 @@ class Session {
 		};
 		await Promise.all(saved.map(async (s) => {
 			const f: Fid = {
-				path: s.path, type: s.type, chain: Promise.resolve(), ids: [],
+				path: s.path, type: s.type, ids: [],
 				...(s.dir ? { dir: s.dir.map((e) => ({ name: e.name, type: e.type, ino: unbig(e.ino), dev: unbig(e.dev) })) } : {}),
 			};
 			this.#fids.set(s.fid, f);
@@ -913,9 +1052,11 @@ class Session {
 	destroy(): void {
 		if (this.#destroyed) return;
 		this.#destroyed = true;
+		clearTimeout(this.#sweepTimer);
+		this.#sweepTimer = undefined;
+		this.#sweepRefd = false;
 		for (const p of this.#pending.values()) {
 			p.dead = true;
-			clearTimeout(p.timer);
 			p.cancel?.();
 			p.resolve(null);
 		}
@@ -929,18 +1070,61 @@ class Session {
 		const p = this.#pending.get(tag);
 		if (!p) return;
 		p.dead = true;
-		clearTimeout(p.timer);
 		this.#pending.delete(tag);
+		this.#maybeUnrefSweep();
 		p.cancel?.();
 		p.resolve(null);
 	}
 
+	#armSweep(at: number): void {
+		this.#sweepAt = at;
+		this.#sweepRefd = true;
+		this.#sweepTimer = setTimeout(() => this.#sweep(), Math.max(1, Math.ceil(at - performance.now())));
+	}
+
+	#maybeUnrefSweep(): void {
+		if (!this.#pending.size && this.#sweepTimer && this.#sweepRefd) {
+			(this.#sweepTimer as { unref?: () => void }).unref?.();
+			this.#sweepRefd = false;
+		}
+	}
+
+	#sweep(): void {
+		this.#sweepTimer = undefined;
+		this.#sweepRefd = false;
+		if (!this.#pending.size) return;
+		const now = performance.now();
+		let next = Infinity;
+		for (const [tag, p] of [...this.#pending]) {
+			if (p.dead) {
+				this.#pending.delete(tag);
+				continue;
+			}
+			if (p.deadline <= now) {
+				p.dead = true;
+				this.#pending.delete(tag);
+				p.cancel?.();
+				this.#log(`${MSG_NAMES[p.type] ?? p.type}: the handler did not answer within ${this.exp.timeout} ms; the guest gets ETIMEDOUT`);
+				p.resolve(errorReply(tag, ERRNO.ETIMEDOUT!));
+			} else if (p.deadline < next) {
+				next = p.deadline;
+			}
+		}
+		if (next < Infinity) this.#armSweep(next);
+	}
 
 	#closeFile(f: Fid): void {
 		const file = f.file;
 		f.file = undefined;
 		f.open = undefined;
-		if (file?.close) void this.#ordered(f, () => file.close!()).catch((e) => this.#failed("close", e));
+		if (file?.close) {
+			try {
+				const r = this.#ordered(f, () => file.close!());
+				if (isThenable(r)) void Promise.resolve(r).catch((e) => this.#failed("close", e));
+			} catch (e) {
+				this.#failed("close", e);
+			}
+		}
 	}
 
 	#failed(what: string, e: unknown): number {
@@ -949,33 +1133,440 @@ class Session {
 		return n || ERRNO.EIO!;
 	}
 
-	call(frame: Uint8Array): Promise<Uint8Array | null> {
-		const type = typeOf(frame), tag = tagOf(frame);
-		if (this.#destroyed) return Promise.resolve(null);
+	/** Register an in-flight async request with the shared timeout sweeper. */
+	#wrapAsync(type: number, tag: number, run: (state: Pending) => Promise<Reply | null>): Promise<Reply | null> {
 		return new Promise((resolve) => {
-			const state: Pending = { dead: false, resolve };
-			this.#pending.set(tag, state);
 			const timeout = this.exp.timeout;
-			if (timeout > 0) state.timer = setTimeout(() => {
-				if (state.dead) return;
-				state.dead = true;
-				this.#pending.delete(tag);
-				state.cancel?.();
-				this.#log(`${MSG_NAMES[type] ?? type}: the handler did not answer within ${timeout} ms; the guest gets ETIMEDOUT`);
-				resolve(errorReply(tag, ERRNO.ETIMEDOUT!));
-			}, timeout);
-			let run: Promise<Writer>;
-			try {
-				run = this.#handle(type, new Reader(frame), state);
-			} catch (e) {
-				run = Promise.reject(e);
+			const deadline = timeout > 0 ? performance.now() + timeout : Infinity;
+			const state: Pending = { dead: false, type, deadline, resolve };
+			this.#pending.set(tag, state);
+			if (timeout > 0) {
+				if (!this.#sweepTimer) {
+					this.#armSweep(deadline);
+				} else if (deadline < this.#sweepAt) {
+					clearTimeout(this.#sweepTimer);
+					this.#armSweep(deadline);
+				} else if (!this.#sweepRefd) {
+					(this.#sweepTimer as { ref?: () => void }).ref?.();
+					this.#sweepRefd = true;
+				}
 			}
-			run.then((w) => w.finish(type + 1, tag), (e) => errorReply(tag, this.#failed(MSG_NAMES[type] ?? String(type), e))).then((reply) => {
-				clearTimeout(state.timer);
-				if (this.#pending.get(tag) === state) this.#pending.delete(tag);
-				if (!state.dead) resolve(reply);
-			});
+			let p: Promise<Reply | null>;
+			try {
+				p = run(state);
+			} catch (e) {
+				p = Promise.reject(e);
+			}
+			p.then(
+				(reply) => {
+					if (this.#pending.get(tag) === state) {
+						this.#pending.delete(tag);
+						this.#maybeUnrefSweep();
+					}
+					if (!state.dead) resolve(reply);
+				},
+				(e) => {
+					const err = errorReply(tag, this.#failed(MSG_NAMES[type] ?? String(type), e));
+					if (this.#pending.get(tag) === state) {
+						this.#pending.delete(tag);
+						this.#maybeUnrefSweep();
+					}
+					if (!state.dead) resolve(err);
+				},
+			);
 		});
+	}
+
+	/** Hand an async continuation off while holding the path gate, releasing it in finally. */
+	#handoffGated(type: number, tag: number, alone: boolean, state: Pending | undefined, run: (s: Pending) => Promise<Reply | null>): Promise<Reply | null> {
+		if (state) return run(state).finally(() => this.#gate.leave(alone));
+		return this.#wrapAsync(type, tag, (s) => run(s).finally(() => this.#gate.leave(alone)));
+	}
+
+	/** Attach a synchronously opened regular file; closes it and returns false if the session was destroyed during open/create. */
+	#attachSyncOpen(f: Fid, opened: FsFile, write: boolean): boolean {
+		if (this.#destroyed || (write && !opened.write)) {
+			try {
+				const cl = opened.close?.();
+				if (isThenable(cl)) void cl.catch(() => {});
+			} catch {}
+			if (this.#destroyed) return false;
+			throw new FsError("EACCES", `${f.path}: not writable`);
+		}
+		if (f.file) this.#closeFile(f);
+		f.file = opened;
+		return true;
+	}
+
+	/** Advance one walk component's name check and path computation (shared by sync and async walk). */
+	#walkNext(r: Reader, path: string, ftype: FsFileType): { name: string; next: string } {
+		const name = r.name();
+		if (ftype !== "dir") throw new FsError("ENOTDIR");
+		return { name, next: name === ".." ? parent(path) : (checkName(name), join(path, name)) };
+	}
+
+	/** Apply one resolved walk component's attributes (shared by sync and async walk). */
+	#walkApply(name: string, next: string, path: string, a: FsAttr, ids: string[], qids: Qid[]): FsFileType {
+		if (name !== "..") a.type === "dir" && ids.push(dirId(a));
+		else if (path !== "/") ids.pop();
+		qids.push(qidOf(next, a, this.exp.byPath));
+		return a.type;
+	}
+
+	/** Verify fid directory-ness matches current attributes before opening (shared by sync and async lopen). */
+	#checkLopenAttr(f: Fid, a: FsAttr): void {
+		if ((a.type === "dir") !== (f.type === "dir")) throw new FsError("ESTALE", `${f.path}: ${a.type === "dir" ? "a directory now" : "no longer a directory"}`);
+		f.type = a.type;
+	}
+
+	/** Commit walk result to `#fids` and build the Rwalk reply (shared by sync and async walk). */
+	#finishWalkReply(tag: number, newfid: number, path: string, ftype: FsFileType, ids: string[], qids: Qid[], n: number, dead: boolean): Uint8Array | null {
+		if (dead || this.#destroyed) return null;
+		if (qids.length === n) {
+			const old = this.#fids.get(newfid);
+			if (old) this.#closeFile(old);
+			this.#fids.set(newfid, { path, type: ftype, chain: old?.chain, ids });
+		}
+		const w = new Writer(HDR + 2 + 13 * qids.length).u16(qids.length);
+		for (const q of qids) w.qid(q);
+		return w.finish(Twalk + 1, tag);
+	}
+
+	/** Build Rlopen reply and record open metadata (shared by sync and async lopen). */
+	#finishLopenReply(tag: number, f: Fid, a: FsAttr, open: { read: boolean; write: boolean; append: boolean; file: FsFile } | undefined, dead: boolean): Uint8Array | null {
+		if (dead || this.#destroyed) return null;
+		if (open && f.file === open.file) f.open = { read: open.read, write: open.write, append: open.append, ino: inode(f.path, this.exp.byPath ? undefined : a.ino, a.dev) };
+		f.dir = undefined;
+		return new Writer(HDR + 17).qid(qidOf(f.path, a, this.exp.byPath)).u32(0).finish(Tlopen + 1, tag);
+	}
+
+	/** Build Rlcreate reply and update fid metadata (shared by sync and async lcreate). */
+	#finishLcreateReply(tag: number, f: Fid, path: string, a: FsAttr, file: FsFile, how: { read: boolean; write: boolean; append: boolean }, dead: boolean): Uint8Array | null {
+		if (dead || this.#destroyed) return null;
+		f.path = path;
+		f.type = "file";
+		if (f.file === file) f.open = { ...how, ino: inode(path, this.exp.byPath ? undefined : a.ino, a.dev) };
+		return new Writer(HDR + 17).qid(qidOf(path, a, this.exp.byPath)).u32(0).finish(Tlcreate + 1, tag);
+	}
+
+	/** Run one request synchronously when the gate and backend answer without a Promise, else asynchronously. */
+	dispatch(frame: Uint8Array): MaybePromise<Reply | null> {
+		if (this.#destroyed) return null;
+		const type = typeOf(frame), tag = tagOf(frame);
+		try {
+			switch (type) {
+			case Tread: {
+				const r = new Reader(frame);
+				const f = this.#fid(r.u32());
+				const offset = r.u64(), count = Math.min(r.u32(), this.#msize - HDR - 4);
+				const file = fileOf(f);
+				if (!file) throw new FsError(f.type === "dir" ? "EISDIR" : "EBADF");
+				const res = file.read(offset, count);
+				if (!isThenable(res)) return this.#destroyed ? null : readReply(tag, res, count);
+				return this.#wrapAsync(type, tag, () => res.then((data) => readReply(tag, data, count)));
+			}
+			case Twrite: {
+				if (this.exp.readOnly) throw new FsError("EROFS");
+				const r = new Reader(frame);
+				const f = this.#fid(r.u32());
+				const offset = r.u64(), count = r.u32();
+				const data = r.bytes(count);
+				const file = fileOf(f);
+				if (!file?.write) throw new FsError(f.type === "dir" ? "EISDIR" : "EBADF");
+				this.exp.stats.bytesWritten += count;
+				const res = this.#ordered(f, () => file.write!(offset, data));
+				if (!isThenable(res)) return this.#destroyed ? null : new Writer(HDR + 4).u32(res).finish(Twrite + 1, tag);
+				return this.#wrapAsync(type, tag, () => res.then((n) => new Writer(HDR + 4).u32(n).finish(Twrite + 1, tag)));
+			}
+			case Tclunk: {
+				const r = new Reader(frame);
+				const n = r.u32();
+				const f = this.#fid(n);
+				this.#fids.delete(n);
+				const file = f.file;
+				f.file = undefined;
+				const res = this.#ordered(f, () => file?.close?.());
+				if (!isThenable(res)) return this.#destroyed ? null : new Writer(HDR).finish(Tclunk + 1, tag);
+				return this.#wrapAsync(type, tag, () => res.then(() => new Writer(HDR).finish(Tclunk + 1, tag)));
+			}
+			case Tfsync: {
+				// A directory, or a file without fsync: nothing to do on this side.
+				const r = new Reader(frame);
+				const f = this.#fid(r.u32());
+				const file = fileOf(f);
+				const res = this.#ordered(f, () => file?.fsync?.());
+				if (!isThenable(res)) return this.#destroyed ? null : new Writer(HDR).finish(Tfsync + 1, tag);
+				return this.#wrapAsync(type, tag, () => res.then(() => new Writer(HDR).finish(Tfsync + 1, tag)));
+			}
+			case Tlock: {
+				// Locks are the guest's own: its kernel checks conflicts before asking.
+				const r = new Reader(frame);
+				this.#fid(r.u32());
+				return new Writer(HDR + 1).u8(0).finish(Tlock + 1, tag);
+			}
+			case Tgetlock: {
+				const r = new Reader(frame);
+				this.#fid(r.u32());
+				r.u8();
+				const start = r.u64(), length = r.u64(), procId = r.u32(), client = r.str();
+				return new Writer().u8(2).u64(start).u64(length).u32(procId).str(client).finish(Tgetlock + 1, tag);
+			}
+			case Tgetattr:
+			case Twalk:
+			case Tlopen:
+			case Treaddir:
+			case Tlcreate:
+			case Tunlinkat: {
+				const alone = type === Tunlinkat;
+				if (this.#gate.tryEnter(alone)) return this.#execGatedHot(type, tag, frame, alone, undefined);
+				return this.#wrapAsync(type, tag, async (state) => {
+					const entered = this.#gate.enter(alone, state);
+					if (entered !== true && !(await entered)) throw new FsError("EINTR");
+					state.cancel = undefined;
+					const res = this.#execGatedHot(type, tag, frame, alone, state);
+					return isThenable(res) ? await res : res;
+				});
+			}
+			}
+		} catch (e) {
+			return errorReply(tag, this.#failed(MSG_NAMES[type] ?? String(type), e));
+		}
+		return this.#wrapAsync(type, tag, (state) => this.#handle(type, new Reader(frame), state).then((w) => w.finish(type + 1, tag)));
+	}
+
+	/** Single implementation for hot gated operations (runs synchronously when possible; caller already holds the path gate). */
+	#execGatedHot(type: number, tag: number, frame: Uint8Array, alone: boolean, state: Pending | undefined): MaybePromise<Reply | null> {
+		const fs = this.#fs;
+		let handed = false;
+		try {
+			switch (type) {
+			case Tgetattr: {
+				const r = new Reader(frame);
+				const f = this.#fid(r.u32());
+				const file = fileOf(f);
+				if (!file?.getattr) this.#fresh(f);
+				const res = file?.getattr ? file.getattr() : fs.getattr(f.path);
+				if (!isThenable(res)) return this.#destroyed ? null : getattrWriter(f.path, res, this.exp.byPath).finish(Tgetattr + 1, tag);
+				handed = true;
+				return this.#handoffGated(type, tag, alone, state, () => res.then((a) => getattrWriter(f.path, a, this.exp.byPath).finish(Tgetattr + 1, tag)));
+			}
+			case Twalk: {
+				const r = new Reader(frame);
+				const fid = r.u32(), newfid = r.u32(), n = r.u16();
+				const f = this.#fid(fid);
+				this.#fresh(f);
+				let path = f.path, ftype = f.type;
+				const ids = [...f.ids];
+				const qids: Qid[] = [];
+				for (let i = 0; i < n; i++) {
+					let name: string, next: string;
+					let a: FsAttr;
+					try {
+						({ name, next } = this.#walkNext(r, path, ftype));
+						const res = fs.getattr(next);
+						if (isThenable(res)) {
+							handed = true;
+							return this.#handoffGated(type, tag, alone, state, (s) => this.#walkAsync(s, tag, r, newfid, n, i, name, next, path, ftype, ids, qids, res));
+						}
+						a = res;
+					} catch (e) {
+						if (i === 0) throw e;
+						break;
+					}
+					ftype = this.#walkApply(name, next, path, a, ids, qids);
+					path = next;
+				}
+				return this.#finishWalkReply(tag, newfid, path, ftype, ids, qids, n, state?.dead ?? false);
+			}
+			case Tlopen: {
+				const r = new Reader(frame);
+				const fid = r.u32(), flags = r.u32();
+				if (this.exp.readOnly && (flags & O_ACCMODE || flags & O_TRUNC)) throw new FsError("EROFS");
+				const f = this.#fid(fid);
+				this.#fresh(f);
+				const write = (flags & O_ACCMODE) !== 0;
+				const aRes = fs.getattr(f.path);
+				if (isThenable(aRes)) {
+					handed = true;
+					return this.#handoffGated(type, tag, alone, state, (s) => this.#lopenAsync(s, tag, f, flags, write, aRes));
+				}
+				let a = aRes;
+				this.#checkLopenAttr(f, a);
+				let open: { read: boolean; write: boolean; append: boolean; file: FsFile } | undefined;
+				if (a.type === "file") {
+					const truncate = (flags & O_TRUNC) !== 0;
+					const read = (flags & O_ACCMODE) !== 1, append = (flags & O_APPEND) !== 0;
+					const openRes = fs.open(f.path, { read, write, truncate, append });
+					if (isThenable(openRes)) {
+						handed = true;
+						return this.#handoffGated(type, tag, alone, state, (s) => this.#lopenFileAsync(s, tag, f, a, read, write, truncate, append, openRes));
+					}
+					if (!this.#attachSyncOpen(f, openRes, write)) return null;
+					if (truncate) {
+						const ga = openRes.getattr ? openRes.getattr() : fs.getattr(f.path);
+						if (isThenable(ga)) {
+							handed = true;
+							return this.#handoffGated(type, tag, alone, state, (s) => ga.then((a2) => this.#finishLopenReply(tag, f, a2, { read, write, append, file: openRes }, s.dead)));
+						}
+						a = ga;
+					}
+					open = { read, write, append, file: openRes };
+				}
+				return this.#finishLopenReply(tag, f, a, open, state?.dead ?? false);
+			}
+			case Treaddir: {
+				const r = new Reader(frame);
+				const f = this.#fid(r.u32());
+				const offset = r.u64(), count = r.u32();
+				if (f.type !== "dir") throw new FsError("ENOTDIR");
+				this.#fresh(f);
+				if (offset === 0 || !f.dir) {
+					const res = fs.readdir(f.path);
+					if (isThenable(res)) {
+						handed = true;
+						return this.#handoffGated(type, tag, alone, state, () => res.then((entries) => {
+							f.dir = [{ name: ".", type: "dir" }, { name: "..", type: "dir" }, ...entries];
+							return readdirWriter(f, offset, count, this.#msize, this.exp.byPath).finish(Treaddir + 1, tag);
+						}));
+					}
+					if (this.#destroyed) return null;
+					f.dir = [{ name: ".", type: "dir" }, { name: "..", type: "dir" }, ...res];
+				}
+				return readdirWriter(f, offset, count, this.#msize, this.exp.byPath).finish(Treaddir + 1, tag);
+			}
+			case Tlcreate: {
+				if (this.exp.readOnly) throw new FsError("EROFS");
+				const r = new Reader(frame);
+				const f = this.#dir(r.u32());
+				const name = r.name();
+				const flags = r.u32(), mode = r.u32();
+				checkName(name);
+				const path = join(f.path, name);
+				const createFn = this.#need("create");
+				const how = { read: true, write: true, append: false };
+				let createRes: MaybePromise<FsFile>;
+				try {
+					createRes = createFn(path, mode & 0o7777);
+				} catch (e) {
+					if (flags & O_EXCL || (e as { code?: unknown } | null)?.code !== "EEXIST") throw e;
+					handed = true;
+					return this.#handoffGated(type, tag, alone, state, (s) => this.#lcreateExistingAsync(s, tag, f, path, flags));
+				}
+				if (isThenable(createRes)) {
+					handed = true;
+					return this.#handoffGated(type, tag, alone, state, (s) => this.#lcreateAsync(s, tag, f, path, flags, createRes));
+				}
+				if (!this.#attachSyncOpen(f, createRes, false)) return null;
+				const gaRes = createRes.getattr ? createRes.getattr() : fs.getattr(path);
+				if (isThenable(gaRes)) {
+					handed = true;
+					return this.#handoffGated(type, tag, alone, state, (s) => gaRes.then((a) => this.#finishLcreateReply(tag, f, path, a, createRes, how, s.dead)));
+				}
+				return this.#finishLcreateReply(tag, f, path, gaRes, createRes, how, state?.dead ?? false);
+			}
+			case Tunlinkat: {
+				if (this.exp.readOnly) throw new FsError("EROFS");
+				const r = new Reader(frame);
+				const f = this.#dir(r.u32());
+				const name = r.name();
+				const flags = r.u32();
+				checkName(name);
+				const path = join(f.path, name);
+				const isDir = !!(flags & AT_REMOVEDIR);
+				const remove = this.#need("remove");
+				const gaRes = fs.getattr(path);
+				if (isThenable(gaRes)) {
+					handed = true;
+					return this.#handoffGated(type, tag, alone, state, async () => {
+						const id = dirId(await gaRes);
+						await remove(path, isDir);
+						this.#orphan(path);
+						this.#invalidate(path, id);
+						return new Writer(HDR).finish(Tunlinkat + 1, tag);
+					});
+				}
+				const id = dirId(gaRes);
+				const rmRes = remove(path, isDir);
+				if (isThenable(rmRes)) {
+					handed = true;
+					return this.#handoffGated(type, tag, alone, state, () => rmRes.then(() => {
+						this.#orphan(path);
+						this.#invalidate(path, id);
+						return new Writer(HDR).finish(Tunlinkat + 1, tag);
+					}));
+				}
+				this.#orphan(path);
+				this.#invalidate(path, id);
+				return new Writer(HDR).finish(Tunlinkat + 1, tag);
+			}
+			default:
+				throw new FsError("EOPNOTSUPP", `unknown message type ${type}`);
+			}
+		} finally {
+			if (!handed) this.#gate.leave(alone);
+		}
+	}
+
+	async #walkAsync(state: Pending, tag: number, r: Reader, newfid: number, n: number, i0: number, name0: string, next0: string, path: string, ftype: FsFileType, ids: string[], qids: Qid[], firstRes: Promise<FsAttr>): Promise<Uint8Array | null> {
+		const fs = this.#fs;
+		for (let i = i0; i < n; i++) {
+			let name = name0, next = next0, a: FsAttr;
+			try {
+				if (i === i0) {
+					a = await firstRes;
+				} else {
+					({ name, next } = this.#walkNext(r, path, ftype));
+					a = await fs.getattr(next);
+				}
+			} catch (e) {
+				if (i === 0) throw e;
+				break;
+			}
+			ftype = this.#walkApply(name, next, path, a, ids, qids);
+			path = next;
+		}
+		return this.#finishWalkReply(tag, newfid, path, ftype, ids, qids, n, state.dead);
+	}
+
+	async #lopenAsync(state: Pending, tag: number, f: Fid, flags: number, write: boolean, aRes: Promise<FsAttr>): Promise<Uint8Array | null> {
+		const a = await aRes;
+		this.#checkLopenAttr(f, a);
+		if (a.type === "file") {
+			const truncate = (flags & O_TRUNC) !== 0;
+			const read = (flags & O_ACCMODE) !== 1, append = (flags & O_APPEND) !== 0;
+			return this.#lopenFileAsync(state, tag, f, a, read, write, truncate, append, this.#fs.open(f.path, { read, write, truncate, append }));
+		}
+		return this.#finishLopenReply(tag, f, a, undefined, state.dead);
+	}
+
+	async #lopenFileAsync(state: Pending, tag: number, f: Fid, a: FsAttr, read: boolean, write: boolean, truncate: boolean, append: boolean, openRes: MaybePromise<FsFile>): Promise<Uint8Array | null> {
+		const file = await this.#open(f, state, openRes, write);
+		if (truncate) a = (await file.getattr?.()) ?? (await this.#fs.getattr(f.path));
+		return this.#finishLopenReply(tag, f, a, { read, write, append, file }, state.dead);
+	}
+
+	async #lcreateAsync(state: Pending, tag: number, f: Fid, path: string, flags: number, createRes: Promise<FsFile>): Promise<Uint8Array | null> {
+		let file: FsFile;
+		const how = { read: true, write: true, append: false };
+		try {
+			file = await this.#open(f, state, createRes, false);
+		} catch (e) {
+			if (flags & O_EXCL || (e as { code?: unknown } | null)?.code !== "EEXIST") throw e;
+			return this.#lcreateExistingAsync(state, tag, f, path, flags);
+		}
+		const a = (await file.getattr?.()) ?? (await this.#fs.getattr(path));
+		return this.#finishLcreateReply(tag, f, path, a, file, how, state.dead);
+	}
+
+	async #lcreateExistingAsync(state: Pending, tag: number, f: Fid, path: string, flags: number): Promise<Uint8Array | null> {
+		// The guest sends Tlcreate for a name it believes missing; if it exists now (the host made
+		// it meanwhile), open(O_CREAT) without O_EXCL opens it, as on a local file system.
+		const a0 = await this.#fs.getattr(path);
+		if (a0.type !== "file") throw new FsError(a0.type === "dir" ? "EISDIR" : "EEXIST");
+		const how = { read: (flags & O_ACCMODE) !== 1, write: true, append: (flags & O_APPEND) !== 0 };
+		const file = await this.#open(f, state, this.#fs.open(path, { ...how, truncate: (flags & O_TRUNC) !== 0 }), true);
+		const a = (await file.getattr?.()) ?? (await this.#fs.getattr(path));
+		return this.#finishLcreateReply(tag, f, path, a, file, how, state.dead);
 	}
 
 	#fid(n: number): Fid {
@@ -993,12 +1584,29 @@ class Session {
 	}
 
 	/** Run `op` after the fid's earlier ordered operations; a hung one holds the next back for at most the timeout. */
-	#ordered<T>(f: Fid, op: () => MaybePromise<T>): Promise<T> {
+	#ordered<T>(f: Fid, op: () => MaybePromise<T>): MaybePromise<T> {
+		if (!f.chain) {
+			const r = op();
+			if (!isThenable(r)) return r;
+			const p = Promise.resolve(r);
+			this.#trackChain(f, p);
+			return p;
+		}
 		const p = f.chain.then(op);
+		this.#trackChain(f, p);
+		return p;
+	}
+
+	#trackChain(f: Fid, p: Promise<unknown>): void {
 		const t = this.exp.timeout;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		f.chain = (t > 0 ? Promise.race([p, new Promise((r) => (timer = setTimeout(r, t)))]) : p).catch(() => {}).finally(() => clearTimeout(timer));
-		return p;
+		const tail = (t > 0 ? Promise.race([p, new Promise((r) => (timer = setTimeout(r, t)))]) : p)
+			.catch(() => {})
+			.finally(() => {
+				clearTimeout(timer);
+				if (f.chain === tail) f.chain = undefined;
+			});
+		f.chain = tail;
 	}
 
 	#need<K extends keyof Fs>(k: K, code = "EROFS"): NonNullable<Fs[K]> {
@@ -1053,8 +1661,7 @@ class Session {
 	async #run(type: number, r: Reader, state: Pending): Promise<Writer> {
 		const fs = this.#fs;
 		if (this.exp.readOnly) {
-			const flags = type === Tlopen ? new DataView(r.buf.buffer, r.buf.byteOffset).getUint32(HDR + 4, true) : 0;
-			if (MUTATING.has(type) || (type === Tlopen && (flags & O_ACCMODE || flags & O_TRUNC))) throw new FsError("EROFS");
+			if (MUTATING.has(type)) throw new FsError("EROFS");
 			if (type === Tremove) {
 				// The fid goes away as Tremove's would, and the answer is EROFS.
 				const n = r.u32();
@@ -1083,44 +1690,9 @@ class Session {
 			if (r.str() !== this.exp.name) throw new FsError("ENOENT", "an attach to another file system on this connection");
 			const a = await fs.getattr("/");
 			if (a.type !== "dir") throw new FsError("ENOTDIR", "the file system's root is not a directory");
-			if (!state.dead) this.#fids.set(fid, { path: "/", type: "dir", chain: Promise.resolve(), ids: [dirId(a)] });
+			if (!state.dead) this.#fids.set(fid, { path: "/", type: "dir", ids: [dirId(a)] });
 			return new Writer(HDR + 13).qid(qidOf("/", a, this.exp.byPath));
 		}
-		case Twalk: {
-			const fid = r.u32(), newfid = r.u32(), n = r.u16();
-			const f = this.#fid(fid);
-			this.#fresh(f);
-			let path = f.path, ftype = f.type;
-			const ids = [...f.ids];
-			const qids: Qid[] = [];
-			for (let i = 0; i < n; i++) {
-				let a: FsAttr;
-				try {
-					const name = r.name();
-					if (ftype !== "dir") throw new FsError("ENOTDIR");
-					const next = name === ".." ? parent(path) : (checkName(name), join(path, name));
-					a = await fs.getattr(next);
-					if (name !== "..") a.type === "dir" && ids.push(dirId(a));
-					else if (path !== "/") ids.pop();
-					path = next;
-				} catch (e) {
-					if (i === 0) throw e;
-					break;
-				}
-				qids.push(qidOf(path, a, this.exp.byPath));
-				ftype = a.type;
-			}
-			if (qids.length === n && !state.dead) {
-				// A fid replaced here (newfid in use, or walked in place) closes its open file.
-				const old = this.#fids.get(newfid);
-				if (old) this.#closeFile(old);
-				this.#fids.set(newfid, { path, type: ftype, chain: old?.chain ?? Promise.resolve(), ids });
-			}
-			const w = new Writer(HDR + 2 + 13 * qids.length).u16(qids.length);
-			for (const q of qids) w.qid(q);
-			return w;
-		}
-		case Tclunk:
 		case Tremove: {
 			const n = r.u32();
 			const f = this.#fid(n);
@@ -1128,12 +1700,10 @@ class Session {
 			const file = f.file;
 			f.file = undefined;
 			await this.#ordered(f, () => file?.close?.());
-			if (type === Tremove) {
-				// The fid is already dropped above (Tremove clunks it either way); refuse only the name resolution.
-				if (f.path === "/") throw new FsError("EBUSY");
-				this.#fresh(f);
-				await this.#remove(f.path, f.type === "dir");
-			}
+			// The fid is already dropped above (Tremove clunks it either way); refuse only the name resolution.
+			if (f.path === "/") throw new FsError("EBUSY");
+			this.#fresh(f);
+			await this.#remove(f.path, f.type === "dir");
 			return new Writer(HDR);
 		}
 		case Tstatfs: {
@@ -1141,53 +1711,6 @@ class Session {
 			const s = (await fs.statfs?.()) ?? {};
 			return new Writer(HDR + 60).u32(V9FS_MAGIC).u32(s.bsize ?? 4096).u64(s.blocks ?? 0).u64(s.bfree ?? 0).u64(s.bavail ?? s.bfree ?? 0)
 				.u64(s.files ?? 0).u64(s.ffree ?? 0).u64(0).u32(s.namelen ?? 255);
-		}
-		case Tlopen: {
-			const f = this.#fid(r.u32());
-			this.#fresh(f);
-			const flags = r.u32();
-			const write = (flags & O_ACCMODE) !== 0;
-			let a = await fs.getattr(f.path);
-			// A fid is a directory from its walk on (Fid.ids has it), or never: a name that changed between the two
-			// was changed on the host, or by the guest under another spelling of it.
-			if ((a.type === "dir") !== (f.type === "dir")) throw new FsError("ESTALE", `${f.path}: ${a.type === "dir" ? "a directory now" : "no longer a directory"}`);
-			f.type = a.type;
-			if (a.type === "file") {
-				const truncate = (flags & O_TRUNC) !== 0;
-				const read = (flags & O_ACCMODE) !== 1, append = (flags & O_APPEND) !== 0;
-				const file = await this.#open(f, state, fs.open(f.path, { read, write, truncate, append }), write);
-				if (truncate) a = (await file.getattr?.()) ?? (await fs.getattr(f.path));
-				if (!state.dead && f.file === file) f.open = { read, write, append, ino: inode(f.path, this.exp.byPath ? undefined : a.ino, a.dev) };
-			}
-			f.dir = undefined;
-			return new Writer(HDR + 17).qid(qidOf(f.path, a, this.exp.byPath)).u32(0);
-		}
-		case Tlcreate: {
-			const f = this.#dir(r.u32());
-			const name = r.name();
-			const flags = r.u32(), mode = r.u32();
-			checkName(name);
-			const path = join(f.path, name);
-			let file: FsFile;
-			let how = { read: true, write: true, append: false };
-			try {
-				file = await this.#open(f, state, this.#need("create")(path, mode & 0o7777), false);
-			} catch (e) {
-				// The guest sends Tlcreate for a name it believes missing; if it exists now (the host made
-				// it meanwhile), open(O_CREAT) without O_EXCL opens it, as on a local file system.
-				if (flags & O_EXCL || (e as { code?: unknown } | null)?.code !== "EEXIST") throw e;
-				const a = await fs.getattr(path);
-				if (a.type !== "file") throw new FsError(a.type === "dir" ? "EISDIR" : "EEXIST");
-				how = { read: (flags & O_ACCMODE) !== 1, write: true, append: (flags & O_APPEND) !== 0 };
-				file = await this.#open(f, state, fs.open(path, { ...how, truncate: (flags & O_TRUNC) !== 0 }), true);
-			}
-			const a = (await file.getattr?.()) ?? (await fs.getattr(path));
-			if (!state.dead) {
-				f.path = path;
-				f.type = "file";
-				if (f.file === file) f.open = { ...how, ino: inode(path, this.exp.byPath ? undefined : a.ino, a.dev) };
-			}
-			return new Writer(HDR + 17).qid(qidOf(path, a, this.exp.byPath)).u32(0);
 		}
 		case Tmkdir:
 		case Tsymlink: {
@@ -1214,14 +1737,6 @@ class Session {
 		}
 		case Tmknod:
 			throw new FsError("EOPNOTSUPP");
-		case Tunlinkat: {
-			const f = this.#dir(r.u32());
-			const name = r.name();
-			const flags = r.u32();
-			checkName(name);
-			await this.#remove(join(f.path, name), !!(flags & AT_REMOVEDIR));
-			return new Writer(HDR);
-		}
 		case Trenameat:
 		case Trename: {
 			let from: string, to: string, above: string[];
@@ -1261,24 +1776,6 @@ class Session {
 			this.#fresh(f);
 			return new Writer().str(await this.#need("readlink", "EINVAL")(f.path));
 		}
-		case Tgetattr: {
-			const f = this.#fid(r.u32());
-			const file = fileOf(f);
-			if (!file?.getattr) this.#fresh(f);
-			const a = file?.getattr ? await file.getattr() : await fs.getattr(f.path);
-			const size = a.size ?? 0;
-			const perm = a.mode ?? (a.type === "dir" ? 0o755 : a.type === "symlink" ? 0o777 : 0o644);
-			const fmt = a.type === "dir" ? S_IFDIR : a.type === "symlink" ? S_IFLNK : S_IFREG;
-			const w = new Writer(HDR + 153).u64(P9_STATS_BASIC).qid(qidOf(f.path, a, this.exp.byPath)).u32(fmt | (perm & 0o7777))
-				.u32(a.uid ?? FS_DEFAULT_OWNER).u32(a.gid ?? FS_DEFAULT_OWNER).u64(a.nlink ?? (a.type === "dir" ? 2 : 1)).u64(0).u64(size).u64(4096)
-				.u64(Math.ceil(size / 512));
-			const m = a.mtimeMs ?? Date.now();
-			for (const t of [a.atimeMs ?? m, m, a.ctimeMs ?? m, 0]) {
-				const s = Math.floor(t / 1000);
-				w.u64(s).u64(Math.min(999999999, Math.round((t - s * 1000) * 1e6)));
-			}
-			return w.u64(0).u64(0);
-		}
 		case Tsetattr: {
 			const f = this.#fid(r.u32());
 			const valid = r.u32(), mode = r.u32(), uid = r.u32(), gid = r.u32(), size = r.u64();
@@ -1294,64 +1791,6 @@ class Session {
 			if (!file?.setattr) this.#fresh(f);
 			if (Object.keys(attr).length) await this.#ordered(f, () => (file?.setattr ? file.setattr(attr) : this.#need("setattr")(f.path, attr)));
 			return new Writer(HDR);
-		}
-		case Treaddir: {
-			const f = this.#fid(r.u32());
-			const offset = r.u64(), count = r.u32();
-			if (f.type !== "dir") throw new FsError("ENOTDIR");
-			this.#fresh(f);
-			if (offset === 0 || !f.dir) f.dir = [{ name: ".", type: "dir" }, { name: "..", type: "dir" }, ...(await fs.readdir(f.path))];
-			const max = Math.min(count, this.#msize - HDR - 4);
-			const w = new Writer(Math.min(max, 65536) + HDR + 4);
-			w.u32(0);
-			const start = w.n;
-			for (let i = offset; i < f.dir.length; i++) {
-				const e = f.dir[i]!;
-				const name = enc.encode(e.name);
-				if (w.n - start + 24 + name.length > max) break;
-				const path = e.name === "." ? f.path : e.name === ".." ? parent(f.path) : join(f.path, e.name);
-				w.u8(qidType(e.type)).u32(0).u64(inode(path, this.exp.byPath ? undefined : e.ino, e.dev));
-				w.u64(i + 1).u8(e.type === "dir" ? DT_DIR : e.type === "symlink" ? DT_LNK : DT_REG);
-				w.u16(name.length).bytes(name);
-			}
-			w.dv.setUint32(HDR, w.n - start, true);
-			return w;
-		}
-		case Tread: {
-			const f = this.#fid(r.u32());
-			const offset = r.u64(), count = Math.min(r.u32(), this.#msize - HDR - 4);
-			const file = fileOf(f);
-			if (!file) throw new FsError(f.type === "dir" ? "EISDIR" : "EBADF");
-			const data = await file.read(offset, count);
-			const n = Math.min(data.length, count);
-			// The reply buffer is the one copy of the data on this side.
-			return new Writer(HDR + 4 + n).u32(n).bytes(n === data.length ? data : data.subarray(0, n));
-		}
-		case Twrite: {
-			const f = this.#fid(r.u32());
-			const offset = r.u64(), count = r.u32();
-			const data = r.bytes(count);
-			const file = fileOf(f);
-			if (!file?.write) throw new FsError(f.type === "dir" ? "EISDIR" : "EBADF");
-			this.exp.stats.bytesWritten += count;
-			return new Writer(HDR + 4).u32(await this.#ordered(f, () => file.write!(offset, data)));
-		}
-		case Tfsync: {
-			// A directory, or a file without fsync: nothing to do on this side.
-			const f = this.#fid(r.u32());
-			const file = fileOf(f);
-			await this.#ordered(f, () => file?.fsync?.());
-			return new Writer(HDR);
-		}
-		case Tlock:
-			// Locks are the guest's own: its kernel checks conflicts before asking.
-			this.#fid(r.u32());
-			return new Writer(HDR + 1).u8(0);
-		case Tgetlock: {
-			this.#fid(r.u32());
-			r.u8();
-			const start = r.u64(), length = r.u64(), procId = r.u32(), client = r.str();
-			return new Writer().u8(2).u64(start).u64(length).u32(procId).str(client);
 		}
 		case Txattrwalk:
 		case Txattrcreate:
