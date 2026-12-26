@@ -45,10 +45,11 @@ import { ShmDevice } from "./shm.ts";
 import { IRQ_SERIAL, SerialDevice, type SerialDown } from "./serial.ts";
 import { BluetoothDevice, IRQ_BT, type BtDown } from "./bluetooth.ts";
 import { IRQ_USB, UsbDevice } from "./usb.ts";
-import { HOLD_CLOCK_LAG_MS, SNAPSHOT_BUSY_RETRIES, SNAPSHOT_BUSY_RETRY_MS, SNAPSHOT_COMMIT_TIMEOUT_MS, SnapshotCommitError, awakeTimeout, copySnapshotMemory, restoreSnapshotMemory, snapshotCpuMismatch, snapshotDeviceMismatch, snapshotDiskMismatch, type DeviceSnapshots, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
+import { GpuRestoreError, HOLD_CLOCK_LAG_MS, SNAPSHOT_BUSY_RETRIES, SNAPSHOT_BUSY_RETRY_MS, SNAPSHOT_COMMIT_TIMEOUT_MS, SnapshotCommitError, awakeTimeout, copySnapshotMemory, restoreSnapshotMemory, snapshotCpuMismatch, snapshotDeviceMismatch, snapshotDiskMismatch, snapshotHoldsGpu, type DeviceSnapshots, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
 import { SMP_PATCH_SECTION } from "./kpatch.ts";
 import { VirtioHost } from "./virtio.ts";
-import { VirtioGpu, type GpuBackend } from "./virtio-gpu.ts";
+import { GPU_COMMANDS, GPU_SAVE_WAIT_MS, NO_SESSION_RENDERER, VirtioGpu, type GpuBackend } from "./virtio-gpu.ts";
+import type { VirglDeviceState } from "./gl-gpu.ts";
 import { VsockDevice } from "./vsock.ts";
 import { STACK_DROPPED, WasiHost, dropStack, stackDropped } from "./wasi.ts";
 import { errorText } from "./output.ts";
@@ -75,8 +76,19 @@ const IRQ_VIRTIO = 10;
 const IRQ_DROP_CACHES = 11;
 const EBUSY = 16;
 const ENOSYS = 38;
+/** A GPU snapshot session's snapshot point: how long it waits for the virtio-gpu commands in flight to be answered (ms). */
+const GPU_DRAIN_MS = 2000;
+/** ... and at most this long in all, the renderer's save included (its own wait, then the link and the module's last call). */
+const GPU_POINT_MS = GPU_DRAIN_MS + GPU_SAVE_WAIT_MS + 1000;
 
 const textDecoder = new TextDecoder();
+
+/** `p`, or a rejection with `why` once `ms` have passed (p goes on, unheard). */
+function within<T>(p: Promise<T>, ms: number, why: string): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(why)), Math.max(0, ms)); });
+	return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
 
 /** A snapshot() waiting for the kernel's consistent point. */
 interface SnapshotWaiter {
@@ -459,6 +471,8 @@ export class Kernel {
 	snapshotWaiter: SnapshotWaiter | null = null;
 	/** snapshot({ commit }): the kernel waits at its consistent point for the commit (and a hold). */
 	snapshotHeld = false;
+	/** A GPU snapshot session's snapshot point waits for the renderer (#gpuPoint()). */
+	#gpuSaving = false;
 	/** While snapshotHeld: settles once the sealed disks are durable (true) or failed (false); sync() answers with it. */
 	heldDurable: Promise<boolean> | null = null;
 	/** The kernel reports the syncs IRQ_SYNC runs (wasm_sync_begin, wasm_sync_end); an older one does not. */
@@ -1043,11 +1057,15 @@ export class Kernel {
 	 * (SnapshotOptions) the kernel waits at the consistent point until the
 	 * caller has stored the snapshot, and stops only then (with `hold`, or
 	 * waits on for the caller's decision); a failed commit lets it go on
-	 * (SnapshotCommitError).
+	 * (SnapshotCommitError). In a GPU snapshot session (GpuBackend.snapshots,
+	 * gl: { snapshots: true }) the consistent point first waits for the
+	 * virtio-gpu commands in flight and takes the renderer's state
+	 * (#gpuPoint()); a renderer that cannot save rejects it and the guest
+	 * goes on.
 	 */
 	snapshot({ stop = false, commit, commitTimeoutMs = SNAPSHOT_COMMIT_TIMEOUT_MS, hold, dropCaches = stop || !!commit, forkDisks = false }: SnapshotOptions = {}): Promise<KernelSnapshot> {
 		if (this.irqAddr === undefined || this.result) return Promise.reject(new Error("snapshot: the kernel is not running"));
-		if (this.snapshotWaiter || this.snapshotHeld) return Promise.reject(new Error("snapshot: one is in progress"));
+		if (this.snapshotWaiter || this.snapshotHeld || this.#gpuSaving) return Promise.reject(new Error("snapshot: one is in progress"));
 		if (commit !== undefined && typeof commit !== "function") return Promise.reject(new TypeError("snapshot: commit must be a function"));
 		if (hold !== undefined && (typeof hold !== "function" || !commit)) return Promise.reject(new TypeError("snapshot: hold must be a function, and needs commit"));
 		if (!this.exports?.kw_resume) return Promise.reject(new Error("snapshot: this kernel cannot resume one (no kw_resume)"));
@@ -1102,8 +1120,12 @@ export class Kernel {
 		return { display: this.display.enabled, sound: this.sound.enabled, soundIn: this.sound.captureEnabled, camera: this.camera.enabled, vsock: this.vsock.enabled, shm: this.shm.enabled, network: !!this.opts.net, gpu: !!this.gpu };
 	}
 
-	/** The host side of each configured device, at the snapshot point (null: its driver had not started). */
-	saveDevices(): DeviceSnapshots {
+	/**
+	 * The host side of each configured device, at the snapshot point (null:
+	 * its driver had not started); `virgl`: a GPU snapshot session's 3D
+	 * records (VirtioGpu.save3d(), taken first by #gpuPoint()).
+	 */
+	saveDevices(virgl?: VirglDeviceState): DeviceSnapshots {
 		const d: DeviceSnapshots = {};
 		if (this.display.enabled) d.display = this.display.probed ? this.display.saveState() : null;
 		if (this.evdev.enabled) d.input = this.evdev.probed ? this.evdev.saveState() : null;
@@ -1113,7 +1135,7 @@ export class Kernel {
 		if (this.vsock.enabled) d.vsock = this.vsock.probed ? this.vsock.saveState() : null;
 		if (this.shm.enabled) d.shm = this.shm.probed ? this.shm.saveState() : null;
 		if (this.opts.net) d.network = this.netMac ? { mac: [...this.netMac] } : null;
-		if (this.gpu) d.gpu = this.virtio.probed ? { transport: this.virtio.saveState() } : null;
+		if (this.gpu) d.gpu = this.virtio.probed ? { transport: this.virtio.saveState(), ...(virgl ? { virgl } : {}) } : null;
 		if (this.serial.enabled) d.serial = this.serial.probed ? this.serial.saveState() : null;
 		if (this.bluetooth.enabled) d.bluetooth = this.bluetooth.probed ? this.bluetooth.saveState() : null;
 		if (this.usb.enabled) d.usb = this.usb.probed ? this.usb.saveState() : null;
@@ -1147,6 +1169,24 @@ export class Kernel {
 	}
 
 	/**
+	 * A snapshot with GPU state (its renderer blob, the device's 3D
+	 * records), in boot() after loadSnapshot() and before the guest runs:
+	 * the renderer is made again (VirtioGpu.restore3d()), then each virtio
+	 * device's interrupt is raised once, for the answers the snapshot point
+	 * wrote. Rejects with GpuRestoreError: the machine is not started (its
+	 * renderer may be half restored). A GPU snapshot session restored from
+	 * a snapshot without GPU state also gets the interrupt (its snapshot
+	 * point may have answered commands; a spurious one is harmless).
+	 */
+	async #restoreGpu(s: KernelSnapshot): Promise<void> {
+		if (snapshotHoldsGpu(s)) {
+			if (!this.gpu) throw new GpuRestoreError(NO_SESSION_RENDERER);
+			await this.gpu.restore3d(s.devices?.gpu?.virgl, s.gpu);
+		}
+		this.virtio.interruptAll();
+	}
+
+	/**
 	 * wasm_snapshot_point: the end of a snapshot cycle (see snapshot()). A
 	 * JSPI suspending import: a promise (snapshot({ commit })) keeps the
 	 * kernel at its consistent point until it settles.
@@ -1160,26 +1200,101 @@ export class Kernel {
 			w.reject(new Error(`snapshot: errno ${-result}${who && who !== "-" ? `, ${who} did not park` : ""}`));
 			return 0;
 		}
-		const busy = [this.block.inflight || this.block.done.length ? "block requests" : "",
-			this.netRx.length ? "network frames" : "", this.vsock.blocker(),
-			this.shm.busy ? "shm requests" : "", this.virtio.blocker()].filter(Boolean);
-		if (busy.length) {
-			// The kernel resumes every task and takes what waits for it: ask again, still in progress (a
-			// stop or exit meanwhile rejects it). Not for state a guest program holds, which lasts while it runs.
-			if (w.retries < SNAPSHOT_BUSY_RETRIES && !this.virtio.held()) {
-				w.retries++;
-				this.snapshotWaiter = w;
-				// Counted from the kernel's next suspension (a reaction runs only then), so its tasks run first.
-				void Promise.resolve().then(() => setTimeout(() => {
-					if (this.snapshotWaiter !== w || this.result) return;
-					this.setIrqBits(w.bits);
-					this.wake();
-				}, SNAPSHOT_BUSY_RETRY_MS));
-				return -EBUSY;
-			}
-			w.reject(new Error(`snapshot: ${busy.join(", ")} in flight`));
+		// A GPU snapshot session answers the virtio-gpu commands in flight here (#gpuPoint()).
+		const session = !!this.gpu?.snapshots;
+		const busy = this.#busy(session);
+		if (busy) {
+			if (!this.#askAgain(w)) w.reject(new Error(`snapshot: ${busy}`));
 			return -EBUSY;
 		}
+		return session ? this.#gpuPoint(w, freeMap, freeBits) : this.#take(w, null, freeMap, freeBits);
+	}
+
+	/**
+	 * A snapshot point refused for what is in flight: the kernel resumes
+	 * every task and takes what waits for it, so ask again, still in
+	 * progress (a stop or exit meanwhile rejects it), up to
+	 * SNAPSHOT_BUSY_RETRIES times. Not for state a guest program holds,
+	 * which lasts while it runs. False: refuse it.
+	 */
+	#askAgain(w: SnapshotWaiter): boolean {
+		if (w.retries >= SNAPSHOT_BUSY_RETRIES || this.virtio.held()) return false;
+		w.retries++;
+		this.snapshotWaiter = w;
+		// A reaction: after a synchronous point it runs only at the kernel's next suspension, so its tasks run first.
+		void Promise.resolve().then(() => setTimeout(() => {
+			if (this.snapshotWaiter !== w || this.result) return;
+			this.setIrqBits(w.bits);
+			this.wake();
+		}, SNAPSHOT_BUSY_RETRY_MS));
+		return true;
+	}
+
+	/**
+	 * What refuses a snapshot at the consistent point now ("" if nothing):
+	 * requests and frames the memory copy would miss. `gpuCommands`: let
+	 * virtio-gpu commands in flight through (#gpuPoint() answers them).
+	 */
+	#busy(gpuCommands: boolean): string {
+		const virtio = this.virtio.blocker();
+		const busy = [this.block.inflight || this.block.done.length ? "block requests" : "",
+			this.netRx.length ? "network frames" : "", this.vsock.blocker(),
+			this.shm.busy ? "shm requests" : "", gpuCommands && virtio === GPU_COMMANDS ? "" : virtio].filter(Boolean);
+		return busy.length ? `${busy.join(", ")} in flight` : "";
+	}
+
+	/**
+	 * The snapshot point of a GPU snapshot session (every task parked; on
+	 * SMP every other CPU held, so nothing is added meanwhile): wait for the
+	 * virtio-gpu commands in flight to be answered (at most GPU_DRAIN_MS:
+	 * their answers go into the guest's memory, which is copied after), then
+	 * for the renderer's state (VirtioGpu.save3d(): GpuRenderer.save()
+	 * waits for the GPU and may retry a busy module), then take the
+	 * snapshot. Answering a command that held the queue takes the ones the
+	 * guest queued behind it, and the host may queue network frames, vsock
+	 * packets or shm requests meanwhile, so everything the synchronous
+	 * point asks is asked again after each wait. Anything in flight then
+	 * has the point asked for again, as there (#askAgain()). A wait that
+	 * ends unanswered, state the device holds after it, a renderer that
+	 * refuses, no state within GPU_POINT_MS in all (the renderer's link
+	 * included), or the retries used up rejects the snapshot with its
+	 * reason. Each answers -EBUSY: every task resumes, as after any
+	 * refused snapshot.
+	 */
+	async #gpuPoint(w: SnapshotWaiter, freeMap?: bigint, freeBits?: bigint): Promise<number> {
+		this.#gpuSaving = true;
+		const t0 = performance.now();
+		let busy = "";
+		const still = () => {
+			busy = this.#busy(false);
+			if (busy) throw new Error(busy);
+		};
+		let gpu: { state: VirglDeviceState; blob: Uint8Array } | null = null, why = "";
+		try {
+			if (!await this.gpu!.drainCommands(GPU_DRAIN_MS)) throw new Error(`${GPU_COMMANDS} in flight (not answered within ${GPU_DRAIN_MS} ms)`);
+			still();
+			gpu = await within(this.gpu!.save3d(), GPU_POINT_MS - (performance.now() - t0), `virtio-gpu 3D state not saved within ${GPU_POINT_MS} ms`);
+			still();
+		} catch (e) {
+			why = (e as Error)?.message ?? String(e);
+		} finally {
+			this.#gpuSaving = false;
+		}
+		// Stopped meanwhile: the kernel does not go on, whatever the wait gave (its stack unwinds).
+		if (this.result) {
+			w.reject(new Error(`snapshot: the kernel ended at its consistent point (${this.result.reason})`));
+			return stackDropped();
+		}
+		if (why) {
+			// Queues that filled during the waits: asked again, as at the synchronous point.
+			if (!busy || !this.#askAgain(w)) w.reject(new Error(`snapshot: ${why}`));
+			return -EBUSY;
+		}
+		return this.#take(w, gpu, freeMap, freeBits);
+	}
+
+	/** The snapshot itself, at the consistent point once nothing is in flight: copy the memory, seal the disks, keep the devices' state. */
+	#take(w: SnapshotWaiter, gpu: { state: VirglDeviceState; blob: Uint8Array } | null, freeMap?: bigint, freeBits?: bigint): number | Promise<number> {
 		// The memory first: a copy that cannot be allocated refuses the snapshot before any disk is sealed.
 		let copy: { memory: Uint8Array; freeBytes: number };
 		try {
@@ -1207,7 +1322,8 @@ export class Kernel {
 			...copy,
 			monotonicMs: this.wasi.monotonicMs(),
 			consoleSize: this.consoleSize, input, disks: sealed.map((s) => s.state),
-			devices: this.saveDevices(),
+			devices: this.saveDevices(gpu && this.virtio.probed ? gpu.state : undefined),
+			...(gpu && this.virtio.probed ? { gpu: gpu.blob } : {}),
 		};
 		try {
 			this.onSnapshot?.(snap);
@@ -1465,7 +1581,7 @@ export class Kernel {
 				?? snapshotDeviceMismatch(restore.devices ?? {}, this.devicesPresent(), this.opts.net?.mac)
 				?? (this.camera.enabled ? this.camera.restoreMismatch(restore.devices?.camera) : null);
 			if (why) throw new Error(`snapshot: ${why}`);
-			// Check every overlay now; they are loaded only once the restore cannot fail (after loadSnapshot), so that a refused restore leaves the caller's disks as they were.
+			// Check every overlay now; they are loaded only once the restore cannot fail (after loadSnapshot() and the renderer's restore), so that a refused restore leaves the caller's disks as they were.
 			// A loop, not a closure: one would keep `restore`, and with it the snapshot's memory, as long as the kernel runs.
 			const seen = new Set<CowDisk>();
 			for (const [i, d] of this.block.disks.entries()) {
@@ -1575,6 +1691,16 @@ export class Kernel {
 			this.opts = { ...this.opts, restore: undefined };
 			// createKernel() rejects an aborted boot: then the disks stay as they were too.
 			if (signal?.aborted) throw new Error("aborted");
+			// Without GPU state or a session the guest starts in this task, as before them.
+			if (snapshotHoldsGpu(restore) || this.gpu?.snapshots) {
+				// Before the overlays: a refused renderer restore leaves the caller's disks as they were.
+				await this.#restoreGpu(restore);
+				if (this.result) return this.exited; // stopped meanwhile
+				if (signal?.aborted) throw new Error("aborted");
+				// The guest's clock goes on from the snapshot's, not from before the renderer's restore.
+				this.wasi.monoOffset = restore.monotonicMs - performance.now();
+				if (this.clockOffset) this.clockOffset[0] = this.wasi.monoOffset;
+			}
 			// Into the given disks: the caller's CowDisk objects and their options stay in use.
 			for (const l of loads) l?.disk.loadSnapshotOverlay(l.blocks);
 			loads = [];

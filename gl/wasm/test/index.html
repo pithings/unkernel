@@ -18,7 +18,14 @@
   transfers in the command stream (and, with ?capsets=id:version:size,...,
   capsets of exactly those versions and sizes: what the SDK's device offers
   before it loads the module, check.mjs passes them), move packed data through a texture, and
-  present it to the canvas the right way up.
+  present it to the canvas the right way up. Then a second instance with the
+  capset profile of snapshot sessions (kw_vgpu_set_profile) gives capsets the
+  first one's real capsets cover, and notes a context in error (stage
+  profile; ?dump=1 and ?saved=1, check.mjs --dump-capsets and
+  --saved-capsets, below). Last, two more instances with the profile: the
+  renderer state of one (a context, its objects, textures and buffers) is
+  saved into a KWGPU1 blob and restored into the other, which reads back
+  every content and finds its objects, and the refusals (stage snapshot).
   The result goes into the page as
   JSON (<pre id=result>) and, when served by check.mjs, back to it by POST.
   ?module=URL loads another build of virgl.mjs.
@@ -449,6 +456,500 @@ async function main() {
   g.command(vcmd(0x102, 0, [77])); // RESOURCE_UNREF
   g.command(vcmd(0x201, 1, [])); // CTX_DESTROY
   out.stages.gpu = true;
+
+  // snapshot sessions (kw_vgpu_set_profile, gl/wasm/kw_snap.c): a second
+  // instance of the module on a WebGL2 context of its own, with the fixed
+  // capset profile. Its capsets differ from the real ones (renderer string
+  // pinned to WebGL2, which the guest's Mesa shows as "virgl (WebGL2)",
+  // limits capped, GLES 3.1 features off) and this instance's real
+  // capsets cover them, but not a capset with a limit above the real one;
+  // the profile cannot be set once a capset was given (this instance's gpu
+  // stage); both instances are one build. With the profile, a context that
+  // vrend puts in error is logged once as one a snapshot cannot save; this
+  // instance, without the profile, logs nothing of the kind. ?dump=1: the
+  // capsets go into the result (check.mjs --dump-capsets); ?saved=1: the
+  // profiled capsets of another run (check.mjs --saved-capsets) must be
+  // covered here.
+  stage('profile');
+  const pr = out.profile = {};
+  const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  const words = (b) => new Uint32Array(b.buffer, b.byteOffset, b.length >> 2);
+  const real = { 1: g.capset(1).data, 2: vcaps.data };
+  if (params.has('dump')) out.dump = { webgl: out.webgl.renderer, real: { 1: hex(real[1]), 2: hex(real[2]) } };
+  const log2 = (s) => log(`[2] ${s}`);
+  const v2 = (await createVirgl({ print: log2, printErr: log2 })).virgl, g2 = v2.gpu;
+  pr.unknown = g2.setProfile(7);
+  pr.set = g2.setProfile(g2.PROFILE_WEBGL2_V1);
+  if (pr.unknown !== -22 || pr.set !== 0) throw new Error(`profile: setProfile gave ${pr.unknown} for profile 7 (expected -22), ${pr.set} for profile 1 (expected 0)`);
+  const gl2 = document.createElement('canvas').getContext('webgl2', { antialias: false, depth: false, stencil: false });
+  if (!gl2) throw new Error('profile: no second WebGL2 context');
+  v2.init(gl2);
+  const prof = { 1: g2.capset(1), 2: g2.capset(2) };
+  for (const id of [1, 2])
+    if (!prof[id] || prof[id].data.length !== real[id].length) throw new Error(`profile: capset ${id} is ${prof[id] ? prof[id].data.length : 'missing'}, the real one ${real[id].length} bytes`);
+  if (out.dump) out.dump.profiled = { 1: hex(prof[1].data), 2: hex(prof[2].data) };
+  const pw = words(prof[2].data), rw = words(real[2]);
+  // struct virgl_caps_v2 in dwords: v1.bset 65, max_samples 71, capability_bits 98,
+  // max_shader_buffer_frag_compute .. max_compute_block_size 108-120,
+  // max_texture_2d_size 121, max_texture_cube_size 123, v1.max_uniform_blocks 74,
+  // v1.max_texture_array_layers 67, max_aliased_point_size 78 (a float),
+  // max_vertex_outputs 88, renderer 174 (64 bytes), max_const_buffer_size
+  // 208-213 (virglrenderer's PIPE_SHADER order: vertex 208, fragment 209),
+  // max_uniform_block_size 343
+  pr.differs = pw.some((w, i) => w !== rw[i]);
+  pr.renderer = new TextDecoder().decode(prof[2].data.subarray(174 * 4, 174 * 4 + 64)).replace(/\0.*$/s, '');
+  const pf = new Float32Array(prof[2].data.buffer, prof[2].data.byteOffset, pw.length);
+  pr.limits = { max_samples: pw[71], max_texture_2d_size: pw[121], max_texture_cube_size: pw[123], max_uniform_blocks: pw[74],
+    max_texture_array_layers: pw[67], max_aliased_point_size: pf[78], max_vertex_outputs: pw[88],
+    max_const_buffer_size_vertex: pw[208], max_const_buffer_size_fragment: pw[209], max_uniform_block_size: pw[343],
+    max_texture_lod_bias: pf[85] };
+  const realRenderer = new TextDecoder().decode(real[2].subarray(174 * 4, 174 * 4 + 64)).replace(/\0.*$/s, '');
+  pr.gles31 = { tessellation: (pw[65] >>> 24) & 1, compute_fb_no_attach: (pw[98] >>> 7) & 3, buffers_images_compute: pw.slice(108, 121).some((w) => w) };
+  pr.covers = { 1: g.covers(1, prof[1].data), 2: g.covers(2, prof[2].data) };
+  const raised = real[2].slice();
+  words(raised)[121] = rw[121] + 1;
+  pr.raised = g.covers(2, raised);
+  pr.busy = g.setProfile(1);
+  pr.buildIds = [g.buildId(), g2.buildId()];
+  if (!pr.differs || pr.renderer !== 'WebGL2' || realRenderer === 'WebGL2') throw new Error(`profile: capset 2 ${pr.differs ? `has renderer "${pr.renderer}" (the real one "${realRenderer}")` : 'is the real one'}`);
+  // capped, but not below what the guest's Mesa needs for OpenGL ES 3.0:
+  // max_uniform_blocks counts the default uniform block too (Mesa's virgl
+  // gives the guest one less), so 13 is 12 uniform blocks; the uniform
+  // block size is capped at 16384 bytes, OpenGL ES 3.0's minimum
+  // GL_MAX_UNIFORM_BLOCK_SIZE, and the vertex and fragment uniform sizes at
+  // 4096 bytes (1024 components: Adreno 640's under Chrome on Android, ES
+  // 3.0's vertex minimum), so each must be exactly its cap; the texture LOD
+  // bias (dword 85, a float) at 2, the GLES 3.0 minimum, which ANGLE's D3D11
+  // backend (Chrome and Edge on Windows) reports
+  const lim = pr.limits;
+  const sizes = [[lim.max_const_buffer_size_vertex, 4096], [lim.max_const_buffer_size_fragment, 4096], [lim.max_uniform_block_size, 16384]];
+  if (lim.max_samples > 4 || lim.max_texture_2d_size > 4096 || lim.max_texture_cube_size > 4096 || lim.max_uniform_blocks > 13 ||
+      lim.max_texture_array_layers > 256 || lim.max_aliased_point_size > 255 || lim.max_vertex_outputs > 16 || lim.max_texture_lod_bias > 2 ||
+      sizes.some(([n, cap]) => n > cap))
+    throw new Error(`profile: limits ${JSON.stringify(pr.limits)}`);
+  if (lim.max_samples < 4 || lim.max_texture_2d_size < 2048 || lim.max_texture_cube_size < 2048 || lim.max_uniform_blocks < 13 ||
+      lim.max_texture_array_layers < 256 || lim.max_aliased_point_size < 1 || lim.max_vertex_outputs < 16 || !(lim.max_texture_lod_bias >= 2) ||
+      sizes.some(([n, cap]) => !(n >= cap)))
+    throw new Error(`profile: limits below OpenGL ES 3.0 for the guest ${JSON.stringify(pr.limits)}`);
+  // not offered, though the Mac's GPU has them: what Adreno 640 lacks under
+  // Chrome on Android, the RGTC and BPTC sampler formats (virgl_hw.h's
+  // 113-116 and 255-258; v1.sampler is dwords 1-16) and v1.bset's
+  // depth_clip_disable (bit 16) and polygon_offset_clamp (bit 30); what
+  // Mali-G57 lacks under Chrome on Android 10, capability_bits' CLIP_HALFZ
+  // (bit 27, EXT_clip_control)
+  const has = (w, b) => (w >>> b) & 1;
+  pr.phone = { formats: [113, 114, 115, 116, 255, 256, 257, 258].filter((f) => has(pw[1 + (f >> 5)], f & 31)),
+    bset: [16, 30].filter((b) => has(pw[65], b)), caps: [27].filter((b) => has(pw[98], b)) };
+  if (pr.phone.formats.length || pr.phone.bset.length || pr.phone.caps.length) throw new Error(`profile: offers what Adreno 640 or Mali-G57 lacks ${JSON.stringify(pr.phone)}`);
+  if (pr.gles31.tessellation || pr.gles31.compute_fb_no_attach || pr.gles31.buffers_images_compute) throw new Error(`profile: GLES 3.1 features offered ${JSON.stringify(pr.gles31)}`);
+  if (pr.covers[1] !== 1 || pr.covers[2] !== 1) throw new Error(`profile: the real capsets do not cover the profiled ones: covers ${JSON.stringify(pr.covers)}`);
+  if (pr.raised !== 0) throw new Error(`profile: covers() of a raised max_texture_2d_size gave ${pr.raised}, expected 0`);
+  if (pr.busy !== -16) throw new Error(`profile: setProfile after capset() gave ${pr.busy}, expected -16 (EBUSY)`);
+  if (!/^[0-9a-f]{16}$/.test(pr.buildIds[0]) || pr.buildIds[0] !== pr.buildIds[1]) throw new Error(`profile: build ids ${pr.buildIds}`);
+  if (params.has('saved')) {
+    const saved = await (await fetch('/saved-capsets')).json();
+    const unhex = (s) => Uint8Array.from(s.match(/../g), (h) => parseInt(h, 16));
+    pr.saved = { from: saved.webgl, covers: { 1: g.covers(1, unhex(saved.profiled[1])), 2: g.covers(2, unhex(saved.profiled[2])) } };
+    if (pr.saved.covers[1] !== 1 || pr.saved.covers[2] !== 1)
+      throw new Error(`profile: the capsets profiled on ${saved.webgl} are not covered here: ${JSON.stringify(pr.saved.covers)} (the reason is in the log)`);
+  }
+  // context 5 binds a blend state it made; context 6 binds one that does not
+  // exist (a context error: the submit still answers 0); with the profile
+  // only context 6 is logged, once, and a context 6 made again is clean
+  const CMD0 = (c, o, len) => (c | o << 8 | len << 16) >>> 0;
+  const blendBind = [CMD0(1, 1, 11), 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, CMD0(2, 1, 1), 1]; // CREATE_OBJECT blend 1, BIND_OBJECT
+  const badBind = [CMD0(2, 1, 1), 99];
+  const submit3d = (gg, ctx, w) => gg.command(vcmd(0x207, ctx, [w.length * 4, 0, ...w]));
+  const tainted = (prefix, ctx) => out.log.filter((l) => l.startsWith(prefix) && l.includes(`context ${ctx} can no longer be saved`)).length;
+  pr.submits = [];
+  code = 0;
+  for (const [gg, prefix] of [[g, 'kw_virgl'], [g2, '[2] kw_virgl']]) {
+    for (const ctx of [5, 6]) code ||= gg.command(vcmd(0x200, ctx, [0, 0, ...new Uint32Array(16)]));
+    code ||= submit3d(gg, 5, blendBind);
+    code ||= submit3d(gg, 6, badBind);
+    if (gg === g2) {
+      code ||= g2.command(vcmd(0x201, 6, []));
+      code ||= g2.command(vcmd(0x200, 6, [0, 0, ...new Uint32Array(16)]));
+      code ||= submit3d(g2, 6, blendBind);
+    }
+    pr.submits.push({ code, ctx5: tainted(prefix, 5), ctx6: tainted(prefix, 6) });
+    for (const ctx of [5, 6]) gg.command(vcmd(0x201, ctx, []));
+  }
+  if (code) throw new Error(`profile: command answered 0x${code.toString(16)}`);
+  const [none, on] = pr.submits;
+  if (none.ctx5 || none.ctx6 || on.ctx5 || on.ctx6 !== 1)
+    throw new Error(`profile: lines "context N can no longer be saved": ${JSON.stringify(pr.submits)} (expected only context 6 with the profile, once)`);
+  // a second CTX_CREATE of a context that exists (vrend answers 0 for one of
+  // the same capset) leaves one context: after its destroy, a submit to it
+  // fails and no context of that id is there to be tainted
+  pr.again = { create: g2.command(vcmd(0x200, 7, [0, 0, ...new Uint32Array(16)])) };
+  pr.again.createAgain = g2.command(vcmd(0x200, 7, [0, 0, ...new Uint32Array(16)]));
+  pr.again.destroy = g2.command(vcmd(0x201, 7, []));
+  pr.again.submit = submit3d(g2, 7, blendBind);
+  pr.again.lines = tainted('[2] kw_virgl', 7);
+  if (pr.again.create || pr.again.createAgain || pr.again.destroy || !pr.again.submit || pr.again.lines)
+    throw new Error(`profile: a context made twice and destroyed: ${JSON.stringify(pr.again)} (expected the submit to fail and no line for context 7)`);
+  out.stages.profile = true;
+
+  // save and restore (kw_vgpu_save, kw_vgpu_restore; gl/wasm/kw_snap.c): two
+  // more instances with the profile, each on a WebGL2 context of its own. S
+  // gets context 1, textures (2D in RGBA8, B8G8R8X8 with row 0 at the top and
+  // R8 with two levels; a 2D array, a cube with two levels, a 3D texture with
+  // two levels; a small 2D texture of every format the profile reads back),
+  // buffers (two with the same bytes, stored once; one in host memory, where
+  // query results go), a depth texture and a multisample one (both saved
+  // CLEARED), each written with a pattern and attached, and a command buffer
+  // that makes blend state 1 and a sampler view and binds them. Its save
+  // starts with the magic. R refuses blobs that are not KWGPU1, of another
+  // build, whose capsets it does not cover, with a texture of a format
+  // util_format has no entry for, or whose context does not exist; then,
+  // with the same context and resources made empty (and one more context,
+  // never used), the restore answers 0, every content reads back as S read
+  // it, a buffer that only binds blend state 1 leaves the context fit to
+  // save, and R's own save is S's blob byte for byte. A third instance T
+  // refuses an extra context with an attachment or one that has run, an
+  // extra resource, a resource made otherwise and, by each content's hash,
+  // a blob whose texture or buffer bytes changed; then restores the blob
+  // as saved. S then refuses to save (an open vtest client, an
+  // active query, an ended one whose result is not asked for yet and a
+  // query result still to come: EBUSY; a context in error and a lost WebGL
+  // context: EIO; a compressed texture, which WebGL2 cannot read back, and
+  // one of a subsampled format, whose transfers vrend cannot do: ENOTSUP).
+  stage('snapshot');
+  const sn = out.snapshot = {};
+  const session = async (tag) => {
+    const lg = (s) => log(`[${tag}] ${s}`);
+    const m = (await createVirgl({ print: lg, printErr: lg })).virgl;
+    if (m.gpu.setProfile(m.gpu.PROFILE_WEBGL2_V1) !== 0) throw new Error(`snapshot: setProfile on instance ${tag}`);
+    const glx = document.createElement('canvas').getContext('webgl2', { antialias: false, depth: false, stencil: false });
+    if (!glx) throw new Error(`snapshot: no WebGL2 context for instance ${tag}`);
+    m.init(glx);
+    return { tag, v: m, g: m.gpu, gl: glx };
+  };
+  const S = await session('3'), R = await session('4');
+  const BUF = 0, T2D = 2, T3D = 3, CUBE = 4, T2DA = 7;
+  const SV = 8, RT = 2, DS = 1, VB = 16, CUSTOM = 1 << 17, Y0TOP = 1;
+  // RESOURCE_CREATE_3D: handle, target, format, bind, width, height, depth, array_size, last_level, nr_samples, flags
+  const specs = [
+    [10, T2D, 67, SV | RT, 64, 64, 1, 1, 0, 0, 0], // R8G8B8A8_UNORM
+    [11, T2D, 2, SV | RT, 64, 64, 1, 1, 0, 0, Y0TOP], // B8G8R8X8_UNORM, row 0 at the top
+    [12, T2D, 64, SV | RT, 16, 16, 1, 1, 1, 0, 0], // R8_UNORM, two levels
+    [13, BUF, 64, VB, 256, 1, 1, 1, 0, 0, 0],
+    [14, BUF, 64, VB, 256, 1, 1, 1, 0, 0, 0], // 13's bytes: stored once
+    [15, T2DA, 67, SV | RT, 8, 8, 1, 3, 0, 0, 0],
+    [16, CUBE, 67, SV | RT, 8, 8, 1, 6, 1, 0, 0],
+    [17, T3D, 67, SV | RT, 8, 8, 4, 1, 1, 0, 0],
+    [18, BUF, 64, CUSTOM, 64, 1, 1, 1, 0, 0, 0], // host memory (a query's buffer)
+    [19, T2D, 16, DS | SV, 16, 16, 1, 1, 0, 0, 0], // Z16_UNORM: cleared
+    [20, T2D, 67, RT, 16, 16, 1, 1, 0, 4, 0], // 4 samples: cleared
+  ];
+  // every format the profile says can be read back (capset 2,
+  // supported_readback_formats, dwords 140-155), as a 4x4 texture; one of
+  // blocks other than a pixel (R8G8_R8B8_422) only as a save's refusal
+  const rbMask = words(S.g.capset(2).data).slice(140, 156);
+  sn.sweep = 0;
+  sn.sweepSkipped = [];
+  sn.blockFormats = [];
+  for (let f = 1; f < 512; f++) {
+    const k = S.g.format(f);
+    if (!(rbMask[f >> 5] >>> (f & 31) & 1)) continue;
+    if (!k) { sn.sweepSkipped.push(f); continue; }
+    if ((k & 0xffff) !== 0x101) { sn.blockFormats.push(f); continue; }
+    specs.push([1000 + f, T2D, f, SV | RT, 4, 4, 1, 1, 0, 0, 0]);
+    sn.sweep++;
+  }
+  if (sn.sweep + sn.blockFormats.length + sn.sweepSkipped.length !== 62)
+    throw new Error(`snapshot: profile 1 reads back ${sn.sweep + sn.blockFormats.length + sn.sweepSkipped.length} formats, expected 62`);
+  const isCleared = (s) => s[9] > 1 || s[2] === 16;
+  const minify = (x, l) => Math.max(1, x >> l);
+  // a resource's pieces: [level, layer, width, height, bytes per row of
+  // blocks, rows of blocks]
+  const pieces = (s) => {
+    const [, target, format, , w, h, d, layers, lastLevel] = s;
+    if (target === BUF) return [[0, 0, w, 1, w, 1]];
+    const k = S.g.format(format), bw = k & 0xff, bh = (k >> 8) & 0xff, bytes = (k >> 16) & 0xff, out = [];
+    for (let l = 0; l <= lastLevel; l++) {
+      const n = target === T3D ? minify(d, l) : target === T2DA || target === CUBE ? layers : 1;
+      const x = minify(w, l), y = minify(h, l);
+      for (let z = 0; z < n; z++) out.push([l, z, x, y, Math.ceil(x / bw) * bytes, Math.ceil(y / bh)]);
+    }
+    return out;
+  };
+  // bytes 8 to 61: finite, normal values in every float format
+  const pattern = (seed, n) => {
+    const b = new Uint8Array(n);
+    let x = Math.imul(seed, 2654435761) >>> 0;
+    for (let i = 0; i < n; i++) { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; b[i] = 8 + (x >>> 24) % 54; }
+    return b;
+  };
+  const seedOf = (s, p) => (s[0] === 14 ? 13 : s[0]) * 1000 + p[0] * 100 + p[1];
+  // the float formats' swept textures hold the values a pattern does not:
+  // denormals, +-Inf, quiet and signalling NaNs with payloads, -0 (as bits;
+  // each value in each channel of a 2- or 4-channel texel). R11G11B10 has no
+  // sign: denormals, Inf and NaN patterns per channel.
+  const F32 = [0x00000001, 0x007fffff, 0x80000001, 0x00400000, 0x7f800000, 0xff800000, 0x80000000, 0x00000000,
+    0x7fc00000, 0x7fc12345, 0xffc00001, 0x7fffffff, 0x7f800001, 0x7fa5a5a5, 0xff800001, 0x7fbfffff];
+  const F16 = [0x0001, 0x03ff, 0x8001, 0x0200, 0x7c00, 0xfc00, 0x8000, 0x0000, 0x7e00, 0x7e01, 0xfe00, 0x7fff, 0x7c01, 0x7d55, 0xfc01, 0x7dff];
+  const F11 = [0x000, 0x001, 0x03f, 0x020, 0x7c0, 0x7c1, 0x7e0, 0x7ff, 0x7bf, 0x040];
+  const F10 = [0x000, 0x001, 0x01f, 0x010, 0x3e0, 0x3e1, 0x3f0, 0x3ff, 0x3df, 0x020];
+  const FLOATS = new Map([
+    ...[28, 29, 30, 31, 159, 160, 161, 162, 239, 246].map((f) => [f, 'f32']), // R32.., A32 L32 I32 L32A32, R32G32B32X32, R32A32
+    ...[91, 92, 93, 94, 155, 156, 157, 158, 236, 245].map((f) => [f, 'f16']), // R16.., A16 L16 L16A16 I16, R16G16B16X16, R16A16
+    [124, 'r11g11b10'],
+  ]);
+  const specials = (f, n) => {
+    const kind = FLOATS.get(f), b = new Uint8Array(n), dv = new DataView(b.buffer), rot = (i, a) => a[(i + Math.floor(i / a.length)) % a.length];
+    if (kind === 'f16') for (let i = 0; i < n / 2; i++) dv.setUint16(2 * i, rot(i, F16), true);
+    else if (kind === 'r11g11b10') for (let i = 0; i < n / 4; i++) dv.setUint32(4 * i, (F11[i % 10] | F11[(i + 3) % 10] << 11 | F10[(i + 6) % 10] << 22) >>> 0, true);
+    else for (let i = 0; i < n / 4; i++) dv.setUint32(4 * i, rot(i, F32), true);
+    return b;
+  };
+  const content = (s, p, n) => (s[0] > 1000 && FLOATS.has(s[2]) ? specials(s[2], n) : pattern(seedOf(s, p), n));
+  sn.specialFloats = specs.filter((s) => s[0] > 1000 && FLOATS.has(s[2])).map((s) => s[2]);
+  // TRANSFER_TO_HOST_3D (0x205) and TRANSFER_FROM_HOST_3D (0x206) of a piece, packed
+  const xfer = (G, type, ctx, res, p, data) =>
+    G.command(vcmd(type, ctx, [0, 0, p[1], p[2], p[3], 1, 0, 0, res, p[0], p[4], p[4] * p[5]]), data);
+  const back = (G, s, p) => {
+    const b = new Uint8Array(p[4] * p[5]);
+    const c = xfer(G, 0x206, 1, s[0], p, b);
+    if (c) throw new Error(`snapshot: instance ${G === S.g ? 3 : 4}: read back resource ${s[0]} level ${p[0]} layer ${p[1]}: 0x${c.toString(16)}`);
+    return b;
+  };
+  const make = (G, list = specs) => {
+    let c = G.command(vcmd(0x200, 1, [0, 0, ...new Uint32Array(16)]));
+    for (const s of list) {
+      c ||= G.command(vcmd(0x204, 1, s));
+      if (c) throw new Error(`snapshot: an instance: resource ${s[0]} (target ${s[1]}, format ${s[2]}): 0x${c.toString(16)}`);
+      c ||= G.command(vcmd(0x202, 1, [s[0]]));
+    }
+    return c;
+  };
+  const MAGIC = [0x4b, 0x57, 0x47, 0x50, 0x55, 0x31, 0x0a, 0x00]; // "KWGPU1\n\0"
+  // CREATE_OBJECT sampler view 2 on resource 10 (R8G8B8A8_UNORM, swizzle
+  // RGBA), SET_SAMPLER_VIEWS fragment slot 0
+  const views = [CMD0(1, 6, 6), 2, 10, 67, 0, 0, 0x688, CMD0(10, 0, 3), 1, 0, 2];
+  code = make(S.g);
+  for (const s of specs) if (!isCleared(s)) for (const p of pieces(s)) code ||= xfer(S.g, 0x205, 1, s[0], p, content(s, p, p[4] * p[5]));
+  code ||= submit3d(S.g, 1, [...blendBind, ...views]);
+  if (code) throw new Error(`snapshot: instance 3: command answered 0x${code.toString(16)}`);
+  // what S reads back is what a restore must give, and it is what S was
+  // given, byte for byte (X bytes and the float values above included)
+  const ref = new Map(), key = (s, p) => `${s[0]}/${p[0]}/${p[1]}`;
+  const notAsWritten = [];
+  for (const s of specs) if (!isCleared(s)) for (const p of pieces(s)) {
+    const b = back(S.g, s, p), want = content(s, p, b.length);
+    ref.set(key(s, p), b);
+    const at = b.findIndex((x, i) => x !== want[i]);
+    if (at >= 0) notAsWritten.push(`${s[0] < 1000 ? key(s, p) : `format ${s[2]}`} byte ${at}: ${b[at]}, given ${want[at]}`);
+  }
+  sn.notAsWritten = notAsWritten;
+  if (notAsWritten.length) throw new Error(`snapshot: instance 3 reads back other bytes than it was given: ${notAsWritten.join('; ')}`);
+  if (sn.sweepSkipped.length) throw new Error(`snapshot: formats the profile reads back that the sweep does not write: ${sn.sweepSkipped}`);
+  const saved = S.g.save();
+  sn.save = { code: saved.code, bytes: saved.data ? saved.data.length : 0 };
+  if (saved.code !== 0) throw new Error(`snapshot: save() gave ${saved.code}`);
+  if (!MAGIC.every((b, i) => saved.data[i] === b)) throw new Error(`snapshot: the blob starts with ${Array.from(saved.data.slice(0, 8))}`);
+  sn.saveStats = S.g.snapStats();
+  const kept = specs.filter((s) => !isCleared(s));
+  const unique = new Set();
+  let uniqueBytes = 0;
+  for (const b of ref.values()) {
+    const k = b.join(',');
+    if (!unique.has(k)) unique.add(k), (uniqueBytes += b.length);
+  }
+  const st = sn.saveStats;
+  if (st.saved !== kept.length || st.cleared !== 2 || st.contentBytes !== uniqueBytes || !(st.journalBytes > 0))
+    throw new Error(`snapshot: snapStats() ${JSON.stringify(st)}, expected ${kept.length} saved, 2 cleared, ${uniqueBytes} content bytes, journal bytes`);
+  // refused restores, which leave R as it was: 16 zero bytes, another
+  // build, capset 2 with a limit above this renderer's (its offset is the
+  // header's word 11), a texture of a format util_format has no entry for
+  // (73, a gap: resource 10 is the first, its format word 2), a blob whose
+  // context R does not have
+  const capOff = new DataView(saved.data.buffer).getUint32(44, true);
+  const gap = saved.data.slice();
+  new DataView(gap.buffer).setUint32(new DataView(gap.buffer).getUint32(72, true) + 8, 73, true);
+  const raised2 = saved.data.slice();
+  new DataView(raised2.buffer).setUint32(capOff + 121 * 4, 0x7fffffff, true); // max_texture_2d_size
+  const stale = saved.data.slice();
+  stale[8] = stale[8] === 0x30 ? 0x31 : 0x30;
+  sn.refused = { zeros: R.g.restore(new Uint8Array(16)), stale: R.g.restore(stale), raised: R.g.restore(raised2), gap: R.g.restore(gap),
+    noContext: R.g.restore(saved.data) };
+  const rf = sn.refused;
+  rf.gapLine = out.log.some((l) => l === '[4] kw_virgl: restore: a malformed KWGPU1 blob: a texture of an unknown format');
+  if (rf.zeros !== -22 || rf.stale !== -116 || rf.raised !== -95 || rf.gap !== -22 || !rf.gapLine || rf.noContext !== -5)
+    throw new Error(`snapshot: refused restores ${JSON.stringify(rf)}, expected -22 (not KWGPU1), -116 (another build), -95 (capsets not covered), -22 (a texture of format 73, named), -5 (no context 1)`);
+  // context 3, made and never used, is not in the blob: the restore lets it
+  // through (the device makes a context on first use), and it goes before
+  // R's own save
+  code = make(R.g);
+  code ||= R.g.command(vcmd(0x200, 3, [0, 0, ...new Uint32Array(16)]));
+  if (code) throw new Error(`snapshot: instance 4: command answered 0x${code.toString(16)}`);
+  sn.restore = R.g.restore(saved.data);
+  if (sn.restore !== 0) throw new Error(`snapshot: restore() gave ${sn.restore}`);
+  sn.restoreStats = R.g.snapStats();
+  if (JSON.stringify(sn.restoreStats) !== JSON.stringify(st)) throw new Error(`snapshot: restore's snapStats() ${JSON.stringify(sn.restoreStats)}, the save's ${JSON.stringify(st)}`);
+  const differ = [];
+  for (const s of kept) for (const p of pieces(s)) {
+    const b = back(R.g, s, p), want = ref.get(key(s, p));
+    if (b.some((x, i) => x !== want[i])) differ.push(key(s, p));
+  }
+  if (differ.length) throw new Error(`snapshot: restored contents differ: ${differ.slice(0, 8).join(' ')}${differ.length > 8 ? ` (${differ.length})` : ''}`);
+  // blend state 1 came back: binding it leaves context 1 fit to save (a
+  // binding of no object would put it in error), and R saves S's blob
+  code = R.g.command(vcmd(0x201, 3, []));
+  if (code) throw new Error(`snapshot: instance 4: destroying context 3 answered 0x${code.toString(16)}`);
+  sn.bind = submit3d(R.g, 1, [CMD0(2, 1, 1), 1]);
+  const again = R.g.save();
+  sn.resave = { code: again.code, same: !!again.data && again.data.length === saved.data.length && again.data.every((b, i) => b === saved.data[i]) };
+  sn.restoreTwice = R.g.restore(saved.data);
+  if (sn.bind !== 0 || again.code !== 0 || tainted('[4] kw_virgl', 1)) throw new Error(`snapshot: after the restore, binding blend state 1 gave ${sn.bind} and save() ${again.code}`);
+  if (!sn.resave.same) throw new Error(`snapshot: the restored instance saves another blob (${again.data.length} bytes, ${saved.data.length} saved)`);
+  if (sn.restoreTwice !== -5) throw new Error(`snapshot: a second restore into the same contexts gave ${sn.restoreTwice}, expected -5`);
+  // a restore's own checks, on a third instance T: a context or a resource
+  // the blob does not have, and a resource made with other arguments (12
+  // with one level), are refused before anything changes;
+  // made right, a blob whose bytes of resource 17 (a small 3D texture, never
+  // one of the largest) or of buffer 13 changed after the save is refused
+  // before anything changes too: each content's hash. The bytes are found
+  // as a reader of the layout would (.agents/gl.md): the resources (header
+  // words 18, 19: 13 words each, then 3 per piece), the last piece's
+  // content, the contents' table (word 20), the data (word 22).
+  const T = await session('5');
+  const dv = new DataView(saved.data.buffer, saved.data.byteOffset, saved.data.length);
+  let rat = dv.getUint32(72, true), last17 = -1, last13 = -1;
+  for (let i = 0, n = dv.getUint32(76, true); i < n; i++) {
+    const np = dv.getUint32(rat + 48, true);
+    if (dv.getUint32(rat, true) === 17) last17 = dv.getUint32(rat + 52 + 12 * (np - 1) + 8, true);
+    if (dv.getUint32(rat, true) === 13) last13 = dv.getUint32(rat + 52 + 12 * (np - 1) + 8, true);
+    rat += 52 + 12 * np;
+  }
+  const alter = (k) => {
+    const a = saved.data.slice();
+    a[dv.getUint32(88, true) + dv.getUint32(dv.getUint32(80, true) + 16 * k + 8, true) + 5] ^= 0x40;
+    return a;
+  };
+  const altered = alter(last17), alteredBuffer = alter(last13);
+  const spec12 = specs.find((s) => s[0] === 12);
+  code = make(T.g, specs.map((s) => (s === spec12 ? [...s.slice(0, 8), 0, ...s.slice(9)] : s)));
+  code ||= T.g.command(vcmd(0x200, 2, [0, 0, ...new Uint32Array(16)]));
+  code ||= T.g.command(vcmd(0x202, 2, [10]));
+  sn.checks = { extraContext: T.g.restore(saved.data) };
+  code ||= T.g.command(vcmd(0x201, 2, []));
+  code ||= T.g.command(vcmd(0x200, 2, [0, 0, ...new Uint32Array(16)]));
+  code ||= submit3d(T.g, 2, blendBind);
+  sn.checks.extraContextRan = T.g.restore(saved.data);
+  code ||= T.g.command(vcmd(0x201, 2, []));
+  code ||= T.g.command(vcmd(0x204, 1, [22, BUF, 64, VB, 64, 1, 1, 1, 0, 0, 0]));
+  code ||= T.g.command(vcmd(0x202, 1, [22]));
+  sn.checks.extraResource = T.g.restore(saved.data);
+  code ||= T.g.command(vcmd(0x102, 0, [22]));
+  sn.checks.otherArgs = T.g.restore(saved.data);
+  code ||= T.g.command(vcmd(0x102, 0, [12]));
+  code ||= T.g.command(vcmd(0x204, 1, spec12));
+  code ||= T.g.command(vcmd(0x202, 1, [12]));
+  const logA = out.log.length;
+  sn.checks.altered = T.g.restore(altered);
+  sn.checks.alteredBuffer = T.g.restore(alteredBuffer);
+  sn.checks.hashLines = out.log.slice(logA).filter((l) => l === '[5] kw_virgl: restore: a malformed KWGPU1 blob: a content whose bytes do not match its hash').length;
+  // nothing changed: the same blob unaltered restores into T
+  sn.checks.unaltered = T.g.restore(saved.data);
+  sn.checks.lines = out.log.filter((l) => l.startsWith('[5] kw_virgl: restore:'));
+  const nb = specs.length;
+  if (code || last17 < 0 || last13 < 0 || sn.checks.extraContext !== -5 || sn.checks.extraContextRan !== -5 || sn.checks.extraResource !== -5 ||
+      sn.checks.otherArgs !== -5 || sn.checks.altered !== -22 || sn.checks.alteredBuffer !== -22 || sn.checks.hashLines !== 2 ||
+      sn.checks.unaltered !== 0 ||
+      !sn.checks.lines.some((l) => l.includes('context 2, which the blob does not have, has resources attached')) ||
+      !sn.checks.lines.some((l) => l.includes('context 2, which the blob does not have, has run command buffers')) ||
+      !sn.checks.lines.some((l) => l.includes(`the renderer has ${nb + 1} resources, the blob ${nb}`)) ||
+      !sn.checks.lines.some((l) => l.includes('resource 12 was made with other arguments')))
+    throw new Error(`snapshot: a restore's checks: ${JSON.stringify(sn.checks)} (code 0x${code.toString(16)}), expected -5 for an extra context with an attachment, one that has run, an extra resource and resource 12 made otherwise, each named, -22 for resource 17's and buffer 13's bytes changed (their hash, named), and 0 for the blob unaltered`);
+  // refused saves on S
+  const vc = S.v.open();
+  sn.busyClient = S.g.save().code;
+  S.v.close(vc);
+  code = submit3d(S.g, 1, [CMD0(1, 9, 4), 5, 1, 0, 18, CMD0(19, 0, 1), 5]); // query 5 (occlusion predicate) on 18, begun
+  sn.busyQuery = S.g.save().code;
+  // ended, its result not asked for yet (Mesa asks at once, but a full
+  // command buffer can go out between the two): after a restore the guest's
+  // GET_QUERY_RESULT would find no GL query run, so a save refuses
+  code ||= submit3d(S.g, 1, [CMD0(20, 0, 1), 5]);
+  const logE = out.log.length;
+  sn.queryEnded = { code: S.g.save().code };
+  sn.queryEnded.line = out.log.slice(logE).includes('[3] kw_virgl: save: context 1 has a query ended whose result it has not asked for yet');
+  // asked for (GET_QUERY_RESULT, no wait): WebGL gives it only from a later
+  // task, so vrend keeps the query waiting and resource 18 says WAIT_HOST; a
+  // save refuses, naming the query, until it is written
+  code ||= submit3d(S.g, 1, [CMD0(21, 0, 2), 5, 0]);
+  const logQ = out.log.length;
+  sn.queryPending = { code: S.g.save().code };
+  sn.queryPending.line = out.log.slice(logQ).some((l) => l.startsWith('[3] kw_virgl: save: a query result pending: context 1, query 5 '));
+  sn.queryPending.tries = 0;
+  for (let r = sn.queryPending.code; r === -16 && sn.queryPending.tries < 200; sn.queryPending.tries++) {
+    await new Promise((done) => setTimeout(done, 10));
+    r = sn.queryPending.after = S.g.save().code;
+  }
+  // what the refusal is for: resource 18 now holds the result, as a save
+  // takes it (struct virgl_host_query_state: query_state DONE (1),
+  // result_size 4, result 0: no draw passed a sample)
+  const q18 = new DataView(back(S.g, specs.find((s) => s[0] === 18), [0, 0, 64, 1, 64, 1]).buffer);
+  sn.queryState = { state: q18.getUint32(0, true), size: q18.getUint32(4, true), result: q18.getUint32(8, true) + q18.getUint32(12, true) * 2 ** 32 };
+  // a result asked of a query never begun (context 3): WebGL never has
+  // one (below: getQueryParameter raises INVALID_OPERATION and gives null),
+  // so vrend keeps it waiting, and a save is -16, naming it (the host
+  // dropped the call that raised INVALID_OPERATION, patch 19: no context is
+  // in error). Each later check raises it again, and none may reach another
+  // context: after the save, context 1's next command buffer is clean.
+  // Gone with context 3.
+  code ||= S.g.command(vcmd(0x200, 3, [0, 0, ...new Uint32Array(16)]));
+  code ||= S.g.command(vcmd(0x202, 3, [18]));
+  const logN = out.log.length;
+  sn.neverBegun = { submit: submit3d(S.g, 3, [CMD0(1, 9, 4), 6, 1, 0, 18, CMD0(21, 0, 2), 6, 0]) };
+  sn.neverBegun.save = S.g.save().code;
+  sn.neverBegun.line = out.log.slice(logN).some((l) => l.startsWith('[3] kw_virgl: save: a query result pending: context 3, query 6 '));
+  sn.neverBegun.cleared = out.log.slice(logN).some((l) => l.startsWith('[3] kw_virgl: GL error 0x502 before the host\'s work'));
+  sn.neverBegun.ctx1 = submit3d(S.g, 1, [CMD0(2, 1, 1), 1]);
+  sn.neverBegun.ctx1Tainted = tainted('[3] kw_virgl', 1);
+  code ||= S.g.command(vcmd(0x201, 3, []));
+  sn.neverBegun.gone = S.g.save().code;
+  const wq = document.createElement('canvas').getContext('webgl2');
+  if (!wq) throw new Error('snapshot: no WebGL2 context for the query check');
+  const nq = wq.createQuery();
+  wq.getError();
+  sn.neverBegunGL = { available: wq.getQueryParameter(nq, wq.QUERY_RESULT_AVAILABLE), error: wq.getError() };
+  wq.deleteQuery(nq);
+  wq.getExtension('WEBGL_lose_context')?.loseContext();
+  code ||= S.g.command(vcmd(0x200, 2, [0, 0, ...new Uint32Array(16)]));
+  code ||= submit3d(S.g, 2, badBind);
+  sn.inError = S.g.save().code;
+  code ||= S.g.command(vcmd(0x201, 2, []));
+  sn.inErrorGone = S.g.save().code;
+  code ||= S.g.command(vcmd(0x204, 1, [21, T2D, 269, SV, 8, 8, 1, 1, 0, 0, 0])); // ETC2_RGB8
+  const logAt = out.log.length;
+  sn.compressed = S.g.save().code;
+  sn.compressedLine = out.log.slice(logAt).find((l) => l.startsWith('[3] kw_virgl') && l.includes('ETC2_RGB8')) || null;
+  code ||= S.g.command(vcmd(0x102, 0, [21]));
+  sn.compressedGone = S.g.save().code;
+  sn.blockRefused = [];
+  for (const f of sn.blockFormats) {
+    const at = out.log.length;
+    code ||= S.g.command(vcmd(0x204, 1, [2000 + f, T2D, f, SV | RT, 4, 4, 1, 1, 0, 0, 0]));
+    const r = { format: f, code: S.g.save().code };
+    r.named = out.log.slice(at).some((l) => l.startsWith(`[3] kw_virgl: save: resource ${2000 + f} is in`) && l.includes('blocks'));
+    code ||= S.g.command(vcmd(0x102, 0, [2000 + f]));
+    r.gone = S.g.save().code;
+    sn.blockRefused.push(r);
+  }
+  if (code) throw new Error(`snapshot: instance 3: command answered 0x${code.toString(16)}`);
+  S.gl.getExtension('WEBGL_lose_context').loseContext();
+  sn.lost = S.g.save().code;
+  const qp = sn.queryPending, qs = sn.queryState, nb3 = sn.neverBegun, ngl = sn.neverBegunGL;
+  if (sn.busyClient !== -16 || sn.busyQuery !== -16 || sn.queryEnded.code !== -16 || !sn.queryEnded.line || qp.code !== -16 || !qp.line || qp.after !== 0 ||
+      qs.state !== 1 || qs.size !== 4 || qs.result !== 0 || nb3.save !== -16 || !nb3.line || !nb3.cleared || nb3.ctx1 !== 0 || nb3.ctx1Tainted || nb3.gone !== 0 ||
+      ngl.available !== null || ngl.error !== 0x502 ||
+      sn.inError !== -5 || sn.inErrorGone !== 0 || sn.compressed !== -95 || !sn.compressedLine || sn.compressedGone !== 0 ||
+      sn.blockRefused.some((r) => r.code !== -95 || !r.named || r.gone !== 0) || sn.lost !== -5)
+    throw new Error(`snapshot: refused saves ${JSON.stringify(sn)}, expected -16 with a vtest client open, -16 with a query begun, -16 once it ended (named), -16 with its result pending (named) and 0 from a later task, resource 18 DONE with result 0, a query never begun: -16 (its result pending, named), the check's GL error cleared and context 1 clean, 0 once its context is gone, WebGL's null and INVALID_OPERATION for it, -5 with a context in error, 0 once it is gone, -95 with an ETC2_RGB8 texture (named), 0 once it is gone, -95 with a texture in a format of other blocks (named), 0 once it is gone, -5 with the WebGL context lost`);
+  out.stages.snapshot = true;
   delete out.running;
   out.ok = true;
 }
