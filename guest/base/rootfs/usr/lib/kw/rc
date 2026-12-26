@@ -81,5 +81,24 @@ done
 f=/sys/module/drm/parameters/vblankoffdelay
 [ -w $f ] && echo 100 > $f
 read -r c < /proc/cmdline
+# kw.tz=NAME (the page's time zone, an IANA name such as Europe/Berlin):
+# /etc/localtime links to its zoneinfo file. ICU (Firefox, Chromium, Node)
+# takes the zone's name from that link and has its own data; libc reads the
+# file, which an image without tzdata lacks: there it stays UTC. A zone set
+# in the guest is kept: only a missing or UTC /etc/localtime, or the zone
+# an earlier kw.tz= linked (/etc/kw-tz), is replaced.
+tz=
+for a in $c; do case $a in kw.tz=*) tz=${a#kw.tz=} ;; esac; done
+case $tz in '' | /* | */ | *//* | *[!A-Za-z0-9_+/-]*) ;; *)
+	z=
+	if [ -L /etc/localtime ]; then z=$(readlink /etc/localtime); z=${z##*/zoneinfo/}
+	elif [ -e /etc/localtime ]; then z=-
+	fi
+	k=
+	IFS= read -r k 2>/dev/null < /etc/kw-tz
+	case $z in '' | UTC | Etc/UTC | "${k:-UTC}")
+		ln -sfn "/usr/share/zoneinfo/$tz" /etc/localtime && echo "$tz" > /etc/kw-tz ;;
+	esac ;;
+esac
 case " $c " in *" kw.wayland=1 "*) [ -x /usr/lib/kw/bin/wland ] && /usr/lib/kw/bin/wland --boot ;; esac
 exit 0
