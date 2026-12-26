@@ -64,6 +64,10 @@
     "test:worker-shared": "node --test test/worker-shared.test.ts",
     "test:profile": "node --test test/profile.test.ts",
     "test:wasi": "node test/wasi-node.ts",
+    "test:wasm-preempt": "node test/wasm-preempt.ts",
+    "test:wasm-programs": "node test/wasm-programs.ts",
+    "test:wasm-programs-stress": "node --expose-gc test/wasm-programs-stress.ts",
+    "test:wasm-programs-matrix": "node test/wasm-programs-matrix.ts",
     "test:api": "node --test test/api.test.ts",
     "test:distro": "node --test test/distro.test.ts",
     "test:cli": "node --test test/cli.test.ts",
@@ -87,7 +91,8 @@
     "build:web": "pnpm -C web build",
     "start:web": "pnpm -C web start",
     "typecheck:web": "pnpm -C web typecheck",
-    "test:web": "node web/test/headless.mjs"
+    "test:web": "node web/test/headless.mjs",
+    "test:web-programs": "node web/test/programs.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",

@@ -444,7 +444,7 @@ console.log(stdout.trim());
 		const script = `const { createKernel, serveWasiPrograms } = await import(${JSON.stringify(import.meta.resolve(spec))});
 const vm = await createKernel({ worker: true, kernel: process.env.KERNEL || undefined, cpus: ${cpus}, log: () => {} });
 serveWasiPrograms(vm.vsock);
-const r = await vm.exec("sh", ["-c", ${JSON.stringify(`nproc; printf '${wasm}' > /tmp/e.wasm; chmod +x /tmp/e.wasm; /tmp/e.wasm; echo "wasi $?"`)}], { user: "root" });
+const r = await vm.exec("sh", ["-c", ${JSON.stringify(`nproc; printf '${wasm}' > /tmp/e.wasm; chmod +x /tmp/e.wasm; KWWASI_RUN=worker /tmp/e.wasm; echo "wasi $?"`)}], { user: "root" });
 await vm.stop();
 console.log(r.stdout + r.stderr);
 `;
@@ -721,6 +721,8 @@ console.log(r.stdout + r.stderr);
 		let at = s.text.length;
 		vm.write("glimmer --test 2\n");
 		await waitFor(/glimmer: test ready/, at);
+		// Through shared memory the text can be here before the message with the mode.
+		for (let i = 0; i < 100 && !modes.length; i++) await new Promise((r) => setTimeout(r, 10));
 		assert.deepEqual(modes, [{ width: 320, height: 240, stride: 1280 }]);
 		assert.deepEqual(vm.display?.mode && { w: vm.display.mode.width, h: vm.display.mode.height }, { w: 320, h: 240 });
 		const f = await vm.readFrame();

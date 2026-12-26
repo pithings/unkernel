@@ -1,0 +1,1594 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pooya Parsa <pooya@pi0.io>
+Date: Fri, 25 Dec 2026 15:47:49 +0000
+Subject: [PATCH] wasm: kwprog, WebAssembly programs on their task's own stack
+
+/dev/kwprog lets a process load a WebAssembly module (WASI preview 1, one
+thread) and become it: instead of running arm64 code through kwemu,
+user_mode_loop() calls the module's entry through the function table, on
+the task's own Wasm stack. The program's system calls are then direct
+calls from one Wasm instance to another, with no other thread or process
+in between.
+
+The host compiles the module (KWPROG_IOC_LOAD, completed by
+WASM_IRQ_PROG; a file it compiled before is not sent again) and
+instantiates it with a memory of its own when the process enters it
+(KWPROG_IOC_RUN), which closes its close-on-exec descriptors as exec does. A small trusted module of the host,
+the shim, is all the program can call; it has both memories and calls the
+exports kw_prog_syscall() and kw_prog_poll(). System calls take arm64's
+numbers and structs through the task's pt_regs, so seccomp, tracing,
+signals and restarts work as they do for arm64 code. Their buffers go
+through a window that is contiguous in the kernel's memory and mapped in
+the process, so that every pointer the kernel sees is an ordinary user
+pointer.
+
+Each system call is charged KW_ENTRY_COST and takes pending interrupts,
+a reschedule and signals on its way out. For a program that computes the
+host adds calls of kw_prog_poll() to the module's code, which do the same.
+
+A process with signal handlers, more than one thread or shared descriptors
+is refused, since nothing could run a handler's arm64 code on top of a
+program, and only the calls the shim makes are let through. The device is
+for every user: whether there is one is the host's decision. While a program runs its state
+is on its Wasm stack, so a park cycle is refused at once (-EBUSY, naming
+the task). When a program traps, the trap unwinds the kernel's frames
+below it as well; the host then calls kw_prog_fault() on a fresh stack,
+which writes the host's message to standard error and exits with 134.
+
+On SMP the task's stack and the program's instance are in the host thread
+of the CPU that ran KWPROG_IOC_RUN, so the task stays there until it
+exits: sched_setaffinity() to a mask without that CPU fails with EBUSY,
+and a cpuset's mask is recorded only (hence the condition in
+__set_cpus_allowed_ptr_locked()). CPU 0's host compiles and sends the
+module to the CPU that enters it (wasm_prog_send()). Between its calls a
+program's CPU is lazy for TLB flushes and idle for RCU, so neither waits
+for a program that computes; IPIs, stoppers and work for that CPU do,
+until its next call or poll.
+
+Without a host that offers it nothing is registered.
+---
+ .../userspace-api/ioctl/ioctl-number.rst      |   1 +
+ arch/wasm/Kconfig                             |  12 +
+ arch/wasm/Makefile                            |   6 +-
+ arch/wasm/include/asm/irq.h                   |   1 +
+ arch/wasm/include/asm/kwprog.h                |  67 ++
+ arch/wasm/include/asm/processor.h             |   6 +
+ arch/wasm/include/asm/tlbflush.h              |   3 +
+ arch/wasm/kernel/Makefile                     |   1 +
+ arch/wasm/kernel/entry.S                      |  26 +
+ arch/wasm/kernel/kwprog.c                     | 891 ++++++++++++++++++
+ arch/wasm/kernel/park.c                       |  39 +-
+ arch/wasm/kernel/process.c                    |  18 +-
+ arch/wasm/kernel/traps.c                      |  65 +-
+ arch/wasm/mm/tlb.c                            |  36 +-
+ include/uapi/linux/kwprog.h                   |  75 ++
+ kernel/sched/core.c                           |   5 +-
+ 16 files changed, 1220 insertions(+), 32 deletions(-)
+ create mode 100644 arch/wasm/include/asm/kwprog.h
+ create mode 100644 arch/wasm/kernel/kwprog.c
+ create mode 100644 include/uapi/linux/kwprog.h
+
+diff --git a/Documentation/userspace-api/ioctl/ioctl-number.rst b/Documentation/userspace-api/ioctl/ioctl-number.rst
+--- a/Documentation/userspace-api/ioctl/ioctl-number.rst
++++ b/Documentation/userspace-api/ioctl/ioctl-number.rst
+@@ -388,6 +388,7 @@ Code  Seq#    Include File                                             Comments
+ 0xBA  00-0F  uapi/linux/liveupdate.h                                   Pasha Tatashin
+                                                                        <mailto:pasha.tatashin@soleen.com>
+ 0xBB  00-0F  uapi/linux/kwshm.h                                        unkernel host shmem access
++0xBC  00-0F  uapi/linux/kwprog.h                                       unkernel WebAssembly programs
+ 0xC0  00-0F  linux/usb/iowarrior.h
+ 0xCA  00-0F  uapi/misc/cxl.h                                           Dead since 6.15
+ 0xCA  10-2F  uapi/misc/ocxl.h
+diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
+--- a/arch/wasm/Kconfig
++++ b/arch/wasm/Kconfig
+@@ -77,6 +77,18 @@ config SMP
+ config KW_PARK
+ 	def_bool y
+ 
++# Programs that are WebAssembly modules instead of arm64 ELF files, called on
++# their task's own stack (arch/wasm/kernel/kwprog.c).
++config KWPROG
++	bool "WebAssembly programs on their task's stack (experimental)"
++	select HAVE_EXIT_THREAD
++	help
++	  /dev/kwprog (include/uapi/linux/kwprog.h): a process loads a
++	  WebAssembly module (WASI preview 1) and becomes it. The program's
++	  system calls are direct calls into the kernel. It is preempted where
++	  the host makes its code call kw_prog_poll(). Without a host that
++	  offers it nothing is registered.
++
+ config 64BIT
+ 	def_bool y
+ 
+diff --git a/arch/wasm/Makefile b/arch/wasm/Makefile
+--- a/arch/wasm/Makefile
++++ b/arch/wasm/Makefile
+@@ -34,7 +34,8 @@ endif
+ # The module exports only what the host reads (unkernel's js/core): the
+ # entry points and the function table, which kwemu's JIT fills, and the
+ # addresses of wasm_host_irqs, linux_banner, _end and kw_prof. The rest
+-# depends on the build: the other CPUs' entry points (SMP), the flag that
++# depends on the build: what WebAssembly programs call (KWPROG), the other
++# CPUs' entry points (SMP), the flag that
+ # guards the data segments of a shared memory, and the counters of a kwemu
+ # built with stats. kw_abi_version is for the build tools, which read the
+ # number it returns from the module.
+@@ -42,6 +43,9 @@ LDFLAGS_vmlinux += --export-table
+ LDFLAGS_vmlinux += --export=_start --export=ret_from_fork --export=kw_resume
+ LDFLAGS_vmlinux += --export=wasm_host_irqs --export=linux_banner
+ LDFLAGS_vmlinux += --export=_end --export=kw_prof
++LDFLAGS_vmlinux += --export-if-defined=kw_prog_syscall
++LDFLAGS_vmlinux += --export-if-defined=kw_prog_poll
++LDFLAGS_vmlinux += --export-if-defined=kw_prog_fault
+ LDFLAGS_vmlinux += --export-if-defined=kw_secondary_entry
+ LDFLAGS_vmlinux += --export-if-defined=kw_secondary_resume
+ LDFLAGS_vmlinux += --export-if-defined=__wasm_init_memory_flag
+diff --git a/arch/wasm/include/asm/irq.h b/arch/wasm/include/asm/irq.h
+--- a/arch/wasm/include/asm/irq.h
++++ b/arch/wasm/include/asm/irq.h
+@@ -20,6 +20,7 @@
+ #define WASM_IRQ_SERIAL			12	/* host: a kwserial port has events (data, room, signals, errors) */
+ #define WASM_IRQ_USB			13	/* host: kwusb transfers completed, or a port changed */
+ #define WASM_IRQ_BT			14	/* host: kwbt packets received, room to send, or a controller attached or detached */
++#define WASM_IRQ_PROG			15	/* host: a kwprog module was compiled, or could not be */
+ 
+ /*
+  * SMP: inter-processor interrupts are bits of the target CPU's pending word
+diff --git a/arch/wasm/include/asm/kwprog.h b/arch/wasm/include/asm/kwprog.h
+new file mode 100644
+--- /dev/null
++++ b/arch/wasm/include/asm/kwprog.h
+@@ -0,0 +1,67 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * WebAssembly programs that run on their task's own stack (kernel/kwprog.c).
++ */
++
++#ifndef _ASM_WASM_KWPROG_H
++#define _ASM_WASM_KWPROG_H
++
++#include <linux/compiler.h>
++#include <linux/sched.h>
++
++struct pt_regs;
++struct kw_cpu;
++
++#ifdef CONFIG_KWPROG
++/* user_mode_loop(), interrupts disabled: @current's program runs instead of its arm64 code. */
++void __noreturn kw_prog_run(struct pt_regs *regs);
++
++static inline bool kw_prog_pending(void)
++{
++	return unlikely(current->thread.prog);
++}
++
++/*
++ * SMP: @t has a program, whose instance is in the host thread of @t's CPU,
++ * so it never moves (process.c). For another task, with its pi_lock held.
++ */
++static inline bool kw_prog_held(struct task_struct *t)
++{
++	return unlikely(READ_ONCE(t->thread.prog));
++}
++
++/* A program is on @t's stack, so @t cannot park (park.c). */
++static inline bool kw_prog_live(struct task_struct *t)
++{
++	return READ_ONCE(t->thread.prog_live);
++}
++
++/* traps.c, for the program's calls. Interrupts are disabled. */
++/* Run the system call in @regs, with the work on the way in and out. */
++void kw_user_syscall(struct pt_regs *regs);
++/* Charge the slice for a kernel entry, as user_mode_loop() does. */
++void kw_user_charge(struct kw_cpu *cpu);
++/* The slice ended: interrupts, the host's turn, reschedule, signals; then a new slice. */
++void kw_user_slice_end(struct pt_regs *regs, struct kw_cpu *cpu);
++#else
++static inline void kw_prog_run(struct pt_regs *regs)
++{
++}
++
++static inline bool kw_prog_pending(void)
++{
++	return false;
++}
++
++static inline bool kw_prog_held(struct task_struct *t)
++{
++	return false;
++}
++
++static inline bool kw_prog_live(struct task_struct *t)
++{
++	return false;
++}
++#endif
++
++#endif /* _ASM_WASM_KWPROG_H */
+diff --git a/arch/wasm/include/asm/processor.h b/arch/wasm/include/asm/processor.h
+--- a/arch/wasm/include/asm/processor.h
++++ b/arch/wasm/include/asm/processor.h
+@@ -27,6 +27,7 @@
+ 
+ struct task_struct;
+ struct pt_regs;
++struct kw_prog;
+ 
+ #ifdef CONFIG_SMP
+ /*
+@@ -54,6 +55,11 @@ struct thread_struct {
+ 	int (*park_fn)(void *);	/* kernel thread: re-enters its loop */
+ 	void *park_arg;
+ 	int park_state;		/* KW_PARK_* (asm/park.h) */
++#ifdef CONFIG_KWPROG
++	/* The WebAssembly program that is the task's user mode (kwprog.c). */
++	struct kw_prog *prog;
++	bool prog_live;		/* its frames are on the task's stack */
++#endif
+ #ifdef CONFIG_SMP
+ 	/* The CPU whose host thread holds the task's wasm stack (process.c). */
+ 	int stack_cpu;
+diff --git a/arch/wasm/include/asm/tlbflush.h b/arch/wasm/include/asm/tlbflush.h
+--- a/arch/wasm/include/asm/tlbflush.h
++++ b/arch/wasm/include/asm/tlbflush.h
+@@ -18,6 +18,9 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
+ /* wasm_yield() from task context; SMP: flushes do not wait for it (tlb.c). */
+ #ifdef CONFIG_SMP
+ void kw_yield_to_host(void);
++/* Around code that uses no user memory but answers no flush either (tlb.c). */
++void kw_tlb_leave(void);
++void kw_tlb_return(void);
+ #else
+ #define kw_yield_to_host() wasm_yield()
+ #endif
+diff --git a/arch/wasm/kernel/Makefile b/arch/wasm/kernel/Makefile
+--- a/arch/wasm/kernel/Makefile
++++ b/arch/wasm/kernel/Makefile
+@@ -7,6 +7,7 @@ obj-y += entry.o
+ obj-y += head.o
+ obj-y += irq.o
+ obj-y += irqflags.o
++obj-$(CONFIG_KWPROG) += kwprog.o
+ obj-$(CONFIG_KW_PARK) += park.o
+ obj-y += process.o
+ obj-y += prof.o
+diff --git a/arch/wasm/kernel/entry.S b/arch/wasm/kernel/entry.S
+--- a/arch/wasm/kernel/entry.S
++++ b/arch/wasm/kernel/entry.S
+@@ -93,6 +93,32 @@ kw_resume:
+ 	end_function
+ #endif
+ 
++#ifdef CONFIG_KWPROG
++/*
++ * kw_prog_fault(len): the WebAssembly program of the running task trapped,
++ * which unwound the task's Wasm stack, called by the host (JSPI "promising"
++ * export) on a fresh one. No other task ran since, so current is still the
++ * task. Never returns (kwprog.c).
++ */
++.functype __kw_prog_fault(i32) -> ()
++.globl kw_prog_fault
++kw_prog_fault:
++	.functype kw_prog_fault(i32) -> ()
++
++	global.get current
++	iLONG.const zeroptr+TASK_STRUCT_STACK
++	iLONG.add
++	iLONG.load 0
++	iLONG.const zeroptr+THREAD_STACK_START
++	iLONG.add
++	global.set __stack_pointer
++
++	local.get 0
++	call __kw_prog_fault
++	unreachable
++	end_function
++#endif
++
+ #ifdef CONFIG_SMP
+ /*
+  * kw_secondary_entry(idle): entry point of a secondary CPU, called by the
+diff --git a/arch/wasm/kernel/kwprog.c b/arch/wasm/kernel/kwprog.c
+new file mode 100644
+--- /dev/null
++++ b/arch/wasm/kernel/kwprog.c
+@@ -0,0 +1,891 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * kwprog: WebAssembly programs on their task's own stack.
++ *
++ * Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
++ *
++ * User mode here is arm64 code that kwemu runs. A task whose process loaded
++ * a WebAssembly module through /dev/kwprog (include/uapi/linux/kwprog.h)
++ * runs that instead: user_mode_loop() calls kw_prog_run(), which calls the
++ * program's entry through the function table. The program is an instance of
++ * its own with a memory of its own. It reaches the kernel through a small
++ * trusted module of the host (the shim, js/core/prog-shim.wat in unkernel),
++ * which alone has both memories and calls the exports below directly:
++ *
++ *   user_mode_loop -> kw_prog_run -> [table] enter -> shim -> program -> shim
++ *     -> kw_prog_syscall -> the system call -> perhaps wasm_switch_to
++ *
++ * So the program's frames lie on the task's stack between the kernel's, and
++ * are suspended with them (JSPI) when the call sleeps. No JavaScript frame
++ * may be among them, which is why the host only instantiates and never
++ * forwards a call.
++ *
++ * System calls take the arm64 numbers and structs, through the task's
++ * pt_regs, so tracing, seccomp, signals and restarts work as for arm64
++ * code. Pointers are the process's: the shim copies through the window,
++ * pages that are contiguous in the kernel's memory and mapped in the
++ * process (KWPROG_IOC_LOAD).
++ *
++ * What differs from arm64 code:
++ *  - Interrupts are taken, and it is preempted, after its system calls and
++ *    in kw_prog_poll() only. The host adds calls of the latter to the
++ *    module's code; the kernel relies on it for that.
++ *  - A signal handler cannot run (its frame is for arm64 code): KWPROG_IOC_RUN
++ *    refuses a process that has one, or more than one thread, and the calls
++ *    let through (kw_prog_allowed()) can neither set a handler nor make a
++ *    thread. Fatal signals and stops work. A tracer can inject other calls:
++ *    whatever then moves the pc (a handler, execve()) ends the process.
++ *  - The task's state is not all in pt_regs, so it cannot park: a park cycle
++ *    is refused while a program runs (park.c).
++ *
++ * SMP. The task's stack lives in the host thread of its CPU (process.c), and
++ * so does the program's instance: KWPROG_IOC_RUN makes it there, and from then
++ * on the task stays on that CPU for good (kw_prog_held()): no reschedule on
++ * its way to "user mode" lets it go, and sched_setaffinity() to a mask without
++ * its CPU fails with EBUSY. The host of CPU 0 has the devices and compiles;
++ * another CPU's host gets the compiled module as a message (wasm_prog_send()).
++ * While the program computes, its CPU takes no interrupt until the next system
++ * call or kw_prog_poll(). The host makes it poll some thousand times a second,
++ * but by a rewrite of its code, not by a guarantee: a module can hold the CPU
++ * for tens of milliseconds, compiling. So the CPU counts as lazy for TLB
++ * flushes and as idle for RCU meanwhile (kw_prog_leave()), and neither waits
++ * for it. Whatever needs that CPU itself waits for the poll:
++ * smp_call_function(), a stopper, a work item or a softirq there, and on CPU 0
++ * every device. No such wait can deadlock: the program waits for nothing
++ * outside its calls, and the first call takes what is pending.
++ *
++ * The program's end: exit_group(), a fatal signal or a return of its entry
++ * run do_exit() on top of its frames. The task's last switch makes the host
++ * drop the stack: the import throws, the shim turns that into a trap, which
++ * a program cannot catch, and the frames are gone. If the program itself
++ * traps, no kernel code is on top of it, but the trap also takes the kernel's
++ * frames below: the host then calls kw_prog_fault (entry.S) on a fresh stack
++ * in this task's name, which writes the host's message to standard error and
++ * exits with 134, as kwwasi does (guest/src/kwwasi.c in unkernel).
++ */
++
++#include <linux/context_tracking.h>
++#include <linux/fdtable.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/irq-entry-common.h>
++#include <linux/kref.h>
++#include <linux/ktime.h>
++#include <linux/miscdevice.h>
++#include <linux/mm.h>
++#include <linux/mman.h>
++#include <linux/mutex.h>
++#include <linux/sched/signal.h>
++#include <linux/sched/task.h>
++#include <linux/sizes.h>
++#include <linux/slab.h>
++#include <linux/stat.h>
++#include <linux/syscalls.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++#include <linux/workqueue.h>
++#include <uapi/asm-generic/ioctls.h>
++#include <uapi/linux/kwprog.h>
++#include <asm/irq.h>
++#include <asm/kw_emu.h>
++#include <asm/kwcpu.h>
++#include <asm/kwprog.h>
++#include <asm/time.h>
++#include <asm/tlbflush.h>
++#include <asm/wasm.h>
++
++#define KW_PROG_MAX_MODULE	SZ_64M
++#define KW_PROG_CHUNK		SZ_256K
++#define KW_PROG_WINDOW_MIN	SZ_128K
++#define KW_PROG_WINDOW_DEFAULT	SZ_256K
++#define KW_PROG_WINDOW_MAX	SZ_4M
++/* The exit status of a program that trapped, as a shell shows SIGABRT. */
++#define KW_PROG_TRAP_STATUS	134
++
++/* A module file as kwwasi names one to the host: if this is the same, so are its bytes. */
++struct kw_prog_identity {
++	u64 size;
++	u64 dev;
++	u64 ino;
++	s64 mtime;		/* ns */
++	s64 ctime;
++};
++
++/*
++ * Host imports, module "unkernel" (js/core/prog.ts). None of them suspends.
++ * CPU 0's host answers them all, another CPU's only wasm_prog_attach() and
++ * wasm_prog_detach().
++ */
++/* Offer the device. < 0: none. */
++int wasm_driver_prog_init(void)
++	__unkernel_import(wasm_driver_prog_init);
++/*
++ * Give program @id the module that was compiled from the file @ident before:
++ * 0 (wasm_prog_status() says when), or -ENOENT: send it.
++ */
++int wasm_prog_lookup(u32 id, const struct kw_prog_identity *ident)
++	__unkernel_import(wasm_prog_lookup);
++/*
++ * The next @len bytes of module @id, copied during the call. With KW_PROG_MORE
++ * others follow. After the last ones the host starts to compile and raises
++ * WASM_IRQ_PROG when it is done; with KW_PROG_LAST_SAME the file was @ident's
++ * of wasm_prog_lookup() all the time, so the host may keep it under that.
++ */
++#define KW_PROG_LAST		0
++#define KW_PROG_MORE		1
++#define KW_PROG_LAST_SAME	2
++int wasm_prog_compile(u32 id, const void *bytes, u64 len, int more)
++	__unkernel_import(wasm_prog_compile);
++/* 0: compiled, -EINPROGRESS, or another error. */
++int wasm_prog_status(u32 id)
++	__unkernel_import(wasm_prog_status);
++/*
++ * Give @cpu's host the compiled module, for one wasm_prog_attach(). It may
++ * arrive only once that CPU yields to its host.
++ */
++int wasm_prog_send(u32 id, int cpu)
++	__unkernel_import(wasm_prog_send);
++/*
++ * Instantiate @id for @task, whose stack will run it, in this CPU's thread,
++ * and put the host's entry into slot @slot of this CPU's function table, where
++ * kw_prog_lost() was. The window is at @pa here and at @va in the process.
++ * Returns the entry's first argument, -EAGAIN when the module is not here
++ * (yet), or another error.
++ */
++int wasm_prog_attach(u32 id, u32 slot, u64 pa, u64 va, u32 len,
++		     struct task_struct *task)
++	__unkernel_import(wasm_prog_attach);
++/* The instance @index of @id, made by this CPU's host, runs no more. */
++void wasm_prog_detach(u32 id, u32 index)
++	__unkernel_import(wasm_prog_detach);
++/* Forget @id. */
++void wasm_prog_free(u32 id)
++	__unkernel_import(wasm_prog_free);
++
++struct kw_prog {
++	struct kref ref;	/* the file's, the task's that runs it */
++	u32 id;
++	bool loaded;
++	bool started;
++	u32 index;		/* of the instance, its CPU's host's */
++	int status;		/* of the compilation: -EINPROGRESS, 0 or an error */
++	int cpu;		/* whose host was sent the module, -1: none */
++	struct list_head loading;	/* on kw_prog_loading */
++	struct work_struct free;
++	unsigned int order;	/* of the window */
++	struct page *window;
++	unsigned long uaddr;
++};
++
++/* A /dev/kwprog file. */
++struct kw_prog_file {
++	struct mutex lock;	/* LOAD and RUN */
++	struct kw_prog *prog;	/* set once, by LOAD */
++};
++
++static DECLARE_WAIT_QUEUE_HEAD(kw_prog_wait);
++/* The programs whose module is on its way to the host or compiled there. */
++static LIST_HEAD(kw_prog_loading);
++static DEFINE_SPINLOCK(kw_prog_loading_lock);
++
++#ifndef CONFIG_SMP
++#define kw_host_call(fn, arg)	((fn)(arg))
++#endif
++
++/*
++ * The function whose table slot the host's entry takes: it runs program @id,
++ * its instance @index, and returns 0 when that returned. If that instance is
++ * not there (the host is another one since a snapshot), it returns an error,
++ * as this one does. The store keeps the linker from merging it with another
++ * function.
++ */
++static u32 kw_prog_last_lost;
++static int kw_prog_lost(u32 index, u32 id)
++{
++	WRITE_ONCE(kw_prog_last_lost, id);
++	return -ENOENT;
++}
++
++/* Read each time, so that the call stays one through the table. */
++static int (*kw_prog_entry)(u32 index, u32 id) = kw_prog_lost;
++
++static void kw_prog_free(struct work_struct *work)
++{
++	struct kw_prog *p = container_of(work, struct kw_prog, free);
++
++	wasm_prog_free(p->id);
++	kfree(p);
++}
++
++static void kw_prog_release(struct kref *ref)
++{
++	struct kw_prog *p = container_of(ref, struct kw_prog, ref);
++
++	/* Mappings hold references of their own. */
++	if (p->window)
++		put_page(p->window);
++	/* Not waited for: CPU 0 may be busy, and nobody needs the answer. */
++	INIT_WORK(&p->free, kw_prog_free);
++	if (raw_smp_processor_id())
++		schedule_work_on(0, &p->free);
++	else
++		kw_prog_free(&p->free);
++}
++
++static void kw_prog_put(struct kw_prog *p)
++{
++	kref_put(&p->ref, kw_prog_release);
++}
++
++/* do_exit(): the program's frames, if any, are still below and never run again. */
++void exit_thread(struct task_struct *t)
++{
++	struct kw_prog *p = t->thread.prog;
++
++	if (likely(!p))
++		return;
++	/* @t is current, and still on the CPU whose host has the instance. */
++	wasm_prog_detach(p->id, p->index);
++	t->thread.prog = NULL;
++	WRITE_ONCE(t->thread.prog_live, false);
++	kw_prog_put(p);
++}
++
++/*
++ * On the way from the kernel to the program and back, with interrupts
++ * disabled. SMP: outside, the CPU does no uaccess, runs no arm64 code and
++ * reads nothing that RCU protects, and it may stay there for long. So it is
++ * lazy for TLB flushes (tlb.c; the program reaches the window by its address
++ * in the kernel's memory, whose pages the program's reference keeps) and in
++ * an extended quiescent state for RCU, as idle is. It stays marked as having
++ * interrupts disabled: it takes none.
++ */
++static __always_inline void kw_prog_leave(void)
++{
++#ifdef CONFIG_SMP
++	kw_tlb_leave();
++	ct_idle_enter();
++#else
++	local_irq_enable();
++#endif
++}
++
++static __always_inline void kw_prog_return(void)
++{
++#ifdef CONFIG_SMP
++	ct_idle_exit();
++	kw_tlb_return();
++#else
++	local_irq_disable();
++#endif
++}
++
++/* End the process, from the state user mode leaves. */
++static void __noreturn kw_prog_kill(struct pt_regs *regs, int signo)
++{
++	irqentry_enter_from_user_mode(regs);
++	local_irq_enable();
++	do_group_exit(signo);
++}
++
++/*
++ * The calls the shim makes. Not every call can work on top of a program:
++ * execve() and rt_sigreturn() replace a register state that is not running,
++ * fork() and clone() would give the child the carrier's, rt_sigaction() could
++ * set a handler, and the window must stay mapped.
++ */
++static bool kw_prog_allowed(long nr, long a1)
++{
++	switch (nr) {
++	/* descriptors */
++	case __NR_dup3:
++	case __NR_openat:
++	case __NR_close:
++	case __NR_lseek:
++	case __NR_read:
++	case __NR_write:
++	case __NR_pread64:
++	case __NR_pwrite64:
++	case __NR_ftruncate:
++	case __NR_fallocate:
++	case __NR_fsync:
++	case __NR_fdatasync:
++	case __NR_getdents64:
++	case __NR_ppoll:
++	/* names */
++	case __NR_mkdirat:
++	case __NR_unlinkat:
++	case __NR_symlinkat:
++	case __NR_linkat:
++	case __NR_renameat:
++	case __NR_readlinkat:
++	case __NR_newfstatat:
++	case __NR_utimensat:
++	/* sockets */
++	case __NR_accept4:
++	case __NR_getsockopt:
++	case __NR_shutdown:
++	case __NR_sendto:
++	case __NR_recvmsg:
++	/* the rest */
++	case __NR_clock_gettime:
++	case __NR_clock_getres:
++	case __NR_getrandom:
++	case __NR_sched_yield:
++	case __NR_exit_group:
++		return true;
++	case __NR_fcntl:
++		/* F_SETFL has FASYNC, whose SIGIO only ends the program. */
++		return a1 == F_GETFL || a1 == F_SETFL;
++	case __NR_ioctl:
++		return a1 == TCGETS;
++	}
++	return false;
++}
++
++/*
++ * kwemu ends a slice when the budget is used up or an interrupt is pending,
++ * and slices are cut to the timer from the rate at which code uses the
++ * budget. A program's own work uses none, so look at the clock as well.
++ */
++static bool kw_prog_slice_over(struct kw_cpu *cpu)
++{
++	long long expiry;
++	u64 now;
++
++#ifdef CONFIG_SMP
++	if (kw_irq_pending())
++		return true;
++#else
++	if (READ_ONCE(wasm_host_irqs))
++		return true;
++#endif
++	if (!cpu->budget || need_resched())
++		return true;
++	now = wasm_cpu_clock_get_monotonic();
++	expiry = READ_ONCE(wasm_timer_expiry);
++	return (expiry >= 0 && (long long)now >= expiry) || kw_yield_due(now);
++}
++
++/*
++ * Exported: a system call of the program, called by the shim on the
++ * program's stack. Does not return if the process ends.
++ */
++long kw_prog_syscall(long nr, long a0, long a1, long a2, long a3, long a4, long a5);
++long kw_prog_syscall(long nr, long a0, long a1, long a2, long a3, long a4, long a5)
++{
++	struct pt_regs *regs = current_pt_regs();
++	struct kw_cpu *cpu = wasm_kw_cpu;
++	unsigned long pc = regs->user.pc;
++	long ret;
++
++	if (!kw_prog_allowed(nr, a1))
++		return -ENOSYS;
++
++	kw_prog_return();
++	regs->user.x[8] = nr;
++	regs->user.x[0] = a0;
++	regs->user.x[1] = a1;
++	regs->user.x[2] = a2;
++	regs->user.x[3] = a3;
++	regs->user.x[4] = a4;
++	regs->user.x[5] = a5;
++	for (;;) {
++		kw_user_charge(cpu);
++		kw_user_syscall(regs);
++		regs->cause = PT_CAUSE_NONE;
++		ret = regs->user.x[0];
++		/* Again for what came meanwhile: the program may be away for long. */
++		while (kw_prog_slice_over(cpu))
++			kw_user_slice_end(regs, cpu);
++		if (likely(regs->user.pc == pc))
++			break;
++		/* Anything but a restart (a tracer's doing) has nowhere to go. */
++		if (regs->user.pc != pc - 4)
++			kw_prog_kill(regs, SIGKILL);
++		/* The SVC again: x0 and x8 are set for it (signal.c). */
++		regs->user.pc = pc;
++	}
++	kw_prog_leave();
++	return ret;
++}
++
++/*
++ * Exported: a program that computes for long calls this now and then, to
++ * let interrupts, other tasks, signals and the host have their turn.
++ */
++void kw_prog_poll(void);
++void kw_prog_poll(void)
++{
++	struct pt_regs *regs = current_pt_regs();
++	struct kw_cpu *cpu = wasm_kw_cpu;
++	unsigned long pc = regs->user.pc;
++
++	kw_prog_return();
++	while (kw_prog_slice_over(cpu))
++		kw_user_slice_end(regs, cpu);
++	/* As in kw_prog_syscall(). */
++	if (unlikely(regs->user.pc != pc))
++		kw_prog_kill(regs, SIGKILL);
++	kw_prog_leave();
++}
++
++void __noreturn kw_prog_run(struct pt_regs *regs)
++{
++	struct kw_prog *p = current->thread.prog;
++
++	WRITE_ONCE(current->thread.prog_live, true);
++	local_irq_enable();
++	/*
++	 * Not in the ioctl: that holds its file, perhaps by a reference that only
++	 * an unchanged descriptor table makes safe (fdget()).
++	 */
++	close_cloexec_files(current->files);
++	local_irq_disable();
++	kw_prog_leave();
++	if (unlikely(READ_ONCE(kw_prog_entry)(p->index, p->id))) {
++		kw_prog_return();
++		pr_info("%s[%d]: kwprog: the host lost the program\n",
++			current->comm, task_pid_nr(current));
++		kw_prog_kill(regs, SIGKILL);
++	}
++	/* The entry returned. */
++	kw_prog_syscall(__NR_exit_group, 0, 0, 0, 0, 0, 0);
++	panic("kwprog: exit_group() returned");
++}
++
++/*
++ * kw_prog_fault (entry.S): the program trapped, and with it went the stack.
++ * On a fresh one: @len bytes of the host's message about it are at the start
++ * of the window. These are system calls of the program like any other, so a
++ * signal (SIGPIPE) may end it here too.
++ */
++asmlinkage void __noreturn __kw_prog_fault(int len);
++asmlinkage void __noreturn __kw_prog_fault(int len)
++{
++	struct kw_prog *p = current->thread.prog;
++
++	/* The host calls this only for a trap outside the kernel. */
++	if (WARN_ON_ONCE(!p || !kw_prog_live(current))) {
++		kw_prog_return();
++		kw_prog_kill(current_pt_regs(), SIGKILL);
++	}
++	for (long at = 0, n; at < len; at += n) {
++		n = kw_prog_syscall(__NR_write, 2, p->uaddr + at, len - at, 0, 0, 0);
++		if (n <= 0)
++			break;
++	}
++	kw_prog_syscall(__NR_exit_group, KW_PROG_TRAP_STATUS, 0, 0, 0, 0, 0);
++	panic("kwprog: exit_group() returned");
++}
++
++/* False when the file may still change without its identity doing so: ctimes are coarse. */
++static bool kw_prog_identify(struct file *f, struct kw_prog_identity *id)
++{
++	struct timespec64 now;
++	struct kstat st;
++
++	memset(id, 0, sizeof(*id));
++	if (vfs_getattr(&f->f_path, &st, STATX_BASIC_STATS, AT_STATX_SYNC_AS_STAT))
++		return false;
++	id->size = st.size;
++	id->dev = new_encode_dev(st.dev);
++	id->ino = st.ino;
++	id->mtime = timespec64_to_ns(&st.mtime);
++	id->ctime = timespec64_to_ns(&st.ctime);
++	ktime_get_real_ts64(&now);
++	return timespec64_to_ns(&now) - id->ctime >= 2 * NSEC_PER_SEC;
++}
++
++/* What CPU 0's host is asked for @p; the caller waits, so it is on the stack. */
++struct kw_prog_call {
++	struct kw_prog *p;
++	const void *data;
++	u64 len;
++	int more;
++};
++
++static long kw_prog_lookup_fn(void *arg)
++{
++	struct kw_prog_call *c = arg;
++
++	return wasm_prog_lookup(c->p->id, c->data) ?: wasm_prog_send(c->p->id, c->p->cpu);
++}
++
++static long kw_prog_compile_fn(void *arg)
++{
++	struct kw_prog_call *c = arg;
++
++	return wasm_prog_compile(c->p->id, c->data, c->len, c->more);
++}
++
++static long kw_prog_send_fn(void *arg)
++{
++	struct kw_prog *p = arg;
++
++	return wasm_prog_send(p->id, p->cpu);
++}
++
++static int kw_prog_send(struct kw_prog *p, struct file *f)
++{
++	struct kw_prog_call call = { .p = p };
++	struct kw_prog_identity ident, after;
++	loff_t size, pos = 0;
++	bool settled;
++	void *buf;
++	int err = 0;
++
++	/* Its getattr also brings a network filesystem's size up to date. */
++	settled = kw_prog_identify(f, &ident);
++	size = i_size_read(file_inode(f));
++
++	if (size <= 0)
++		return -ENOEXEC;
++	if (size > KW_PROG_MAX_MODULE)
++		return -EFBIG;
++	call.data = &ident;
++	if (settled && !kw_host_call(kw_prog_lookup_fn, &call)) {
++		p->status = 0;
++		return 0;
++	}
++	p->status = -EINPROGRESS;
++	spin_lock_irq(&kw_prog_loading_lock);
++	list_add_tail(&p->loading, &kw_prog_loading);
++	spin_unlock_irq(&kw_prog_loading_lock);
++	buf = kvmalloc(KW_PROG_CHUNK, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++	while (!err && pos < size) {
++		ssize_t n = kernel_read(f, buf, min_t(loff_t, size - pos, KW_PROG_CHUNK), &pos);
++
++		int more = KW_PROG_MORE;
++
++		if (n > 0 && pos >= size)
++			more = settled && kw_prog_identify(f, &after) &&
++			       !memcmp(&ident, &after, sizeof(ident)) ?
++			       KW_PROG_LAST_SAME : KW_PROG_LAST;
++		if (n <= 0)
++			err = n ?: -EIO;	/* it became shorter */
++		else {
++			call.data = buf;
++			call.len = n;
++			call.more = more;
++			err = kw_host_call(kw_prog_compile_fn, &call);
++		}
++		if (fatal_signal_pending(current))
++			err = -EINTR;
++		cond_resched();
++	}
++	kvfree(buf);
++	return err;
++}
++
++static int kw_prog_load(struct file *file, struct kw_prog_file *pf,
++			struct kwprog_load *a)
++{
++	static atomic_t last_id;
++	CLASS(fd, fd)(a->fd);
++	struct kw_prog *p;
++	unsigned long uaddr;
++	int err;
++
++	if (pf->prog)
++		return -EBUSY;
++	if (a->flags || a->window_len > KW_PROG_WINDOW_MAX)
++		return -EINVAL;
++	if (fd_empty(fd) || !(fd_file(fd)->f_mode & FMODE_READ))
++		return -EBADF;
++	if (!S_ISREG(file_inode(fd_file(fd))->i_mode))
++		return -EINVAL;
++
++	p = kzalloc(sizeof(*p), GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++	kref_init(&p->ref);
++	INIT_LIST_HEAD(&p->loading);
++	do
++		p->id = atomic_inc_return(&last_id) & INT_MAX;
++	while (!p->id);
++	/* Most likely where RUN will want it. */
++	p->cpu = raw_smp_processor_id();
++
++	p->order = get_order(a->window_len ? max_t(u32, a->window_len, KW_PROG_WINDOW_MIN) :
++			     KW_PROG_WINDOW_DEFAULT);
++	p->window = alloc_pages(GFP_USER | __GFP_ACCOUNT | __GFP_COMP | __GFP_ZERO | __GFP_NOWARN, p->order);
++	err = -ENOMEM;
++	if (!p->window)
++		goto err_put;
++
++	err = kw_prog_send(p, fd_file(fd));
++	/* Interrupted, the call starts over with a new program (a park cycle does that). */
++	if (!err)
++		err = wait_event_interruptible(kw_prog_wait, READ_ONCE(p->status) != -EINPROGRESS);
++	spin_lock_irq(&kw_prog_loading_lock);
++	list_del_init(&p->loading);
++	spin_unlock_irq(&kw_prog_loading_lock);
++	if (!err)
++		err = p->status;
++	if (err)
++		goto err_put;
++
++	pf->prog = p;
++	uaddr = vm_mmap(file, 0, PAGE_SIZE << p->order, PROT_READ | PROT_WRITE, MAP_SHARED, 0);
++	if (IS_ERR_VALUE(uaddr)) {
++		pf->prog = NULL;
++		err = uaddr;
++		goto err_put;
++	}
++	p->uaddr = uaddr;
++	p->loaded = true;
++	a->window = uaddr;
++	a->window_len = PAGE_SIZE << p->order;
++	a->id = p->id;
++	return 0;
++
++err_put:
++	kw_prog_put(p);
++	return err;
++}
++
++/*
++ * Nothing could run a handler on top of a program, and no thread may set one.
++ * Nor may anybody share the descriptors, some of which are closed, or (a
++ * vfork() child) the memory, which has the window.
++ */
++static bool kw_prog_plain_process(void)
++{
++	struct sighand_struct *sighand = current->sighand;
++	bool plain = true;
++	int i;
++
++	if (!thread_group_empty(current) || refcount_read(&sighand->count) != 1 ||
++	    atomic_read(&current->files->count) != 1 || READ_ONCE(current->vfork_done))
++		return false;
++	spin_lock_irq(&sighand->siglock);
++	for (i = 0; i < _NSIG && plain; i++) {
++		__sighandler_t h = sighand->action[i].sa.sa_handler;
++
++		plain = h == SIG_DFL || h == SIG_IGN;
++	}
++	spin_unlock_irq(&sighand->siglock);
++	return plain;
++}
++
++/*
++ * Have this CPU's host instantiate @p for current. SMP: its module may be
++ * another CPU's (the task moved since LOAD), or a message that the host gets
++ * when this CPU next yields to it.
++ */
++static int kw_prog_attach(struct kw_prog *p)
++{
++	unsigned long end = jiffies + 10 * HZ;
++	int cpu = raw_smp_processor_id();
++	int err, index;
++
++	for (unsigned int n = 1;; n++) {
++		if (p->cpu != cpu) {
++			p->cpu = cpu;
++			err = kw_host_call(kw_prog_send_fn, p);
++			if (err) {
++				p->cpu = -1;
++				return err;
++			}
++		}
++		index = wasm_prog_attach(p->id, (u32)(unsigned long)kw_prog_lost,
++					 (u64)(unsigned long)page_address(p->window),
++					 p->uaddr, PAGE_SIZE << p->order, current);
++		if (index != -EAGAIN)
++			break;
++		if (signal_pending(current))
++			return -ERESTARTSYS;
++		if (time_after(jiffies, end))
++			return -EIO;
++		if (n > 8)
++			schedule_timeout_interruptible(1);
++		/* The host keeps few that nobody ran: perhaps it dropped this one. */
++		if (!(n % 64))
++			p->cpu = -1;
++		else
++			kw_yield_now();
++	}
++	/* It had the module for this one call. */
++	p->cpu = -1;
++	return index;
++}
++
++/*
++ * From here on the task stays on this CPU (kw_prog_held()), unless an affinity
++ * change that excludes it came first: false, and the task moves on its way out
++ * of the system call. __set_cpus_allowed_ptr_locked() holds pi_lock too.
++ */
++static bool kw_prog_hold(struct kw_prog *p)
++{
++	bool stays;
++
++	raw_spin_lock_irq(&current->pi_lock);
++	stays = cpumask_test_cpu(raw_smp_processor_id(), &current->cpus_mask);
++	if (stays)
++		current->thread.prog = p;	/* user_mode_loop() enters it */
++	raw_spin_unlock_irq(&current->pi_lock);
++	return stays;
++}
++
++static int kw_prog_enter(struct kw_prog *p, u32 id)
++{
++	int index;
++
++	if (!p || !p->loaded || p->id != id)
++		return -ENOENT;
++	if (p->started || current->thread.prog)
++		return -EBUSY;
++	if (!kw_prog_plain_process())
++		return -EINVAL;
++	index = kw_prog_attach(p);
++	if (index < 0)
++		return index;
++	p->index = index;
++	if (!kw_prog_hold(p)) {
++		wasm_prog_detach(p->id, index);
++		return restart_syscall();
++	}
++	p->started = true;
++	kref_get(&p->ref);
++	return 0;
++}
++
++static long kw_prog_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct kw_prog_file *pf = file->private_data;
++	struct kwprog_load a;
++	long ret;
++	u32 id;
++
++	switch (cmd) {
++	case KWPROG_IOC_LOAD:
++		if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
++			return -EFAULT;
++		if (mutex_lock_interruptible(&pf->lock))
++			return -ERESTARTSYS;
++		ret = kw_prog_load(file, pf, &a);
++		mutex_unlock(&pf->lock);
++		if (!ret && copy_to_user((void __user *)arg, &a, sizeof(a)))
++			ret = -EFAULT;
++		return ret;
++	case KWPROG_IOC_RUN:
++		if (get_user(id, (u32 __user *)arg))
++			return -EFAULT;
++		if (mutex_lock_interruptible(&pf->lock))
++			return -ERESTARTSYS;
++		ret = kw_prog_enter(pf->prog, id);
++		mutex_unlock(&pf->lock);
++		return ret;
++	}
++	return -ENOTTY;
++}
++
++/* The window. LOAD maps it with pf->lock held, so this takes none. */
++static int kw_prog_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	struct kw_prog_file *pf = file->private_data;
++	struct kw_prog *p = READ_ONCE(pf->prog);
++	unsigned long i, n = vma_pages(vma);
++	int err;
++
++	if (!p)
++		return -ENODEV;
++	if (vma->vm_pgoff || n > 1UL << p->order || !(vma->vm_flags & VM_SHARED))
++		return -EINVAL;
++	/* A child of the carrier has no use for it. */
++	vm_flags_set(vma, VM_DONTCOPY | VM_DONTEXPAND | VM_DONTDUMP);
++	for (i = 0; i < n; i++) {
++		err = vm_insert_page(vma, vma->vm_start + i * PAGE_SIZE, p->window + i);
++		if (err)
++			return err;
++	}
++	return 0;
++}
++
++static int kw_prog_open(struct inode *inode, struct file *file)
++{
++	struct kw_prog_file *pf = kzalloc(sizeof(*pf), GFP_KERNEL);
++
++	if (!pf)
++		return -ENOMEM;
++	mutex_init(&pf->lock);
++	file->private_data = pf;
++	return 0;
++}
++
++static int kw_prog_close(struct inode *inode, struct file *file)
++{
++	struct kw_prog_file *pf = file->private_data;
++
++	if (pf->prog)
++		kw_prog_put(pf->prog);
++	kfree(pf);
++	return 0;
++}
++
++static const struct file_operations kw_prog_fops = {
++	.owner		= THIS_MODULE,
++	.open		= kw_prog_open,
++	.release	= kw_prog_close,
++	.unlocked_ioctl	= kw_prog_ioctl,
++	.mmap		= kw_prog_mmap,
++	.llseek		= noop_llseek,
++};
++
++/*
++ * For everybody, like the binfmt_misc entry that leads here: a program can do
++ * nothing that arm64 code of the same user cannot, as long as the host makes
++ * its code poll. The host decides whether there is a device at all.
++ */
++static struct miscdevice kw_prog_misc = {
++	.minor	= MISC_DYNAMIC_MINOR,
++	.name	= "kwprog",
++	.fops	= &kw_prog_fops,
++	.mode	= 0666,
++};
++
++/* On CPU 0, as every interrupt of the host's. */
++static irqreturn_t kw_prog_irq(int irq, void *dev_id)
++{
++	struct kw_prog *p, *next;
++
++	spin_lock(&kw_prog_loading_lock);
++	list_for_each_entry_safe(p, next, &kw_prog_loading, loading) {
++		int status = wasm_prog_status(p->id);
++
++		/* -ENOENT: another program's interrupt, before the host got @p's first bytes. */
++		if (status == -EINPROGRESS || status == -ENOENT)
++			continue;
++		if (!status)
++			status = wasm_prog_send(p->id, p->cpu);
++		list_del_init(&p->loading);
++		WRITE_ONCE(p->status, status);
++	}
++	spin_unlock(&kw_prog_loading_lock);
++	wake_up_all(&kw_prog_wait);
++	return IRQ_HANDLED;
++}
++
++static int __init kw_prog_init(void)
++{
++	int err;
++
++	if (wasm_driver_prog_init() < 0)
++		return 0;
++	err = request_irq(WASM_IRQ_PROG, kw_prog_irq, 0, "kwprog", &kw_prog_misc);
++	if (err)
++		return err;
++	err = misc_register(&kw_prog_misc);
++	if (err) {
++		free_irq(WASM_IRQ_PROG, &kw_prog_misc);
++		return err;
++	}
++	pr_info("kwprog: WebAssembly programs on their task's stack, /dev/kwprog\n");
++	return 0;
++}
++device_initcall(kw_prog_init);
+diff --git a/arch/wasm/kernel/park.c b/arch/wasm/kernel/park.c
+--- a/arch/wasm/kernel/park.c
++++ b/arch/wasm/kernel/park.c
+@@ -131,6 +131,7 @@
+ #include <asm/irq.h>
+ #include <asm/kw_emu.h>
+ #include <asm/kwcpu.h>
++#include <asm/kwprog.h>
+ #include <asm/park.h>
+ #include <asm/smp.h>
+ #include <asm/wasi.h>
+@@ -473,13 +474,43 @@ static int kw_park_kick(bool kthreads)
+ 	return left;
+ }
+ 
++/*
++ * A WebAssembly program's state is on its task's Wasm stack for as long as
++ * it runs (kwprog.c), so no wait would help: refuse the cycle, naming the
++ * task, before it disturbs anything. A program that starts during a cycle
++ * parks first (user_mode_loop()).
++ */
++static bool kw_park_refused(void)
++{
++	struct task_struct *g, *t;
++	bool refused = false;
++
++	if (!IS_ENABLED(CONFIG_KWPROG))
++		return false;
++	rcu_read_lock();
++	for_each_process_thread(g, t) {
++		if (!t->exit_state && kw_prog_live(t)) {
++			kw_park_record(t);
++			refused = true;
++			goto out;
++		}
++	}
++out:
++	rcu_read_unlock();
++	return refused;
++}
++
+ static int kw_park_phase(int *flag, bool kthreads, unsigned long deadline)
+ {
+ 	int left;
+ 
+ 	WRITE_ONCE(*flag, 1);
+-	while ((left = kw_park_kick(kthreads)) && time_before(jiffies, deadline))
++	while ((left = kw_park_kick(kthreads)) && time_before(jiffies, deadline)) {
++		/* One that started just before the flag was set. */
++		if (!kthreads && kw_park_refused())
++			break;
+ 		schedule_timeout_idle(1);	/* each parking task wakes us */
++	}
+ 	return left;
+ }
+ 
+@@ -649,6 +680,9 @@ static void kw_park_cycle(void)
+ 	/* A CPU that comes up later would find no state to resume in the snapshot. */
+ 	kw_smp_bringup_sync();
+ 	kw_park_drop_us = 0;
++	kw_park_t0 = ktime_get_ns();
++	if (kw_park_refused())
++		goto abort;
+ 	if (kw_park_drop) {
+ 		/* While everything runs, as sync(2): dirty pages cannot be dropped. */
+ 		kw_park_t0 = ktime_get_ns();
+@@ -661,6 +695,9 @@ static void kw_park_cycle(void)
+ 	kw_park_nr_users = kw_park_nr_kthreads = 0;
+ 	kw_park_nr_free = 0;	/* /proc/kwpark: this cycle's snapshot's */
+ 	kw_park_wiped = 0;
++	/* Again: one may have started during the cache drop. */
++	if (kw_park_refused())
++		goto abort;
+ 	if (kw_park_phase(&kw_park_users, false, deadline))
+ 		goto abort;
+ 	/* Before the settling: this starts work items too. */
+diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
+--- a/arch/wasm/kernel/process.c
++++ b/arch/wasm/kernel/process.c
+@@ -26,6 +26,7 @@
+ #include <asm/entry.h>
+ #include <asm/kw_emu.h>
+ #include <asm/kwcpu.h>
++#include <asm/kwprog.h>
+ #include <asm/park.h>
+ #include <asm/wasm.h>
+ 
+@@ -57,6 +58,10 @@
+  * without waiting (kernel/sched/core.c): arch_stay_move() sets TIF_KW_MOVE,
+  * and the exit work (asm/entry-common.h) then releases the task, which the
+  * stopper moves as soon as it is off the CPU.
++ *
++ * A task with a WebAssembly program (kwprog.c) never moves: its reschedules
++ * keep it, and such an affinity change gets EBUSY from sched_setaffinity();
++ * one by a cpuset is recorded and changes nothing for the program.
+  */
+ #define KW_STACK_DROPS	32
+ 
+@@ -244,7 +249,7 @@ static void kw_stay_schedule(int dest)
+ {
+ 	struct task_struct *p = current;
+ 
+-	if (!sched_stay_release(dest)) {
++	if (kw_prog_held(p) || !sched_stay_release(dest)) {
+ 		schedule();
+ 		return;
+ 	}
+@@ -293,6 +298,8 @@ void kw_exit_to_user_move(void)
+ 	int dest = p->thread.move_to - 1;
+ 
+ 	p->thread.move_to = 0;
++	if (kw_prog_held(p))
++		return;
+ 	if (dest >= 0) {
+ 		this_cpu_inc(kw_move_stats.hinted);
+ 		dest = single_task_running() ? -1 : kw_move_idle_cpu(p, dest);
+@@ -343,13 +350,14 @@ static void __noreturn kw_user_resume(struct task_struct *prev)
+ /*
+  * An affinity change that excludes a held task's CPU (kernel/sched/core.c):
+  * a user task moves on its way to user mode, a kthread only as
+- * arch_kthread_move() moves itself. Others get EBUSY.
++ * arch_kthread_move() moves itself. Others get EBUSY, a task with a
++ * WebAssembly program among them.
+  */
+ bool arch_stay_may_move(struct task_struct *p)
+ {
+ 	if (p->flags & PF_KTHREAD)
+ 		return p == current && p->thread.restart_fn;
+-	return !(p->flags & PF_USER_WORKER);
++	return !(p->flags & PF_USER_WORKER) && !kw_prog_held(p);
+ }
+ 
+ void arch_stay_move(struct task_struct *p)
+@@ -462,6 +470,10 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
+ 	p->thread.park_fn = NULL;
+ 	p->thread.park_arg = NULL;
+ 	p->thread.park_state = KW_PARK_NONE;
++#ifdef CONFIG_KWPROG
++	p->thread.prog = NULL;
++	p->thread.prog_live = false;
++#endif
+ #ifdef CONFIG_SMP
+ 	p->thread.restart_fn = NULL;
+ 	p->thread.movable = 0;
+diff --git a/arch/wasm/kernel/traps.c b/arch/wasm/kernel/traps.c
+--- a/arch/wasm/kernel/traps.c
++++ b/arch/wasm/kernel/traps.c
+@@ -20,6 +20,7 @@
+ #include <asm/kw_emu.h>
+ #include <asm/kwcpu.h>
+ #include <asm/kwprof.h>
++#include <asm/kwprog.h>
+ #include <asm/park.h>
+ #include <asm/syscall.h>
+ #include <asm/time.h>
+@@ -242,6 +243,47 @@ static u64 do_user_interrupt(struct pt_regs *regs)
+ 	return took ? 0 : now;
+ }
+ 
++/* The slice ended: take what is pending, let the host and other tasks run, start the next. */
++static void kw_slice_end(struct pt_regs *regs, struct kw_cpu *cpu)
++{
++	unsigned long switches = current->nvcsw + current->nivcsw;
++	u64 now = do_user_interrupt(regs);
++
++	/* Another task's slice may have run meanwhile: not measured across the refill. */
++	this_cpu_ptr(&kw_slice)->measuring = false;
++	cpu->budget = KW_SLICE;
++	/*
++	 * Its clock reading, unless it took an interrupt or this task was
++	 * switched out meanwhile (kw_slice_cut() also reads anew after a
++	 * recut was asked for).
++	 */
++	kw_slice_cut(cpu, current->nvcsw + current->nivcsw == switches ? now : 0);
++}
++
++/* A budget of 0 ends the next kw_run() at once (KW_EV_BUDGET). */
++static __always_inline void kw_charge_entry(struct kw_cpu *cpu)
++{
++	cpu->budget -= min(cpu->budget, KW_ENTRY_COST);
++}
++
++#ifdef CONFIG_KWPROG
++/* A WebAssembly program's kernel entries (kwprog.c). */
++void kw_user_syscall(struct pt_regs *regs)
++{
++	do_syscall(regs);
++}
++
++void kw_user_charge(struct kw_cpu *cpu)
++{
++	kw_charge_entry(cpu);
++}
++
++void kw_user_slice_end(struct pt_regs *regs, struct kw_cpu *cpu)
++{
++	kw_slice_end(regs, cpu);
++}
++#endif
++
+ void __noreturn user_mode_loop(struct pt_regs *regs)
+ {
+ 	struct kw_cpu *cpu = wasm_kw_cpu;
+@@ -262,6 +304,10 @@ void __noreturn user_mode_loop(struct pt_regs *regs)
+ 		if (kw_park_users_pending() && !READ_ONCE(current->vfork_done))
+ 			kw_park_user();
+ 
++		/* A WebAssembly program takes over from here (kwprog.c). */
++		if (kw_prog_pending())
++			kw_prog_run(regs);
++
+ 		if (unlikely(__this_cpu_read(kw_slice_recut)))
+ 			kw_slice_cut(cpu, 0);
+ 
+@@ -332,9 +378,8 @@ void __noreturn user_mode_loop(struct pt_regs *regs)
+ 			}
+ 		}
+ 
+-		/* A budget of 0 ends the next kw_run() at once (KW_EV_BUDGET). */
+ 		if (ev == KW_EV_SYSCALL || ev == KW_EV_FAULT)
+-			cpu->budget -= min(cpu->budget, KW_ENTRY_COST);
++			kw_charge_entry(cpu);
+ 
+ 		switch (ev) {
+ 		case KW_EV_SYSCALL:
+@@ -353,21 +398,9 @@ void __noreturn user_mode_loop(struct pt_regs *regs)
+ 			do_user_trap(regs, SIGBUS, BUS_ADRALN, cpu->ev.addr);
+ 			break;
+ 		case KW_EV_BUDGET:
+-		case KW_EV_INTERRUPT: {
+-			unsigned long switches = current->nvcsw + current->nivcsw;
+-			u64 now = do_user_interrupt(regs);
+-
+-			/* Another task's slice may have run meanwhile: not measured across the refill. */
+-			this_cpu_ptr(&kw_slice)->measuring = false;
+-			cpu->budget = KW_SLICE;
+-			/*
+-			 * Its clock reading, unless it took an interrupt or this
+-			 * task was switched out meanwhile (kw_slice_cut() also
+-			 * reads anew after a recut was asked for).
+-			 */
+-			kw_slice_cut(cpu, current->nvcsw + current->nivcsw == switches ? now : 0);
++		case KW_EV_INTERRUPT:
++			kw_slice_end(regs, cpu);
+ 			break;
+-		}
+ 		default:
+ 			do_user_trap(regs, SIGILL, ILL_ILLTRP, regs->user.pc);
+ 			break;
+diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
+--- a/arch/wasm/mm/tlb.c
++++ b/arch/wasm/mm/tlb.c
+@@ -250,6 +250,27 @@ void enter_lazy_tlb(struct mm_struct *mm, struct task_struct *tsk)
+ 		this_cpu_write(kw_tlb_lazy, 1);
+ }
+ 
++/*
++ * This CPU neither runs arm64 code nor touches user memory by its address
++ * until kw_tlb_return(), and takes no interrupt meanwhile: it counts as lazy
++ * (above), and flushes when it is back if a flusher marked it. Not for a CPU
++ * that is lazy already. Interrupts are off, or the caller stays on this CPU.
++ */
++void kw_tlb_leave(void)
++{
++	smp_store_release(this_cpu_ptr(&kw_tlb_lazy), 1);
++}
++
++void kw_tlb_return(void)
++{
++	this_cpu_write(kw_tlb_lazy, 0);
++	smp_mb();
++	if (unlikely(this_cpu_read(kw_tlb_stale))) {
++		this_cpu_write(kw_tlb_stale, 0);
++		kw_flush_tlb_all(wasm_kw_cpu);
++	}
++}
++
+ /*
+  * The yield to the host every 20 ms while the guest is busy (traps.c, irq.c).
+  * The host's event loop may take milliseconds there (on a secondary: the
+@@ -265,16 +286,10 @@ void kw_yield_to_host(void)
+ 	bool was_lazy = this_cpu_read(kw_tlb_lazy);
+ 
+ 	if (!was_lazy)
+-		smp_store_release(this_cpu_ptr(&kw_tlb_lazy), 1);
++		kw_tlb_leave();
+ 	wasm_yield();
+-	if (!was_lazy) {
+-		this_cpu_write(kw_tlb_lazy, 0);
+-		smp_mb();
+-		if (this_cpu_read(kw_tlb_stale)) {
+-			this_cpu_write(kw_tlb_stale, 0);
+-			kw_flush_tlb_all(wasm_kw_cpu);
+-		}
+-	}
++	if (!was_lazy)
++		kw_tlb_return();
+ }
+ #endif
+ 
+@@ -335,7 +350,8 @@ static void kw_flush_local(void *info)
+ 
+ /*
+  * Whether @cpu may flush later instead of answering a flush now: it is in
+- * lazy TLB mode (above; kw_yield_to_host() too), or its kwemu is inside a
++ * lazy TLB mode (above; kw_yield_to_host() and a WebAssembly program that
++ * computes, too), or its kwemu is inside a
+  * JIT compile, a few hundred microseconds of host time in which the CPU
+  * takes no interrupt (kw_emu.h, "Flushes during a JIT compile"). In one, kwemu runs no user
+  * code and reads no user memory or page table, and at its end, if it sees
+diff --git a/include/uapi/linux/kwprog.h b/include/uapi/linux/kwprog.h
+new file mode 100644
+--- /dev/null
++++ b/include/uapi/linux/kwprog.h
+@@ -0,0 +1,75 @@
++/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
++/*
++ * kwprog: run a WebAssembly program of the guest on the stack of the task
++ * that asks for it, so that its system calls are direct calls into the
++ * kernel (experimental).
++ *
++ * Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
++ *
++ * A carrier process opens /dev/kwprog, loads a module (KWPROG_IOC_LOAD),
++ * writes the program's arguments to the window and enters the program
++ * (KWPROG_IOC_RUN). From then on the process is the program: RUN returns
++ * only if it fails, and the program's end is the process's. Each open file
++ * takes one program.
++ *
++ * The window is memory of the process that is also contiguous in the
++ * kernel's: the trusted shim between program and kernel copies system call
++ * buffers through it, as the program's own memory is not mapped anywhere.
++ */
++#ifndef _UAPI_LINUX_KWPROG_H
++#define _UAPI_LINUX_KWPROG_H
++
++#include <linux/ioctl.h>
++#include <linux/types.h>
++
++struct kwprog_load {
++	__s32 fd;		/* in: the module, a regular file open for reading */
++	__u32 flags;		/* in: 0 */
++	__u64 window;		/* out: the window's address */
++	__u32 window_len;	/* in: bytes wanted, 0: the default; out: its size */
++	__u32 id;		/* out: the program, > 0 */
++};
++
++/*
++ * At the start of the window when KWPROG_IOC_RUN is called: argc strings,
++ * then envc strings, each with its NUL. They stay there while the program
++ * runs; the rest of the window (at least KWPROG_SCRATCH_MIN) is the shim's.
++ */
++struct kwprog_args {
++	__u32 argc;
++	__u32 argv_len;		/* bytes of the argc strings */
++	__u32 envc;
++	__u32 env_len;		/* bytes of the envc strings */
++	__u32 cwd;		/* KWPROG_CWD_* */
++	__u32 reserved[3];	/* 0 */
++	char strings[];
++};
++
++/*
++ * What the program's relative paths mean. It has one preopened directory,
++ * "/", descriptor 3, and names every file relative to that; a C library drops
++ * the leading "/" of absolute paths, so "etc/x" may be either.
++ */
++#define KWPROG_CWD_OFF		0	/* "/" always */
++#define KWPROG_CWD_AUTO_WARN	1	/* what exists; tell the first time both do */
++#define KWPROG_CWD_AUTO		2
++#define KWPROG_CWD_ROOT		3	/* auto, but "/" when both do */
++#define KWPROG_CWD_CWD		4	/* the working directory always */
++
++#define KWPROG_SCRATCH_MIN	65536
++
++#define KWPROG_IOC_MAGIC	0xBC
++/*
++ * Compile a module, or take the host's from the last time, and map its
++ * window. Sleeps while the host compiles.
++ */
++#define KWPROG_IOC_LOAD		_IOWR(KWPROG_IOC_MAGIC, 0x00, struct kwprog_load)
++/*
++ * Enter program @id on this task's stack. The caller must have one thread,
++ * no signal handlers (nothing could run them) and a descriptor table and
++ * memory that it shares with nobody. As in execve(), its close-on-exec
++ * descriptors are closed.
++ */
++#define KWPROG_IOC_RUN		_IOW(KWPROG_IOC_MAGIC, 0x01, __u32)
++
++#endif /* _UAPI_LINUX_KWPROG_H */
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -3342,8 +3342,11 @@ static int __set_cpus_allowed_ptr_locked(struct task_struct *p,
+ 			 * Held on its CPU by its stack (sched_stay_release()).
+ 			 * A user task moves on its way back to user mode, a
+ 			 * kernel thread only where the arch can restart it.
++			 * A cpuset has no use for an error (cpuset_attach_task()):
++			 * for a user task its mask is recorded all the same.
+ 			 */
+-			if (!arch_stay_may_move(p)) {
++			if (!arch_stay_may_move(p) &&
++			    (kthread || (ctx->flags & SCA_CHECK))) {
+ 				ret = -EBUSY;
+ 				goto out;
+ 			}
