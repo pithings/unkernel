@@ -15,7 +15,7 @@ import type { WorkerEndpoint } from "../core/worker-protocol.ts";
 import { workerExecArgv } from "./exec-argv.ts";
 
 export function spawnNodeWorker(): WorkerEndpoint {
-	const w = new Worker(new URL("./worker-entry.ts", import.meta.url), workerExecArgv());
+	const w = new Worker(new URL("./worker-entry.ts", import.meta.url), { name: "unkernel", ...workerExecArgv() });
 	return {
 		post: (msg, transfer) => w.postMessage(msg, transfer),
 		listen(h) {
