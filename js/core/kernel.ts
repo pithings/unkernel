@@ -414,6 +414,7 @@ export class Kernel {
 	/** kwemu's JIT host (kw_host_jit_* imports); counters in jit.stats. */
 	jit: JitHost;
 	netRx: Uint8Array[];
+	netRxHead = 0;
 	/** kwfb's host side: where the guest's pixels are, if anywhere. */
 	display: DisplayHost;
 	/** kwinput's host side (evdev keyboard and mouse): the event queue and whether a program reads it. */
@@ -902,10 +903,18 @@ export class Kernel {
 				k.opts.net?.send(k.u8().slice(p, p + Number(len)));
 				return len;
 			},
-			wasm_driver_net_rx_len: (): bigint => BigInt(k.netRx.length ? k.netRx[0]!.length : 0),
+			wasm_driver_net_rx_len: (): bigint => BigInt(k.netRxHead < k.netRx.length ? k.netRx[k.netRxHead]!.length : 0),
 			wasm_driver_net_recv(buf: bigint, max: bigint): bigint {
-				const f = k.netRx.shift();
-				if (!f) return 0n;
+				if (k.netRxHead >= k.netRx.length) return 0n;
+				const f = k.netRx[k.netRxHead]!;
+				k.netRx[k.netRxHead++] = undefined!;
+				if (k.netRxHead === k.netRx.length) {
+					k.netRx.length = 0;
+					k.netRxHead = 0;
+				} else if (k.netRxHead >= 64 && k.netRxHead * 2 >= k.netRx.length) {
+					k.netRx = k.netRx.slice(k.netRxHead);
+					k.netRxHead = 0;
+				}
 				if (buf) k.u8().set(f.subarray(0, Number(max)), Number(buf));
 				return BigInt(f.length);
 			},
@@ -1161,7 +1170,7 @@ export class Kernel {
 			return 0;
 		}
 		const busy = [this.block.inflight || this.block.done.length ? "block requests" : "",
-			this.netRx.length ? "network frames" : "", this.vsock.blocker(),
+			this.netRxHead < this.netRx.length ? "network frames" : "", this.vsock.blocker(),
 			this.shm.busy ? "shm requests" : "", this.virtio.blocker()].filter(Boolean);
 		if (busy.length) {
 			// The kernel resumes every task and takes what waits for it: ask again, still in progress (a
