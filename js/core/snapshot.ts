@@ -21,6 +21,7 @@ import { CowDisk, decodeOverlay, encodeOverlay, isReadOnlyDisk, type BlockDevice
 import type { CameraSnapshot } from "./camera.ts";
 import { MAX_CPUS } from "./cpu.ts";
 import type { DisplaySnapshot } from "./display.ts";
+import type { VirglDeviceState } from "./gl-gpu.ts";
 import type { InputSnapshot } from "./input.ts";
 import type { ShmSnapshot } from "./shm.ts";
 import type { SerialSnapshot } from "./serial.ts";
@@ -53,9 +54,13 @@ export interface DeviceSnapshots {
 	/**
 	 * virtio-gpu (kwvirtio): the transport's state. A snapshot is refused
 	 * while the device holds resources or commands (virtio-gpu.ts), so the
-	 * model itself has nothing to keep.
+	 * model itself has nothing to keep; in a GPU snapshot session
+	 * (VirglGpuBackend's `snapshots`) the 3D side's records (`virgl`: what
+	 * makes its contexts and resources again; the renderer's own state is
+	 * the snapshot's `gpu` blob). `virgl` is absent when there was nothing
+	 * 3D to keep.
 	 */
-	gpu?: { transport: VirtioTransportSnapshot[] } | null;
+	gpu?: { transport: VirtioTransportSnapshot[]; virgl?: VirglDeviceState } | null;
 	/**
 	 * kwserial: the port count and the ports the guest had open, which a
 	 * restore hangs up. No port state. Not checked against the restoring
@@ -117,6 +122,13 @@ export interface KernelSnapshot {
 	 * snapshots from before them).
 	 */
 	ttys?: TtySessionSnapshot[];
+	/**
+	 * The GL renderer's state (its `KWGPU1` blob), opaque here: absent when
+	 * the machine had none. A file with one is version 3 (encodeSnapshot):
+	 * it keeps the blob between the input and the memory chunks, and only
+	 * its header has `gpuBytes`.
+	 */
+	gpu?: Uint8Array;
 }
 
 /**
@@ -216,6 +228,24 @@ export class SnapshotCommitError extends Error {
 		super(message, opts.cause === undefined ? undefined : { cause: opts.cause });
 		this.name = "SnapshotCommitError";
 		this.timedOut = !!opts.timedOut;
+	}
+}
+
+/** The snapshot has GPU state (a GPU snapshot session's: the renderer's blob, the device's 3D records). */
+export function snapshotHoldsGpu(s: KernelSnapshot | undefined): boolean {
+	return !!(s?.gpu?.length || s?.devices?.gpu?.virgl);
+}
+
+/**
+ * The renderer's state in a snapshot could not be restored (`reason`): the
+ * restore is refused, and the machine it was given to is not started.
+ */
+export class GpuRestoreError extends Error {
+	readonly reason: string;
+	constructor(reason: string, opts: { cause?: unknown } = {}) {
+		super(`gpu restore: ${reason}`, opts.cause === undefined ? undefined : { cause: opts.cause });
+		this.name = "GpuRestoreError";
+		this.reason = reason;
 	}
 }
 
@@ -480,11 +510,14 @@ export function restoreSnapshotMemory(dst: Uint8Array, src: Uint8Array, dstUsedE
 
 /**
  * Encode a snapshot: MAGIC, a u32 header length, the JSON header (everything
- * but the memory, input and overlays), the input, then each non-zero 64 KiB chunk
- * of the memory as a u32 chunk index and its bytes. Little-endian. Version
- * 2 files append the CowDisk overlays (encodeOverlay) in disk order, with
- * their lengths in the header; this is where their blocks are copied.
- * A header without `cpus` (files from before SMP snapshots) decodes as one CPU.
+ * but the memory, the input, the gpu bytes and the overlays), the input, the
+ * gpu bytes (`gpuBytes`), then each non-zero 64 KiB chunk of the memory as a
+ * u32 chunk index and its bytes, then the CowDisk overlays (encodeOverlay) in
+ * disk order, with their lengths in the header; this is where their blocks
+ * are copied. Little-endian. A header without `cpus` (files from before SMP
+ * snapshots) decodes as one CPU. The version names the parts: 1 neither, 2
+ * overlays, 3 gpu bytes and any overlays. A decoder from before a part
+ * refuses the file by its version instead of reading that part as memory.
  */
 export function encodeSnapshot(s: KernelSnapshot): Uint8Array {
 	const mem = s.memory;
@@ -493,6 +526,7 @@ export function encodeSnapshot(s: KernelSnapshot): Uint8Array {
 	const known = usedOf(mem);
 	const isZero = !known && hasSimd() ? isZeroUnindexedChunk : isZeroChunk;
 	for (let off = 0, c = 0; off < mem.byteLength; off += CHUNK, c++) if ((!known || known[c]) && !isZero(mem, off)) chunks.push(c);
+	const gpu = s.gpu?.length ? s.gpu : undefined;
 	// The overlays' blocks are copied here, not when the snapshot was taken.
 	const overlays = s.disks.map(({ overlay }) => overlay && encodeOverlay(overlay));
 	let overlayBytes = 0;
@@ -503,11 +537,11 @@ export function encodeSnapshot(s: KernelSnapshot): Uint8Array {
 		return { ...state, overlayBytes: o.byteLength };
 	});
 	const header = encoder.encode(JSON.stringify({
-		version: overlayBytes ? 2 : s.version, fingerprint: s.fingerprint, cpus: s.cpus ?? 1, memory64: s.memory64, memoryBytes: mem.byteLength,
-		freeBytes: s.freeBytes ?? 0, monotonicMs: s.monotonicMs, consoleSize: s.consoleSize, inputBytes: s.input.length, chunks: chunks.length,
+		version: gpu ? 3 : overlayBytes ? 2 : s.version, fingerprint: s.fingerprint, cpus: s.cpus ?? 1, memory64: s.memory64, memoryBytes: mem.byteLength,
+		freeBytes: s.freeBytes ?? 0, monotonicMs: s.monotonicMs, consoleSize: s.consoleSize, inputBytes: s.input.length, ...(gpu ? { gpuBytes: gpu.length } : {}), chunks: chunks.length,
 		disks, devices: s.devices, ...(s.ttys?.length ? { ttys: s.ttys } : {}),
 	}));
-	const out = new Uint8Array(MAGIC.length + 4 + header.length + s.input.length + chunks.length * (4 + CHUNK) + overlayBytes);
+	const out = new Uint8Array(MAGIC.length + 4 + header.length + s.input.length + (gpu?.length ?? 0) + chunks.length * (4 + CHUNK) + overlayBytes);
 	const dv = new DataView(out.buffer);
 	let p = 0;
 	out.set(encoder.encode(MAGIC), p);
@@ -518,6 +552,10 @@ export function encodeSnapshot(s: KernelSnapshot): Uint8Array {
 	p += header.length;
 	out.set(s.input, p);
 	p += s.input.length;
+	if (gpu) {
+		out.set(gpu, p);
+		p += gpu.length;
+	}
 	for (const c of chunks) {
 		dv.setUint32(p, c, true);
 		out.set(mem.subarray(c * CHUNK, (c + 1) * CHUNK), p + 4);
@@ -539,9 +577,14 @@ export function decodeSnapshot(bytes: Uint8Array): KernelSnapshot {
 	p += 4;
 	const h = JSON.parse(decoder.decode(bytes.subarray(p, p + hlen)));
 	p += hlen;
-	if (h.version !== 1 && h.version !== 2) throw new Error(`unsupported snapshot version ${h.version}`);
+	if (h.version !== 1 && h.version !== 2 && h.version !== 3) throw new Error(`unsupported snapshot version ${h.version}`);
 	const input = bytes.slice(p, p + h.inputBytes);
 	p += h.inputBytes;
+	const gpuBytes = gpuLength(h);
+	// A short blob would only be refused later, by the renderer.
+	if (gpuBytes && gpuBytes > bytes.length - p) throw new Error(`snapshot: the file ended early (gpuBytes ${gpuBytes}, ${Math.max(0, bytes.length - p)} bytes left)`);
+	const gpu = bytes.slice(p, p + gpuBytes);
+	p += gpuBytes;
 	const memory = newSnapshotMemory(h.memoryBytes);
 	const used = new Uint8Array(Math.ceil(h.memoryBytes / CHUNK));
 	for (let i = 0; i < h.chunks; i++) {
@@ -552,7 +595,8 @@ export function decodeSnapshot(bytes: Uint8Array): KernelSnapshot {
 	}
 	usedChunks.set(memory, used);
 	let disks: DiskSnapshotState[] = Array.isArray(h.disks) ? h.disks : [];
-	if (h.version === 2) {
+	// Version 2 files have overlays, version 3 files may have them.
+	if (h.version !== 1) {
 		disks = (disks as Array<DiskSnapshotState & { overlayBytes?: number }>).map(({ overlayBytes, ...state }) => {
 			if (overlayBytes === undefined) return state;
 			if (!Number.isSafeInteger(overlayBytes) || overlayBytes <= 0 || overlayBytes > bytes.length - p)
@@ -561,9 +605,22 @@ export function decodeSnapshot(bytes: Uint8Array): KernelSnapshot {
 			p += overlayBytes;
 			return { ...state, overlay };
 		});
-		if (p !== bytes.length || !disks.some((d) => d.overlay)) throw new Error("snapshot: invalid disk overlay data");
+		if (p !== bytes.length || (h.version === 2 && !disks.some((d) => d.overlay))) throw new Error("snapshot: invalid disk overlay data");
 	}
 	const ttys = Array.isArray(h.ttys) ? (h.ttys as TtySessionSnapshot[]).filter((t) => t && typeof t.id === "string") : [];
 	return { version: 1, fingerprint: h.fingerprint, cpus: Number.isInteger(h.cpus) && h.cpus > 1 ? h.cpus : 1, memory64: h.memory64, memory, freeBytes: h.freeBytes ?? 0, monotonicMs: h.monotonicMs, consoleSize: h.consoleSize, input,
-		disks, devices: h.devices && typeof h.devices === "object" ? h.devices : {}, ...(ttys.length ? { ttys } : {}) };
+		disks, devices: h.devices && typeof h.devices === "object" ? h.devices : {}, ...(ttys.length ? { ttys } : {}), ...(gpu.length ? { gpu } : {}) };
+}
+
+/**
+ * The header's gpuBytes: in version 3 files only, a whole number of bytes
+ * from 1 to 2 GiB - 1 (the renderer refuses to save a larger blob).
+ */
+function gpuLength(h: ReturnType<typeof JSON.parse>): number {
+	if (h.version !== 3) {
+		if (h.gpuBytes !== undefined) throw new Error(`snapshot: gpuBytes in a version ${h.version} file`);
+		return 0;
+	}
+	if (!Number.isInteger(h.gpuBytes) || h.gpuBytes <= 0 || h.gpuBytes > 0x7fffffff) throw new Error(`snapshot: bad gpuBytes ${h.gpuBytes}`);
+	return h.gpuBytes;
 }

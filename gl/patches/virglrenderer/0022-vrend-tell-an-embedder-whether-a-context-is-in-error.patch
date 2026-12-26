@@ -1,0 +1,87 @@
+From 01ca2188f9c017f8bfc7c8c05690af5cce06ce55 Mon Sep 17 00:00:00 2001
+From: Aditya Salunkhe <aditya.salunkh919@gmail.com>
+Date: Tue, 24 Nov 2026 23:18:51 +0530
+Subject: [PATCH] vrend: tell an embedder whether a context is in error
+
+A context error (vrend_report_context_error: a binding of an object that
+does not exist, a resource the context does not have, a GL error with
+check-gl-errors, among others) sets the context's in_error. The decoder
+goes on with the command buffer, which may still be answered 0 (with
+VIRGL_RENDERER_COARSE_GL_ERRORS a GL error fails only the buffer's
+result, after all of it ran), and every later draw and clear of the
+context is refused. An embedder that keeps its own record of what a
+context's command buffers did (unkernel's snapshot journal) has to know
+that the context did not do what it recorded, and nothing outside
+vrend_renderer.c can see the flag.
+
+vrend_renderer_context_in_error(ctx_id) answers it for a context id.
+---
+ src/vrend/vrend_decode.c   | 10 ++++++++++
+ src/vrend/vrend_renderer.c |  5 +++++
+ src/vrend/vrend_renderer.h |  6 ++++++
+ 3 files changed, 21 insertions(+)
+
+diff --git a/src/vrend/vrend_decode.c b/src/vrend/vrend_decode.c
+index b8e2cbc..29c1c50 100644
+--- a/src/vrend/vrend_decode.c
++++ b/src/vrend/vrend_decode.c
+@@ -1670,6 +1670,16 @@ static void vrend_decode_ctx_destroy(struct virgl_context *ctx)
+    free(dctx);
+ }
+ 
++bool vrend_renderer_context_in_error(uint32_t ctx_id)
++{
++   struct virgl_context *ctx = virgl_context_lookup(ctx_id);
++   struct vrend_decode_ctx *dctx = (struct vrend_decode_ctx *)ctx;
++
++   if (!ctx || ctx->destroy != vrend_decode_ctx_destroy || !dctx->grctx)
++      return false;
++   return vrend_context_in_error(dctx->grctx);
++}
++
+ static void vrend_decode_ctx_attach_resource(struct virgl_context *ctx,
+                                              struct virgl_resource *res)
+ {
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index ad5abd2..346b589 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -1168,6 +1168,11 @@ void vrend_report_context_error_internal(const char *fname, struct vrend_context
+                value);
+ }
+ 
++bool vrend_context_in_error(const struct vrend_context *ctx)
++{
++   return ctx->in_error;
++}
++
+ #define CORE_PROFILE_WARN_NONE 0
+ #define CORE_PROFILE_WARN_STIPPLE 1
+ #define CORE_PROFILE_WARN_POLYGON_MODE 2
+diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
+index 7e48382..4108aa3 100644
+--- a/src/vrend/vrend_renderer.h
++++ b/src/vrend/vrend_renderer.h
+@@ -267,6 +267,10 @@ void vrend_destroy_context(struct vrend_context *ctx);
+ struct virgl_context *vrend_renderer_context_create(uint32_t handle,
+                                                     uint32_t nlen,
+                                                     const char *name);
++/* whether a context error stopped the vrend context CTX_ID (false for no
++ * such context): its later draws are refused, and the command buffer that
++ * caused it may still have been answered 0 */
++bool vrend_renderer_context_in_error(uint32_t ctx_id);
+ 
+ struct vrend_renderer_resource_create_args {
+    enum pipe_texture_target target;
+@@ -590,6 +594,8 @@ void vrend_report_context_error_internal(const char *fname, struct vrend_context
+ #define vrend_report_buffer_error(ctx, cmd) \
+     vrend_report_context_error(ctx, VIRGL_ERROR_CTX_ILLEGAL_CMD_BUFFER, cmd)
+ 
++bool vrend_context_in_error(const struct vrend_context *ctx);
++
+ void vrend_fb_bind_texture(struct vrend_resource *res,
+                            GLuint idx,
+                            GLint level, GLint layer);
+-- 
+2.53.0
+

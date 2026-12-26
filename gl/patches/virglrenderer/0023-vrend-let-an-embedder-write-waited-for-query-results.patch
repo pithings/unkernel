@@ -1,0 +1,86 @@
+From 837bee2c9aee55053635ff2ead8f40a22349d643 Mon Sep 17 00:00:00 2001
+From: Aditya Salunkhe <aditya.salunkh919@gmail.com>
+Date: Wed, 25 Nov 2026 01:01:34 +0530
+Subject: [PATCH] vrend: let an embedder write waited-for query results without
+ a fence
+
+A query whose result the guest asked for (GET_QUERY_RESULT, which Mesa
+sends right after END_QUERY) before the GL result was available waits
+on waiting_query_list, and vrend writes its result to the query's buffer
+only when a later fence retires (vrend_renderer_check_fences). An
+embedder that saves the renderer's state while the guest is idle
+(unkernel's snapshots) can find no fence left to retire and the buffer
+still saying WAIT_HOST: after a restore, where the query object is made
+again without its GL query, that result would never come and the guest
+would wait for it for good.
+
+vrend_renderer_queries_pending() writes the results that have come in,
+as a retired fence does, and answers whether any is still to come,
+and then the context and the handle of the first such query: the
+embedder names that query when it refuses to save, and saves again
+from a later task, once WebGL has the result.
+---
+ src/vrend/vrend_renderer.c | 16 ++++++++++++++++
+ src/vrend/vrend_renderer.h |  5 +++++
+ 2 files changed, 21 insertions(+)
+
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index 346b589..ef75010 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -123,6 +123,7 @@ struct vrend_query {
+    int sub_ctx_id;
+    struct vrend_resource *res;
+    bool fake_samples_passed;
++   uint32_t handle; /* the guest's (vrend_renderer_queries_pending) */
+ 
+    /* Single GL context mode: a query that is active while another context
+     * takes the GL context is ended there and continued in a new GL query
+@@ -12165,6 +12166,20 @@ static void vrend_renderer_check_queries(void)
+                 !list_is_empty(&vrend_state.waiting_query_list));
+ }
+ 
++bool vrend_renderer_queries_pending(uint32_t *ctx_id, uint32_t *handle)
++{
++   struct vrend_query *q;
++
++   if (!list_is_empty(&vrend_state.waiting_query_list))
++      vrend_renderer_check_queries();
++   if (list_is_empty(&vrend_state.waiting_query_list))
++      return false;
++   q = list_first_entry(&vrend_state.waiting_query_list, struct vrend_query, waiting_queries);
++   *ctx_id = q->ctx->ctx_id;
++   *handle = q->handle;
++   return true;
++}
++
+ bool vrend_hw_switch_context(struct vrend_context *ctx, bool now)
+ {
+    if (!ctx)
+@@ -12266,6 +12281,7 @@ int vrend_create_query(struct vrend_context *ctx, uint32_t handle,
+    list_inithead(&q->active);
+    q->type = query_type;
+    q->index = query_index;
++   q->handle = handle;
+    q->ctx = ctx;
+    q->sub_ctx_id = ctx->sub->sub_ctx_id;
+    q->fake_samples_passed = fake_samples_passed;
+diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
+index 4108aa3..745ce13 100644
+--- a/src/vrend/vrend_renderer.h
++++ b/src/vrend/vrend_renderer.h
+@@ -271,6 +271,11 @@ struct virgl_context *vrend_renderer_context_create(uint32_t handle,
+  * such context): its later draws are refused, and the command buffer that
+  * caused it may still have been answered 0 */
+ bool vrend_renderer_context_in_error(uint32_t ctx_id);
++/* write the results that have come in of the queries the guest waits for
++ * (GET_QUERY_RESULT came before the result), as a retired fence does,
++ * without one: whether any result is still to come, and then the context
++ * and the handle of the first of those queries */
++bool vrend_renderer_queries_pending(uint32_t *ctx_id, uint32_t *handle);
+ 
+ struct vrend_renderer_resource_create_args {
+    enum pipe_texture_target target;
+-- 
+2.53.0
+

@@ -17,7 +17,13 @@
 //   kwgl-state [-t TURNS] [-o DIR] VARIANT...
 //
 // VARIANT: tex raster stencil plain query mip dual. -o writes each
-// variant's last frame to DIR/VARIANT.ppm. Build:
+// variant's last frame to DIR/VARIANT.ppm. With KWGL_PAUSE=FRAME:FILE in
+// the environment, every client, after its FRAME-th turn (counted from 1)
+// and passing the token, prints "VARIANT paused FRAME" and waits until FILE
+// exists (polled every 50 ms): a machine can be snapshotted there
+// (unkernel-check.mjs --gpu-snapshot). FRAME must be even: after an odd
+// one the query client's occlusion query is open, and a save refuses it.
+// Build:
 //   cc -O2 -o kwgl-state kwgl-state.c -lEGL -lGLESv2
 // Run under GALLIUM_DRIVER=virpipe LIBGL_ALWAYS_SOFTWARE=1 (surfaceless EGL).
 
@@ -38,6 +44,8 @@
 static const char *name;
 static const char *outdir;
 static int rd_fd = -1, wr_fd = -1;
+static int pause_frame;
+static const char *pause_file;
 
 static void die(const char *what)
 {
@@ -554,6 +562,12 @@ static void run_variant(void (*fn)(int), int turns)
 		fn(t);
 		check("turn");
 		pass_turn();
+		if (t + 1 == pause_frame) {
+			printf("%s paused %d\n", name, pause_frame);
+			fflush(stdout);
+			while (access(pause_file, F_OK))
+				usleep(50000);
+		}
 	}
 	eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 	eglTerminate(dpy);
@@ -576,6 +590,15 @@ int main(int argc, char **argv)
 	if (n < 1 || turns < 2) {
 		fprintf(stderr, "usage: kwgl-state [-t TURNS] [-o DIR] VARIANT...\n");
 		return 2;
+	}
+	if (getenv("KWGL_PAUSE")) {
+		char *end;
+		pause_frame = (int)strtol(getenv("KWGL_PAUSE"), &end, 10);
+		if (pause_frame < 2 || pause_frame % 2 || *end != ':' || !end[1]) {
+			fprintf(stderr, "kwgl-state: KWGL_PAUSE is FRAME:FILE, FRAME even and from 2\n");
+			return 2;
+		}
+		pause_file = end + 1;
 	}
 	pipes = calloc(n, sizeof(*pipes));
 	pids = calloc(n, sizeof(*pids));

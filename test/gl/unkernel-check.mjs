@@ -23,7 +23,9 @@
 //
 //   node test/gl/unkernel-check.mjs [--worker] [--size WxH] [--scenes LIST] [--skip a,b,c]
 //        [--state-ref FILE] [--out DIR] [--browser BIN] [--gl-flags FLAGS] [--timeout S] [--no-build]
-//   node test/gl/unkernel-check.mjs --drm [--resize WxH] [--eager | --fail [--glfail module]] ...
+//   node test/gl/unkernel-check.mjs --drm [--resize WxH] [--eager | --fail [--glfail module]] [--snapshot] [--gpu-snapshot] ...
+//   node test/gl/unkernel-check.mjs --drm --gpu-snapshot save|restore [--expect-restore-error] --port N --keep-profile --out DIR
+//        [--virgl DIR] ...
 //
 // --drm checks the virtio-gpu path instead (drm-page.js): a kernel with
 // kwvirtio (--kernel, default $KW_BUILD/bundle/unkernel.wasm) and
@@ -31,8 +33,9 @@
 // environment variables:
 //
 //   a  eglinfo -B on the gbm and surfaceless platforms: the renderer must
-//      be virgl, through /dev/dri; libdrm's drmdevice (drmGetDevices2, as
-//      Mesa's loader enumerates) must list the card
+//      be virgl, through /dev/dri (with --gpu-snapshot `virgl (WebGL2)`
+//      and OpenGL ES 3.0, the capset profile's); libdrm's drmdevice
+//      (drmGetDevices2, as Mesa's loader enumerates) must list the card
 //   b  kmscube (GBM buffers page-flipped with KMS): its frames must reach
 //      the page's canvas (drawn from the renderer's texture, no readback)
 //      and equal the scanout read back in the same task, and not be flat
@@ -104,6 +107,87 @@
 // and uploads a new buffer through that context: its picture must reach
 // GlHost.gpu.image() with no renderer error
 //
+// --gpu-snapshot boots a GPU snapshot session (createKernel({ gl: {
+// snapshots: true }, gpu: true }), the disk's overlay in IndexedDB as with
+// --snapshot) and adds step S after the others: snapshots taken while GL
+// programs run, each restored in the same page with createKernel({
+// restore }) (gl.md, Snapshots with live GL state). The renderer then loads
+// before the boot by design, so "lazy" is judged as "eager" instead; step s
+// (with --snapshot) finds its idle context made again by the session's
+// restore, not by the device on first use (no "from before a restore"
+// line): it must be in the snapshot's device records and the restored
+// renderer must have restored a blob. Step S:
+//
+//   S1 kwgl-state (-t 60, the seven clients): the reference is the same
+//      command run alone in the machine first; a second run with
+//      KWGL_PAUSE=30:/tmp/go (each client waits after its 30th turn until
+//      the file exists) reaches the pause in all seven; vm.snapshot({ stop:
+//      true }) must succeed at the first attempt and the restore resolve;
+//      after `touch /tmp/go` in the restored machine the program must exit
+//      0 with its 450 checksum lines (60 a client, query's 30 on its odd
+//      turns, mip's level-1 60 more) equal to the reference's; the guest's
+//      kernel log (cleared before the run) must have no `response 0x12`
+//      line (a failed virtio-gpu command); the resources the save CLEARED
+//      (read from the KWGPU1 blob) must all be depth, stencil or
+//      multisample ones, as many as its stats.cleared
+//   S2 kmscube, in the machine S1 restored: at least 30 frames on the
+//      canvas before the snapshot; the snapshot taken within 3 attempts
+//      (kmscube animates: a refusal names what was in flight); after the
+//      restore at least 30 new frames on the canvas within 10 s of
+//      createKernel resolving (the restore presents the saved frame as seq
+//      1; new ones are seq 2 on); three sampled frames equal the scanout
+//      read back in the same task and are not flat; no `response 0x12`
+//      line; CLEARED resources as in S1
+//
+// For each it prints the blob's bytes, the resources saved and cleared, the
+// save's ms (the renderer's, and vm.snapshot()'s against the snapshot
+// point's 5 s bound) and the restore's (createKernel to the first new
+// frame; for S1, to createKernel resolving).
+//
+// --gpu-snapshot save and --gpu-snapshot restore split step S over two
+// runs, so that a snapshot saved on one WebGL2 implementation is restored
+// on another (another --gl-flags; gl.md, Snapshot sessions) or by another
+// renderer build. Both runs take one --out, --port N and --keep-profile:
+// the restore needs the saving run's IndexedDB (the disk's overlay as the
+// snapshot sealed it), so the same origin and the same browser profile
+// (--out/chromium-profile, kept; Chrome is then closed with SIGTERM before
+// SIGKILL, so that it writes the profile out).
+//
+//   save     the steps not skipped, then S1 up to its snapshot: the
+//            snapshot is encoded (encodeSnapshot) and posted to
+//            --out/gsnap.kwsnap, and the run ends there. It passes as S1
+//            does up to the restore, and when the file has the bytes the
+//            page encoded.
+//   restore  the page boots no fresh machine (that would write the disk's
+//            overlay): it fetches gsnap.kwsnap and restores it
+//            (createKernel({ restore })), lets S1's clients go, then
+//            starts a kmscube in the restored machine; no other step runs
+//            (--skip is not read). It passes when the restore resolves;
+//            kwgl-state exits 0; the turns before the pause (in the
+//            guest's memory) equal the saving run's reference (its
+//            result.json); the turns after it equal the restoring
+//            renderer's own run of the same command (run alone after it:
+//            exit 0, its 450 checksums); no samples-passed is above 0; at
+//            least 30 of kmscube's frames reach the canvas and three
+//            sampled ones equal the scanout read back and are not flat;
+//            and the guest's kernel logs no `response 0x12` line from
+//            S1's start on. The turns after the pause are reported next
+//            to the saving run's reference, not judged: another
+//            rasterizer rounds differently, as with llvmpipe above. Its
+//            files go to --out/restore; a second restore of one snapshot
+//            is refused (the first one's machine wrote the disk's
+//            overlay).
+//   --expect-restore-error (with restore): the restore must reject with
+//            a GpuRestoreError whose reason names the blob's build and
+//            another one for the module (a renderer of another build:
+//            --virgl), and that is this mode's passing result. Nothing
+//            boots, so the snapshot can be restored after it; its files go
+//            to --out/restore-error.
+//
+// --virgl DIR: the page's renderer is DIR's virgl.mjs and virgl.wasm (served
+// as /alt/), not dist/'s. --port N: the server's port (default any free
+// one). --keep-profile: keep --out/chromium-profile.
+//
 // and reports the renderer's status (vm.gl.status) and when the page
 // fetched virgl.mjs and virgl.wasm: by default the renderer loads on the
 // guest's first GL use, so neither is fetched by the time gl.ready
@@ -128,6 +212,7 @@
 // printed). The images are served read-only with Range support; the
 // guest's writes stay in the page's memory.
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join, normalize, resolve } from "node:path";
@@ -142,10 +227,37 @@ const opt = (name, dflt) => {
 	return i >= 0 ? args[i + 1] : dflt;
 };
 const has = (name) => args.includes(name);
+const usage = (msg) => {
+	console.error(msg);
+	process.exit(2);
+};
+// --gpu-snapshot [save|restore]: the next argument is its value only when it is one of the two
+const gsNext = args[args.indexOf("--gpu-snapshot") + 1];
+const gsMode = !has("--gpu-snapshot") ? null : gsNext === "save" || gsNext === "restore" ? gsNext : "page";
+if (gsMode === "page" && gsNext !== undefined && !gsNext.startsWith("--")) usage(`--gpu-snapshot takes save or restore, not "${gsNext}"`);
+if (has("--gpu-snapshot") && !has("--drm")) usage("--gpu-snapshot needs --drm (step S runs on the DRM page)");
+const port = Number(opt("--port", "0"));
+if (!Number.isInteger(port) || port < 0 || port > 65535) usage(`--port ${opt("--port")}: not a port`);
+if ((gsMode === "save" || gsMode === "restore") && !(port > 0 && has("--keep-profile") && opt("--out")))
+	usage(`--gpu-snapshot ${gsMode} needs --port N, --keep-profile and --out DIR: the restoring run needs the saving run's IndexedDB (the same origin and browser profile) and its snapshot file`);
+if (has("--expect-restore-error") && gsMode !== "restore") usage("--expect-restore-error goes with --gpu-snapshot restore");
+const virglDir = opt("--virgl") ? resolve(opt("--virgl")) : null;
+if (virglDir && !["virgl.mjs", "virgl.wasm"].every((f) => existsSync(join(virglDir, f)))) usage(`--virgl ${virglDir}: no virgl.mjs and virgl.wasm there`);
+if (virglDir && opt("--gl-delay")) usage("--virgl and --gl-delay both name the renderer's module");
 const timeout = Number(opt("--timeout", "3600")) * 1000;
 const browser = opt("--browser", process.env.CHROMIUM || "chromium-headless");
 const out = resolve(opt("--out", "") || mkdtempSync("/tmp/kwgl."));
 mkdirSync(out, { recursive: true });
+// the run's own files: --out, or for a restore a folder in it (the saving run's files stay)
+const runDir = gsMode === "restore" ? join(out, has("--expect-restore-error") ? "restore-error" : "restore") : out;
+if (gsMode === "save" && ["gsnap.kwsnap", "chromium-profile"].some((f) => existsSync(join(out, f))))
+	usage(`--gpu-snapshot save: ${out} has a gsnap.kwsnap or a chromium-profile already: save into a new --out`);
+if (gsMode === "restore") {
+	for (const f of ["gsnap.kwsnap", "chromium-profile"]) if (!existsSync(join(out, f))) usage(`--gpu-snapshot restore: no ${join(out, f)} (run --gpu-snapshot save with this --out first)`);
+	if (existsSync(join(out, "restore"))) usage(`--gpu-snapshot restore: ${join(out, "restore")} exists: this snapshot was restored, and that machine wrote the disk's overlay (save again)`);
+	if (existsSync(runDir)) usage(`--gpu-snapshot restore: ${runDir} exists`);
+	mkdirSync(runDir);
+}
 const drm = has("--drm");
 const kernelFile = resolve(opt("--kernel", join(build, "bundle/unkernel.wasm")));
 const disk = join(build, "gl/debian-gl.img");
@@ -192,7 +304,7 @@ if (drm && (has("--fail") || has("--lose"))) step("test/gpu/kms-dumb.c for the g
 const types = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm" };
 let resolveResult;
 const result = new Promise((r) => (resolveResult = r));
-const pageLog = join(out, "page.log"), consoleLog = join(out, "console.log");
+const pageLog = join(runDir, "page.log"), consoleLog = join(runDir, "console.log");
 writeFileSync(pageLog, "");
 writeFileSync(consoleLog, "");
 
@@ -234,7 +346,7 @@ const server = createServer(async (req, res) => {
 			appendFileSync(pageLog, body + "\n");
 			console.log(`page: ${body}`);
 		} else if (p === "/console") appendFileSync(consoleLog, body);
-		else if (p.startsWith("/file/") && /^[\w.-]+$/.test(p.slice(6))) writeFileSync(join(out, p.slice(6)), body);
+		else if (p.startsWith("/file/") && /^[\w.-]+$/.test(p.slice(6))) writeFileSync(join(runDir, p.slice(6)), body);
 		else if (p === "/result") resolveResult(body.toString());
 		return;
 	}
@@ -249,6 +361,10 @@ const server = createServer(async (req, res) => {
 	if (p === "/files/feedback" && drm) return sendFile(req, res, feedbackBin, "application/octet-stream");
 	if (p === "/files/kms-dumb" && drm && existsSync(kmsDumbBin)) return sendFile(req, res, kmsDumbBin, "application/octet-stream");
 	if (p === "/files/kms-hotplug" && drm) return sendFile(req, res, join(out, "kms-hotplug"), "application/octet-stream");
+	// --gpu-snapshot restore: the saving run's snapshot
+	if (p === "/file/gsnap.kwsnap" && gsMode === "restore") return sendFile(req, res, join(out, "gsnap.kwsnap"), "application/octet-stream");
+	// --virgl: another renderer module (another build's)
+	if ((p === "/alt/virgl.mjs" || p === "/alt/virgl.wasm") && virglDir) return sendFile(req, res, join(virglDir, p.slice(5)), types[p.slice(p.lastIndexOf("."))]);
 	// --gl-delay: the renderer's module, late (/slow/virgl.mjs; virgl.wasm next to it on time)
 	if (p === "/slow/virgl.mjs" || p === "/slow/virgl.wasm") {
 		if (p.endsWith(".mjs")) await new Promise((r) => setTimeout(r, Number(opt("--gl-delay", "0")) * 1000));
@@ -263,12 +379,17 @@ const server = createServer(async (req, res) => {
 	res.writeHead(404);
 	res.end();
 });
-await new Promise((r) => server.listen(0, "127.0.0.1", r));
+await new Promise((r) => {
+	server.once("error", (e) => usage(`cannot listen on 127.0.0.1:${port}: ${e.message}`));
+	server.listen(port, "127.0.0.1", r);
+});
 const query = new URLSearchParams();
 if (has("--worker")) query.set("worker", "1");
 for (const k of ["size", "resize", "scenes", "skip", "cmd", "glfail"]) if (opt(`--${k}`)) query.set(k, opt(`--${k}`));
 if (has("--eager")) query.set("eager", "1");
 if (has("--snapshot")) query.set("snap", "1");
+if (has("--gpu-snapshot")) query.set("gsnap", gsMode === "page" ? "1" : gsMode);
+if (virglDir) query.set("glmodule", "/alt/virgl.mjs");
 if (has("--lose")) query.set("lose", "1");
 if (opt("--gl-delay")) query.set("glmodule", "/slow/virgl.mjs");
 if (has("--fail")) {
@@ -276,7 +397,8 @@ if (has("--fail")) {
 	if (!opt("--skip")) query.set("skip", "a,b,c,d,e,g,h,t");
 }
 const url = `http://127.0.0.1:${server.address().port}/test/${drm ? "drm" : "unkernel"}.html?${query}`;
-console.log(`== ${url}\n   output in ${out}`);
+console.log(`== ${url}\n   output in ${runDir}`);
+if (virglDir) console.log(`   the renderer from ${virglDir}: virgl.wasm sha256 ${createHash("sha256").update(readFileSync(join(virglDir, "virgl.wasm"))).digest("hex").slice(0, 12)}`);
 
 const t0 = Date.now();
 // The WebGL2 here: ANGLE on SwiftShader; --gl-flags replaces these (e.g. "--use-angle=vulkan" or "" on a host with a GPU).
@@ -294,22 +416,29 @@ chrome.on("error", (e) => {
 });
 const exited = new Promise((r) => chrome.on("exit", () => r(null)));
 const body = await Promise.race([result, exited, new Promise((r) => setTimeout(() => r(null), timeout))]);
+if (has("--keep-profile")) {
+	// a clean exit writes the profile (IndexedDB: the disk's overlay) out for the next run
+	const t = Date.now();
+	chrome.kill("SIGTERM");
+	const closed = await Promise.race([exited.then(() => true), new Promise((r) => setTimeout(() => r(false), 10_000))]);
+	console.log(`   Chrome ${closed ? `exited ${Date.now() - t} ms after SIGTERM` : "did not exit within 10 s of SIGTERM (SIGKILL)"}; profile kept in ${join(out, "chromium-profile")}`);
+}
 chrome.kill("SIGKILL");
 server.close();
-writeFileSync(join(out, "chromium.log"), chromeErr);
+writeFileSync(join(runDir, "chromium.log"), chromeErr);
 await exited;
-rmSync(join(out, "chromium-profile"), { recursive: true, force: true });
+if (!has("--keep-profile")) rmSync(join(out, "chromium-profile"), { recursive: true, force: true });
 if (body === null) {
-	console.error(`no result from the page within ${timeout / 1000} s (or the browser exited); see ${out}`);
+	console.error(`no result from the page within ${timeout / 1000} s (or the browser exited); see ${runDir}`);
 	process.exit(2);
 }
-writeFileSync(join(out, "result.json"), body);
+writeFileSync(join(runDir, "result.json"), body);
 const res = JSON.parse(body);
 if (res.error) {
 	console.log(`FAIL the page: ${res.error}`);
 	process.exit(1);
 }
-for (const [name, s] of Object.entries(res.steps)) writeFileSync(join(out, `${name}.txt`), s.stdout + (s.stderr ? `\n--- stderr\n${s.stderr}` : ""));
+for (const [name, s] of Object.entries(res.steps)) writeFileSync(join(runDir, `${name}.txt`), s.stdout + (s.stderr ? `\n--- stderr\n${s.stderr}` : ""));
 
 let fails = 0;
 const report = (name, ok, detail) => {
@@ -318,7 +447,7 @@ const report = (name, ok, detail) => {
 };
 if (drm) {
 	judgeDrm(res);
-	console.log(`stats: ${JSON.stringify(res.gl)}; display ${JSON.stringify(res.display)}; ${((Date.now() - t0) / 1000).toFixed(0)} s in the browser; output in ${out}`);
+	console.log(`stats: ${JSON.stringify(res.gl)}; display ${JSON.stringify(res.display)}; ${((Date.now() - t0) / 1000).toFixed(0)} s in the browser; output in ${runDir}`);
 	process.exit(fails ? 1 : 0);
 }
 console.log(`renderer: ${res.renderer} (gl ready ${res.readyS} s after the page started; ${res.worker ? "worker" : "inline"} mode)`);
@@ -363,6 +492,8 @@ if (res.steps.state) {
 
 /** The --drm steps (drm-page.js). */
 function judgeDrm(res) {
+	// a restore that rejected: no machine, only the restore to judge
+	if (gsMode === "restore" && !res.gpuSnapshot?.restored) return judgeGpuSnapshot(res.gpuSnapshot);
 	console.log(`renderer: ${res.renderer ?? `none (gl.ready rejected: ${res.readyError})`} (booted ${res.bootS} s, gl ready ${res.readyS} s after the page started; option ${JSON.stringify(res.glOption)})`);
 	const st = res.status, first = res.fetches?.[0];
 	console.log(`renderer status: at boot ${res.statusAtBoot?.state}, at gl.ready ${res.statusAtReady?.state}, at the end ${st?.state}` +
@@ -372,7 +503,8 @@ function judgeDrm(res) {
 	if (res.glOption === true && !has("--fail"))
 		report("lazy", res.statusAtBoot?.state === "idle" && res.statusAtReady?.state === "idle" && !res.fetchesAtReady?.length && (!first || first.startMs >= load.startedAt),
 			`no renderer fetch before the guest's first GL use (first fetch ${first ? `${first.startS} s, the load started ${(load.startedAt / 1000).toFixed(2)} s` : "never"})`);
-	if (res.glOption?.eager) report("eager", res.statusAtReady?.state === "ready" && !!res.fetchesAtBoot?.length, `renderer ready at gl.ready, ${(st.loadMs / 1000).toFixed(2)} s to load, fetched at ${res.fetches?.map((f) => `${f.file} ${f.startS} s`).join(", ")}`);
+	// a GPU snapshot session loads the renderer before the boot, as eager does
+	if (res.glOption?.eager || res.glOption?.snapshots) report(res.glOption.eager ? "eager" : "eager (a GPU snapshot session, by design)", res.statusAtReady?.state === "ready" && !!res.fetchesAtBoot?.length, `renderer ready at gl.ready, ${(st.loadMs / 1000).toFixed(2)} s to load, fetched at ${res.fetches?.map((f) => `${f.file} ${f.startS} s`).join(", ")}`);
 	if (res.steps["fail-kms-dumb"]) {
 		const kd = res.steps["fail-kms-dumb"];
 		report("fail: kms-dumb (2D KMS)", kd.exitCode === 0 && /kms-dumb: ready \d+x\d+/.test(kd.stdout), kd.stdout.trim().split("\n").slice(-3).join("; "));
@@ -395,7 +527,9 @@ function judgeDrm(res) {
 		if (!e) continue;
 		const r = /OpenGL ES profile renderer: (.*)/.exec(e.stdout)?.[1] ?? "?";
 		const v = /OpenGL ES profile version: (.*)/.exec(e.stdout)?.[1] ?? "?";
-		report(`eglinfo -p ${p}`, e.exitCode === 0 && /^virgl \(/.test(r), `GLES renderer "${r}", version "${v}" (${(e.ms / 1000).toFixed(1)} s)`);
+		// a GPU snapshot session's capset profile names the renderer WebGL2 and must give the guest OpenGL ES 3.0
+		const want = has("--gpu-snapshot") ? r === "virgl (WebGL2)" && /^OpenGL ES 3\.0/.test(v) : /^virgl \(/.test(r);
+		report(`eglinfo -p ${p}`, e.exitCode === 0 && want, `GLES renderer "${r}", version "${v}" (${(e.ms / 1000).toFixed(1)} s)`);
 	}
 	const k = res.steps.kmscube;
 	if (k) {
@@ -426,12 +560,19 @@ function judgeDrm(res) {
 	}
 	const sn = res.snapshot;
 	if (sn) {
+		// The idle context made again: by the device on its first use, or in a
+		// GPU snapshot session by the restore (in the device records, idle: no
+		// resource, never submitted; the restored renderer restored a blob)
+		const remade = res.glOption?.snapshots
+			? !sn.adopted && !!sn.session?.restored && !!sn.session.contexts?.some((c) => !c.submitted && !c.attached)
+			: !!sn.adopted;
 		// prime.c's pattern at (40, 8): 160 red, 32 green, 0xc0 blue, opaque
-		const ok = !sn.error && sn.attempts.at(-1) === "taken" && sn.pixel?.join() === "160,32,192,255" && sn.gpu?.errors === 0 && !!sn.adopted;
+		const ok = !sn.error && sn.attempts.at(-1) === "taken" && sn.pixel?.join() === "160,32,192,255" && sn.gpu?.errors === 0 && remade;
 		report("snapshot with an idle 3D context", ok, `${sn.error ?? ""} attempts ${JSON.stringify(sn.attempts)}; restored in ${sn.restoreMs} ms; ` +
-			`${JSON.stringify(sn.adopted)}; image ${sn.size} pixel (40, 8) ${JSON.stringify(sn.pixel)}; renderer after the restore ${JSON.stringify(sn.gpu)}; ` +
+			`${res.glOption?.snapshots ? `session: ${JSON.stringify(sn.session)}` : JSON.stringify(sn.adopted)}; image ${sn.size} pixel (40, 8) ${JSON.stringify(sn.pixel)}; renderer after the restore ${JSON.stringify(sn.gpu)}; ` +
 			`prime: ${(sn.before ?? "").trim().split("\n").join(" | ")} || ${(sn.after ?? "").trim().split("\n").join(" | ")}`);
 	}
+	if (has("--gpu-snapshot")) judgeGpuSnapshot(res.gpuSnapshot);
 	if (res.resize) {
 		const r = res.resize, hp = r.hotplug?.stdout ?? "";
 		const m = /hotplug 1: preferred (\d+)x(\d+)/.exec(hp);
@@ -505,6 +646,117 @@ function judgeDrm(res) {
 			`${bad} of ${sums.length} frames differ from the clients alone; ${vbad} differ from the same clients on the vtest path; ` +
 			`${(res.steps.state.ms / 1000).toFixed(1)} s DRM, ${(res.steps["state-vtest"].ms / 1000).toFixed(1)} s vtest`);
 	}
+}
+
+/** Step S (--gpu-snapshot): kwgl-state and kmscube across a snapshot and its restore. */
+function judgeGpuSnapshot(gs) {
+	if (!gs) return report("gpu snapshot", false, "no result.gpuSnapshot: the page did not run step S");
+	// virgl_hw.h's depth and stencil formats: with multisample resources, all that a save may clear
+	const DEPTH_STENCIL = new Set([16, 17, 18, 19, 20, 21, 22, 23, 126, 136, 137, 138, 328, 329]);
+	const record = (x, s) => {
+		const r = x.resources;
+		return `blob ${x.blobBytes ?? "?"} bytes, ${s?.save?.saved ?? "?"} resources saved and ${s?.save?.cleared ?? "?"} cleared ` +
+			`(${(r?.cleared ?? []).map((c) => `${c.handle}: format ${c.format}, ${c.samples} samples, ${c.width}x${c.height}`).join("; ") || "none"}), ` +
+			`${s?.save?.contentBytes ?? "?"} content bytes, ${s?.save?.journalBytes ?? "?"} journal bytes; save ${fix(s?.save?.saveMs)} ms in the renderer, ` +
+			`vm.snapshot() ${fix(x.snapshotMs)} ms (the snapshot point's bound: 5000 ms)${gsMode === "save" ? "" : `; restore ${fix(s?.restore?.restoreMs)} ms in the renderer`}`;
+	};
+	const fix = (n) => (typeof n === "number" ? n.toFixed(0) : "?");
+	const clearedOk = (x, s) => !!s?.save && !!x.resources && x.resources.cleared.length === s.save.cleared &&
+		x.resources.cleared.every((c) => c.samples > 1 || DEPTH_STENCIL.has(c.format));
+
+	const st = gs.state ?? {}, ss = gs.stats?.state;
+	if (gsMode === "save") return judgeGpuSaved(st, ss, record, clearedOk, fix);
+	if (gsMode === "restore") return judgeGpuRestored(gs, fix);
+	{
+		const ref = st.ref ? lines(st.ref) : [], after = st.after ? lines(st.after) : [];
+		const sums = ref.filter((l) => / [0-9a-f]{16}$/.test(l));
+		const diff = after.filter((l, i) => l !== ref[i]).length + Math.max(0, ref.length - after.length);
+		const samples = [...ref, ...after].some((l) => /samples-passed=[^0]/.test(l));
+		const ok = !st.error && st.ref?.exitCode === 0 && sums.length === 450 && !samples && st.paused === 7 &&
+			st.attempts?.length === 1 && st.attempts[0] === "taken" && !!st.restored && st.after?.exitCode === 0 &&
+			after.length === ref.length && diff === 0 && st.responses === 0 && clearedOk(st, ss);
+		report("S1 kwgl-state across a snapshot", ok, `${st.error ? `${st.error}; ` : ""}reference exit ${st.ref?.exitCode} with ${sums.length} checksums (${fix(st.ref?.ms)} ms); ` +
+			`${st.paused} of 7 clients paused after turn 30; attempts ${JSON.stringify(st.attempts)}; restored ${!!st.restored} (createKernel ${fix(st.createMs)} ms); ` +
+			`after the restore exit ${st.after?.exitCode}, ${diff} of ${after.length} lines differ from the reference; ${st.responses} 'response 0x12' lines; ` +
+			`${record(st, ss)}${st.after?.stderr?.trim() ? `; stderr: ${st.after.stderr.trim().split("\n").slice(-3).join(" | ")}` : ""}`);
+	}
+	const k = gs.kmscube ?? {}, ks = gs.stats?.kmscube;
+	{
+		const fr = k.frames ?? [];
+		const ok = !k.error && k.before >= 30 && !!k.attempts?.length && k.attempts.length <= 3 && k.attempts.at(-1) === "taken" && !!k.restored &&
+			k.newFrames >= 30 && k.newFramesMs <= 10_000 && fr.length === 3 && fr.every((f) => f.drew && f.seq >= 2 && f.differFromReadback === 0 && f.colours > 16) &&
+			k.responses === 0 && clearedOk(k, ks);
+		report("S2 kmscube across a snapshot", ok, `${k.error ? `${k.error}; ` : ""}${k.before} frames on the canvas before; attempts ${JSON.stringify(k.attempts)}; ` +
+			`restored ${!!k.restored} (createKernel ${fix(k.createMs)} ms, first new frame ${fix(k.restoreMs)} ms after the createKernel call); ` +
+			`${k.newFrames} new frames on the canvas, the 30th ${fix(k.newFramesMs)} ms after createKernel resolved; ` +
+			`${fr.map((f) => `frame ${f.seq} ${f.size}: checksum ${f.checksum} (${f.colours} colours), ${f.differFromReadback} pixels differ from the readback`).join("; ") || "no frames sampled"}; ` +
+			`${k.responses} 'response 0x12' lines; ${record(k, ks)}; kmscube: ${(k.log ?? "").trim().split("\n").slice(-2).join(" | ")}`);
+	}
+}
+
+/** --gpu-snapshot save: S1 up to its snapshot, the snapshot in --out for the restoring run. */
+function judgeGpuSaved(st, ss, record, clearedOk, fix) {
+	const ref = st.ref ? lines(st.ref) : [], sums = ref.filter((l) => / [0-9a-f]{16}$/.test(l));
+	const file = join(out, "gsnap.kwsnap"), size = existsSync(file) ? statSync(file).size : 0;
+	const ok = !st.error && st.ref?.exitCode === 0 && sums.length === 450 && !ref.some((l) => /samples-passed=[^0]/.test(l)) && st.paused === 7 &&
+		st.attempts?.length === 1 && st.attempts[0] === "taken" && clearedOk(st, ss) && !!st.blob && !!st.posted && st.encodedBytes > 0 && size === st.encodedBytes;
+	report("S1 kwgl-state saved at the pause", ok, `${st.error ? `${st.error}; ` : ""}reference exit ${st.ref?.exitCode} with ${sums.length} checksums (${fix(st.ref?.ms)} ms); ` +
+		`${st.paused} of 7 clients paused after turn 30; attempts ${JSON.stringify(st.attempts)}; the snapshot ${st.encodedBytes ?? "?"} bytes (encoded in ${fix(st.encodeMs)} ms), ` +
+		`${size} bytes in ${file}; the GPU blob of build ${st.blob?.build ?? "?"} on "${st.blob?.renderer ?? "?"}"; ${record(st, ss)}`);
+}
+
+/**
+ * --gpu-snapshot restore: the saving run's machine restored here, S1's
+ * clients let go, a new kmscube; or, with --expect-restore-error, the
+ * restore refused for the blob's build.
+ */
+function judgeGpuRestored(gs, fix) {
+	const savedFile = join(out, "result.json");
+	const saved = existsSync(savedFile) ? JSON.parse(readFileSync(savedFile, "utf8")).gpuSnapshot : null;
+	const sv = saved?.state ?? {}, svs = saved?.stats?.state;
+	const rec = `saved on "${gs.blob?.renderer ?? "?"}" by build ${gs.blob?.build ?? "?"} (` +
+		`${saved ? `vm.snapshot() ${fix(sv.snapshotMs)} ms of the snapshot point's 5000 ms bound, save ${fix(svs?.save?.saveMs)} ms in the renderer, ` +
+			`${svs?.save?.saved ?? "?"} resources saved and ${svs?.save?.cleared ?? "?"} cleared` : `no saving run's result in ${savedFile}`}); ` +
+		`the snapshot file ${gs.file?.bytes ?? "?"} bytes, fetched and decoded in ${fix(gs.file?.ms)} ms; blob ${gs.blobBytes ?? "?"} bytes, ` +
+		`${gs.resources?.content ?? "?"} resources with content and ${gs.resources?.cleared.length ?? "?"} cleared; createKernel ${fix(gs.createMs)} ms` +
+		`${gs.restored ? `, restore ${fix(gs.stats?.restore?.restoreMs)} ms in the renderer` : ""}; the page's renderer module ${(gs.modules ?? []).join(", ") || "?"}`;
+	if (has("--expect-restore-error")) {
+		// the reason names the blob's build (KWGPU1 header) and the module's, which differ
+		const e = gs.restoreError;
+		const m = /the blob is of build ([0-9a-f]{16}), this module is ([0-9a-f]{16})/.exec(e?.reason ?? "");
+		const ok = !gs.restored && e?.name === "GpuRestoreError" && !!m && m[1] === gs.blob?.build && m[2] !== m[1];
+		return report("restore refused, as --expect-restore-error expects", ok, `${e ? `${e.name}: ${e.message}` : "the restore resolved: a GpuRestoreError was expected"}; ${rec}`);
+	}
+	if (!gs.restored) return report("restore of the saved snapshot", false, `${gs.restoreError ? `${gs.restoreError.name}: ${gs.restoreError.message}` : "no restore"}; ${rec}`);
+	const st = gs.state ?? {};
+	// Turns 0-29 were drawn before the pause (KWGL_PAUSE=30) by the saving renderer and come back in the guest's
+	// memory: they must equal the saving run's reference. Turns 30-59, drawn after the restore, must equal this
+	// renderer's own run of the same command (run alone after them: the same rasterizer, as page mode's S1 judges).
+	// Against the saving run's reference they are reported, not judged: another rasterizer rounds differently.
+	const turns = (ls, late) => ls.filter((l) => (Number(l.split(" ")[1]) >= 30) === late);
+	const differ = (a, b) => {
+		const per = {};
+		for (const [i, l] of a.entries()) if (l !== b[i]) per[l.split(" ")[0]] = (per[l.split(" ")[0]] ?? 0) + 1;
+		const n = Object.values(per).reduce((x, y) => x + y, 0) + Math.max(0, b.length - a.length);
+		return { n, text: `${n} of ${b.length} differ${n ? ` (${Object.entries(per).map(([v, k]) => `${v} ${k}`).join(", ")})` : ""}` };
+	};
+	const ref = sv.ref ? lines(sv.ref) : [], own = st.ref ? lines(st.ref) : [], after = st.after ? lines(st.after) : [];
+	const early = differ(turns(after, false), turns(ref, false)), late = differ(turns(after, true), turns(own, true)), across = differ(turns(after, true), turns(ref, true));
+	const ownSums = own.filter((l) => / [0-9a-f]{16}$/.test(l)).length;
+	const samples = [...after, ...own].some((l) => /samples-passed=[^0]/.test(l));
+	const ok = st.after?.exitCode === 0 && st.ref?.exitCode === 0 && ownSums === 450 && after.length === own.length &&
+		early.n === 0 && late.n === 0 && !samples && st.responses === 0;
+	report("S1 kwgl-state after the restore", ok,
+		`restored (createKernel ${fix(gs.createMs)} ms); after /tmp/go exit ${st.after?.exitCode} with ${after.length} lines; ` +
+		`turns 0-29 (before the pause, from the guest's memory): ${early.text} from the saving run's reference; ` +
+		`turns 30-59 (after the restore): ${late.text} from this renderer's own run (exit ${st.ref?.exitCode}, ${ownSums} checksums in ${own.length} lines), ` +
+		`${across.text} from the saving run's reference (reported, not judged); ${samples ? "a samples-passed line not 0; " : ""}` +
+		`${st.responses} 'response 0x12' lines from S1's start to the end of that run; ${rec}${st.after?.stderr?.trim() ? `; stderr: ${st.after.stderr.trim().split("\n").slice(-3).join(" | ")}` : ""}`);
+	const k = gs.kmscube ?? {}, fr = k.frames ?? [];
+	const kmsOk = k.newFrames >= 30 && fr.length === 3 && fr.every((f) => f.drew && f.seq > k.seqAtStart && f.differFromReadback === 0 && f.colours > 16) && k.responses === 0;
+	report("S2 a new kmscube in the restored machine", kmsOk, `${k.newFrames} frames on the canvas (the first ${fix(k.firstMs)} ms, the 30th ${fix(k.newFramesMs)} ms after its start; seq at its start ${k.seqAtStart}); ` +
+		`${fr.map((f) => `frame ${f.seq} ${f.size}: checksum ${f.checksum} (${f.colours} colours), ${f.differFromReadback} pixels differ from the readback`).join("; ") || "no frames sampled"}; ` +
+		`${k.responses} 'response 0x12' lines; kmscube: ${(k.log ?? "").trim().split("\n").slice(-2).join(" | ")}`);
 }
 
 function skipped(step) {

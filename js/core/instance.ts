@@ -31,7 +31,7 @@ import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
 import { buildNet, isNetSpec, startTailscale, type DeviceRegistry, type DiskSpec, type NetSpec, type SkippedDisk } from "./devices.ts";
 import { openDisks, type DistroInfo, type DistroSource } from "./distro.ts";
 import { ConsoleOutput } from "./output.ts";
-import { snapshotCpuMismatch, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
+import { GpuRestoreError, snapshotCpuMismatch, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
 import type { WorkerEndpoint } from "./worker-protocol.ts";
 import type { KernelTransport } from "./worker-shared.ts";
 
@@ -72,7 +72,12 @@ export interface CreateKernelOptions {
 	 * it are opened again by path (a file gone meanwhile answers ESTALE);
 	 * nothing of their files is in the snapshot. Other `mounts` are
 	 * mounted as at boot. `cpus` defaults to the snapshot's CPU count, and
-	 * another count rejects (every task resumes on the CPU it ran on).
+	 * another count rejects (every task resumes on the CPU it ran on). A
+	 * snapshot with GPU state (`gpu` bytes: a GPU snapshot session's) needs
+	 * `gpu` and `gl: { snapshots: true }`; its renderer state is put back
+	 * before the guest runs, and if the renderer refuses it createKernel
+	 * rejects with that GpuRestoreError (not a BootError) and nothing is
+	 * left running: boot fresh then, the renderer may be half restored.
 	 */
 	restore?: KernelSnapshot;
 	/**
@@ -367,7 +372,9 @@ export interface CreateKernelOptions {
 	 * (Debian: Mesa from apt). true, or options. Needs vsock and WebGL2:
 	 * where there is none (Node) it is ignored with a log line, unless
 	 * `renderer` gives one. With `gpu` the same renderer gives the virtio-gpu
-	 * device 3D (see gpu). Default false.
+	 * device 3D (see gpu), and `gl: { snapshots: true }` lets snapshot()
+	 * keep the GL programs' state (GlOptions.snapshots; a snapshot with GPU
+	 * state restores only so). Default false.
 	 */
 	gl?: GlOption;
 	/**
@@ -1121,7 +1128,10 @@ export class KernelInstance implements KernelHandle {
 	 * the snapshot while the kernel waits at that point, and the kernel
 	 * stops only once it succeeded (with `hold`, or waits on there until
 	 * told to stop or go on); if it fails the guest goes on
-	 * (SnapshotOptions, SnapshotCommitError).
+	 * (SnapshotOptions, SnapshotCommitError). With `gl: { snapshots: true }`
+	 * and `gpu` the GL programs' 3D state is kept too (`gpu`,
+	 * GlOptions.snapshots); a renderer that cannot save then rejects it
+	 * with the reason, and the guest goes on.
 	 */
 	snapshot(opts: SnapshotOptions = {}): Promise<KernelSnapshot> {
 		const why = this.#mounts.snapshotBlocker();
@@ -1485,6 +1495,8 @@ export async function bootLocalKernel(
 	} catch (e) {
 		const err = e as Error;
 		instance.stop({ code: 1, reason: err.message });
+		// A refused renderer restore as it is: the caller boots fresh (its renderer may be half restored).
+		if (e instanceof GpuRestoreError) throw e;
 		throw new BootError(err.name === "MemoryAllocationError" ? "memory" : "boot", err.message, { cause: e });
 	} finally {
 		if (onAbort) signal!.removeEventListener("abort", onAbort);

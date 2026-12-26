@@ -54,8 +54,20 @@
 // renderer sees them in order. If it cannot load, everything 3D is
 // answered ERR_UNSPEC (the driver then caches a zeroed capset; gl.md, The
 // DRM path, for what Mesa makes of that).
+//
+// Snapshots: a snapshot is refused while the renderer holds guest state
+// (blocker()), unless the session is a GPU snapshot session (`snapshots`
+// on both halves). Then the device side keeps each context's and 3D
+// resource's create command as the guest sent it, the attachments, the
+// backing and the scanout (VirglDeviceState, saved in
+// DeviceSnapshots.gpu.virgl), the module gives a fixed capset profile, and
+// the renderer saves its guest state as a KWGPU1 blob (GpuRenderer.save()).
+// A restore makes the contexts and resources again through the link, empty,
+// and the renderer fills them from the blob (restoreState(),
+// GpuRenderer.restore()). gl.md, Snapshots with live GL state.
 
-import { FORMATS, GPU_CMD, GPU_RESP, VIRTIO_GPU_F_VIRGL, type GpuBackend, type GpuBackendContext } from "./virtio-gpu.ts";
+import { GpuRestoreError } from "./snapshot.ts";
+import { FORMATS, GPU_CMD, GPU_RESP, GPU_SAVE_WAIT_MS, VIRTIO_GPU_F_VIRGL, type GpuBackend, type GpuBackendContext } from "./virtio-gpu.ts";
 import type { VirtqBuffer } from "./virtio.ts";
 import type { DisplayFrame } from "./display.ts";
 
@@ -117,6 +129,30 @@ export interface GpuLink {
 	reset(): void;
 	/** A buffer for a TRANSFER_TO_HOST_3D's packed bytes, used by the next call() (inline: the module's heap). */
 	buffer?(n: number): Uint8Array;
+	/** GpuRenderer.save(), after the commands sent before it. */
+	save?(): Promise<Uint8Array>;
+	/** GpuRenderer.restore(), after the commands sent before it. */
+	restore?(blob: Uint8Array): Promise<void>;
+}
+
+/**
+ * A GPU snapshot session's device side (VirglGpuBackend.saveState(), in
+ * DeviceSnapshots.gpu.virgl): what makes the guest's contexts and 3D
+ * resources again, empty, in a new renderer, for the renderer's blob to
+ * fill. Commands are kept whole, as the guest sent them, in base64.
+ * `refused` (only when true): the renderer refused the create, so the
+ * renderer has nothing of it while the guest keeps the id; a restore
+ * keeps the record and makes nothing, so the guest's later commands on it
+ * fail as they did before the snapshot.
+ */
+export interface VirglDeviceState {
+	v: 1;
+	/** Ascending by id. `create`: the whole CTX_CREATE; `attached`: its 3D resources, ascending; `submitted`: it ran command buffers. */
+	contexts: Array<{ id: number; create: string; attached: number[]; submitted: boolean; refused?: true }>;
+	/** Ascending by id. `create`: the whole RESOURCE_CREATE_3D; `backing`: the guest pages attached, or null. */
+	resources: Array<{ id: number; create: string; backing: Array<[addr: number, len: number]> | null; refused?: true }>;
+	/** The last SET_SCANOUT sent to the renderer, while a resource is on it, else null. */
+	scanout: string | null;
 }
 
 /** A 3D resource as the device side keeps it. */
@@ -128,7 +164,47 @@ interface Resource3d {
 	/** The guest pages behind it (ATTACH_BACKING), with each entry's start offset. */
 	backing: VirtqBuffer[] | null;
 	starts: number[];
+	/** Its RESOURCE_CREATE_3D (snapshot sessions; else null). */
+	create: Uint8Array | null;
+	/** Snapshot sessions: the renderer refused the create (VirglDeviceState's `refused`). */
+	refused?: boolean;
 }
+
+/** What VirglGpuBackend.restoreState() makes again, checked and decoded. */
+interface RestorePlan {
+	contexts: Array<{ id: number; create: Uint8Array; attached: number[]; submitted: boolean; refused: boolean }>;
+	resources: Array<{ id: number; create: Uint8Array; backing: VirtqBuffer[] | null; refused: boolean }>;
+	scanout: Uint8Array | null;
+}
+
+function b64(b: Uint8Array): string {
+	let s = "";
+	for (const x of b) s += String.fromCharCode(x);
+	return btoa(s);
+}
+
+/** A command saved in base64, at least `min` bytes and of `type`. */
+function unb64(s: unknown, type: number, min: number, what: string): Uint8Array {
+	let t = "";
+	try {
+		if (typeof s === "string") t = atob(s);
+	} catch {}
+	const b = new Uint8Array(t.length);
+	for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i);
+	if (b.length < min || new DataView(b.buffer).getUint32(0, true) !== type) throw new Error(`${what}: its saved command is not one`);
+	return b;
+}
+
+/** A copy of a command without the fence flag: its fence id means nothing to a new renderer. */
+function unfenced(c: Uint8Array): Uint8Array {
+	const b = c.slice();
+	const dv = new DataView(b.buffer);
+	dv.setUint32(4, dv.getUint32(4, true) & ~FLAG_FENCE, true);
+	return b;
+}
+
+const restoreError = (e: unknown) => (e instanceof GpuRestoreError ? e : new GpuRestoreError((e as Error)?.message ?? String(e), { cause: e }));
+const isId = (x: unknown): x is number => Number.isInteger(x) && (x as number) > 0 && (x as number) <= 0xffffffff;
 
 /** A transfer's rows: where each packed row comes from in the backing. */
 interface Packing {
@@ -199,6 +275,8 @@ export class VirglGpuBackend implements GpuBackend {
 	#log: (msg: string) => void;
 	#init: GpuInit | null = null;
 	#failed = false;
+	/** Why there is no renderer (#failed): its load's error, or the restore's. */
+	#failure = "";
 	/** link.start() was called: the guest has used 3D. */
 	#started = false;
 	/** The last command sent to the renderer that had to wait for its init: later sends go after it. */
@@ -215,13 +293,32 @@ export class VirglGpuBackend implements GpuBackend {
 	#pending = new Map<number, Uint8Array>();
 	/** Contexts that submitted commands: they hold objects in the renderer (blocker()). */
 	#submitted = new Set<number>();
+	/** A GPU snapshot session (opts.snapshots): the records below are kept, for saveState(). */
+	#snapshots: boolean;
+	/** Each context made in the renderer: its CTX_CREATE as the renderer got it, and its attached 3D resources. */
+	#creates = new Map<number, Uint8Array>();
+	#attached = new Map<number, Set<number>>();
+	/** Contexts whose CTX_CREATE the renderer refused (snapshot sessions). */
+	#refusedContexts = new Set<number>();
+	/** The renderer's answers to creates still to come (snapshot sessions; #sendCreate). */
+	#asking = new Set<Promise<unknown>>();
+	/** The last SET_SCANOUT the renderer got, while a resource is on it. */
+	#scanout: Uint8Array | null = null;
 
-	constructor(link: GpuLink, log: (msg: string) => void = () => {}) {
+	/**
+	 * `snapshots`: a GPU snapshot session (the renderer's too,
+	 * GpuRendererOptions.snapshots): blocker() leaves contexts and resources
+	 * to saveState(), which the renderer's save refuses when it cannot keep
+	 * them. Without it no record is kept, and saveState() gives null.
+	 */
+	constructor(link: GpuLink, log: (msg: string) => void = () => {}, opts: { snapshots?: boolean } = {}) {
 		this.#link = link;
 		this.#log = log;
+		this.#snapshots = !!opts.snapshots;
 		link.init.then((i) => (this.#init = i), (e: unknown) => {
 			this.#failed = true;
-			log(`[virtio-gpu] no 3D renderer: ${(e as Error)?.message ?? e}; capsets and 3D commands fail, so the guest's Mesa gets no virgl screen (it falls back to software rendering)`);
+			this.#failure = `no 3D renderer: ${(e as Error)?.message ?? e}`;
+			log(`[virtio-gpu] ${this.#failure}; capsets and 3D commands fail, so the guest's Mesa gets no virgl screen (it falls back to software rendering)`);
 		});
 	}
 
@@ -230,11 +327,22 @@ export class VirglGpuBackend implements GpuBackend {
 		return r && r.target !== TARGET_BUFFER ? { width: r.width, height: r.height } : null;
 	}
 
+	/** A GPU snapshot session (the constructor's `snapshots`; GpuBackend.snapshots). */
+	get snapshots(): boolean {
+		return this.#snapshots;
+	}
+
 	reset(): void {
 		this.#resources.clear();
 		this.#contexts.clear();
 		this.#pending.clear();
 		this.#submitted.clear();
+		this.#creates.clear();
+		this.#attached.clear();
+		this.#refusedContexts.clear();
+		// what they would mark is gone; a save must not wait for answers that may never come
+		this.#asking.clear();
+		this.#scanout = null;
 		this.#tail = null;
 		this.#link.reset();
 	}
@@ -246,12 +354,15 @@ export class VirglGpuBackend implements GpuBackend {
 	 * attached (a compositor or relay that opened the render node and
 	 * imported buffers that are gone) is only its id in the renderer; the
 	 * guest's kernel keeps it across a restore, and the first command that
-	 * names it there makes it again (#adopt), as it was.
+	 * names it there makes it again (#adopt), as it was. A snapshot session
+	 * loses neither (saveState()), unless its renderer failed (to load, or
+	 * to restore): then there is nothing to save them with, so they block,
+	 * with the cause.
 	 */
 	blocker(): string {
-		if (this.#resources.size) return "virtio-gpu resources";
-		if (this.#submitted.size) return "virtio-gpu contexts";
-		return "";
+		if (this.#snapshots && !this.#failed) return "";
+		const held = this.#resources.size ? "virtio-gpu resources" : this.#submitted.size ? "virtio-gpu contexts" : "";
+		return held && this.#snapshots ? `${held} (a GPU snapshot session cannot save them: ${this.#failure})` : held;
 	}
 
 	/**
@@ -271,7 +382,53 @@ export class VirglGpuBackend implements GpuBackend {
 			b = hdr(GPU_CMD.CTX_CREATE, ctx);
 		}
 		this.#start();
-		void this.#send({ cmd: b }, false);
+		if (!this.#snapshots) {
+			void this.#send({ cmd: b }, false);
+			return;
+		}
+		this.#made(ctx, b);
+		void this.#sendCreate({ cmd: b }, false, this.#ctxRefused(ctx, b));
+	}
+
+	/** Snapshot sessions: a context is made in the renderer with `create` (one already made stays as it was, as in vrend). */
+	#made(id: number, create: Uint8Array): void {
+		if (!this.#creates.has(id)) this.#creates.set(id, create);
+		if (!this.#attached.has(id)) this.#attached.set(id, new Set());
+	}
+
+	/** Context `id`'s CTX_CREATE `create` was refused: noted while that create is its record (a second create of a context leaves the first). */
+	#ctxRefused(id: number, create: Uint8Array): () => void {
+		return () => {
+			if (this.#creates.get(id) === create) this.#refusedContexts.add(id);
+		};
+	}
+
+	/**
+	 * Send a CTX_CREATE or RESOURCE_CREATE_3D. In a snapshot session the
+	 * renderer's answer is heard even for an unfenced one (call(), the guest
+	 * still answered OK at once): `refused` notes a refusal, which
+	 * saveState() keeps, so that a restore does not make again what the
+	 * renderer never had.
+	 */
+	#sendCreate(req: GpuRequest, fenced: boolean, refused: () => void): Uint8Array | Promise<Uint8Array> {
+		if (!this.#snapshots) return this.#send(req, fenced);
+		const run = () => {
+			if (this.#failed) return resp(GPU_RESP.ERR_UNSPEC);
+			const heard = (x: GpuReply) => {
+				if (x.code) refused();
+				return resp(x.code || GPU_RESP.OK_NODATA);
+			};
+			const r = this.#link.call(req);
+			if (!(r instanceof Promise)) {
+				const a = heard(r);
+				return fenced ? a : resp(GPU_RESP.OK_NODATA);
+			}
+			const p = r.then(heard);
+			const asking: Promise<unknown> = p.catch(() => {}).finally(() => this.#asking.delete(asking));
+			this.#asking.add(asking);
+			return fenced ? p : resp(GPU_RESP.OK_NODATA);
+		};
+		return this.#tail ? this.#after(run) : run();
 	}
 
 	/**
@@ -285,6 +442,178 @@ export class VirglGpuBackend implements GpuBackend {
 		this.#started = true;
 		this.#link.start();
 		for (const id of [...this.#pending.keys()]) this.#adopt(id);
+	}
+
+	/**
+	 * A snapshot session's 3D state at the snapshot point (the guest
+	 * parked): the records and the renderer's blob (GpuLink.save(), which
+	 * rejects with the renderer's reason when it cannot save now). Null
+	 * without `snapshots`, and while the renderer was never loaded (it holds
+	 * nothing; contexts made before it are made again on first use, #adopt).
+	 * After the renderer failed (to load, or to restore) null only while the
+	 * guest holds nothing that blocker() names; else it rejects with that,
+	 * never a snapshot without what the guest holds.
+	 */
+	async saveState(): Promise<{ state: VirglDeviceState; blob: Uint8Array } | null> {
+		if (!this.#snapshots) return null;
+		if (this.#failed) {
+			const held = this.blocker();
+			if (held) throw new Error(`virtio-gpu: ${held}`);
+			return null;
+		}
+		if (!this.#started) return null;
+		if (!this.#link.save) throw new Error("virtio-gpu: the renderer link cannot save (no GpuLink.save)");
+		// Commands that waited for the renderer's init reach it first.
+		while (this.#tail) await this.#tail;
+		const blob = await this.#link.save();
+		// The answers to creates sent before the save (in order with it): what the renderer refused.
+		while (this.#asking.size) await Promise.all(this.#asking);
+		// The records, taken after the save: at the snapshot point the guest is parked and changes none meanwhile.
+		const ids = (m: Iterable<number>) => [...m].sort((a, b) => a - b);
+		const state: VirglDeviceState = {
+			v: 1,
+			contexts: ids(this.#contexts).map((id) => ({
+				id, create: b64(this.#creates.get(id) ?? hdr(GPU_CMD.CTX_CREATE, id)), attached: ids(this.#attached.get(id) ?? []), submitted: this.#submitted.has(id),
+				...(this.#refusedContexts.has(id) ? { refused: true as const } : {}),
+			})),
+			resources: ids(this.#resources.keys()).map((id) => {
+				const r = this.#resources.get(id)!;
+				if (!r.create) throw new Error(`virtio-gpu: resource ${id} has no create record`);
+				return { id, create: b64(r.create), backing: r.backing && r.backing.map((x): [number, number] => [x.addr, x.len]), ...(r.refused ? { refused: true as const } : {}) };
+			}),
+			scanout: this.#scanout && b64(this.#scanout),
+		};
+		return { state, blob };
+	}
+
+	/**
+	 * Put saveState()'s result back, into this device, new, before its guest
+	 * resumes: start the renderer, make each context (its saved CTX_CREATE),
+	 * each resource, each attachment and the scanout there, each answered
+	 * OK, then the renderer's blob (GpuLink.restore()). A context or
+	 * resource saved as refused keeps its record and is not made (nor
+	 * attached), as before the snapshot. The records are set first, so
+	 * guest commands that come meanwhile find what they name and go after
+	 * the restore (#after). Rejects with GpuRestoreError; the renderer may
+	 * then be half restored, so everything 3D fails from here (the caller
+	 * boots fresh).
+	 */
+	restoreState(state: VirglDeviceState, blob: Uint8Array | undefined, ctx: GpuBackendContext): Promise<void> {
+		let plan: RestorePlan;
+		try {
+			plan = this.#plan(state, blob, ctx);
+		} catch (e) {
+			return Promise.reject(restoreError(e));
+		}
+		for (const r of plan.resources) {
+			const dv = new DataView(r.create.buffer);
+			const starts: number[] = [];
+			let total = 0;
+			for (const b of r.backing ?? []) {
+				starts.push(total);
+				total += b.len;
+			}
+			this.#resources.set(r.id, {
+				target: dv.getUint32(HDR + 4, true), format: dv.getUint32(HDR + 8, true),
+				width: dv.getUint32(HDR + 16, true), height: dv.getUint32(HDR + 20, true), backing: r.backing, starts, create: r.create,
+				...(r.refused ? { refused: true } : {}),
+			});
+		}
+		for (const c of plan.contexts) {
+			this.#contexts.add(c.id);
+			this.#creates.set(c.id, c.create);
+			this.#attached.set(c.id, new Set(c.attached));
+			if (c.submitted) this.#submitted.add(c.id);
+			if (c.refused) this.#refusedContexts.add(c.id);
+		}
+		this.#scanout = plan.scanout;
+		this.#start();
+		return this.#after(async () => {
+			try {
+				await this.#replay(plan, blob!);
+			} catch (e) {
+				this.#failed = true;
+				this.#failure = `the restore failed: ${(e as Error)?.message ?? e}`;
+				this.#log(`[virtio-gpu] ${this.#failure}; 3D commands fail from here`);
+				throw restoreError(e);
+			}
+		});
+	}
+
+	/** restoreState()'s input, checked (a fresh device; ids, commands and backing as saveState() gives them) and decoded. */
+	#plan(state: VirglDeviceState, blob: Uint8Array | undefined, ctx: GpuBackendContext): RestorePlan {
+		if (!this.#snapshots) throw new Error("not a GPU snapshot session (VirglGpuBackend's snapshots option)");
+		if (!this.#link.restore) throw new Error("the renderer link cannot restore (no GpuLink.restore)");
+		if (this.#started || this.#resources.size || this.#contexts.size || this.#pending.size) throw new Error("the device is in use already");
+		if (state?.v !== 1 || !Array.isArray(state.contexts) || !Array.isArray(state.resources)) throw new Error("not a virtio-gpu 3D state of version 1");
+		if (!blob?.length) throw new Error("the snapshot has the device's 3D state but no renderer blob");
+		const size = ctx.memory().buffer.byteLength;
+		const resources: RestorePlan["resources"] = [], have = new Set<number>();
+		for (const r of state.resources) {
+			if (!isId(r?.id) || have.has(r.id)) throw new Error(`a resource id ${r?.id}`);
+			const create = unb64(r.create, GPU_CMD.RESOURCE_CREATE_3D, HDR + 44, `resource ${r.id}`);
+			if (new DataView(create.buffer).getUint32(HDR, true) !== r.id) throw new Error(`resource ${r.id}: its saved command makes another`);
+			let backing: VirtqBuffer[] | null = null;
+			if (r.backing !== null) {
+				if (!Array.isArray(r.backing)) throw new Error(`resource ${r.id}: its backing`);
+				backing = r.backing.map((e) => {
+					const [addr, len] = Array.isArray(e) ? e : [];
+					if (!Number.isInteger(addr) || !Number.isInteger(len) || addr! < 0 || len! < 0 || addr! + len! > size) throw new Error(`resource ${r.id}: backing outside the guest's memory`);
+					return { addr: addr!, len: len! };
+				});
+			}
+			if (r.refused !== undefined && r.refused !== true) throw new Error(`resource ${r.id}: its refused mark`);
+			have.add(r.id);
+			resources.push({ id: r.id, create, backing, refused: r.refused === true });
+		}
+		const contexts: RestorePlan["contexts"] = [], seen = new Set<number>();
+		for (const c of state.contexts) {
+			if (!isId(c?.id) || seen.has(c.id)) throw new Error(`a context id ${c?.id}`);
+			const create = unb64(c.create, GPU_CMD.CTX_CREATE, HDR + 8, `context ${c.id}`);
+			if (new DataView(create.buffer).getUint32(16, true) !== c.id) throw new Error(`context ${c.id}: its saved command makes another`);
+			if (!Array.isArray(c.attached) || c.attached.some((id) => !have.has(id))) throw new Error(`context ${c.id}: attached resources that are not saved`);
+			if (c.refused !== undefined && c.refused !== true) throw new Error(`context ${c.id}: its refused mark`);
+			seen.add(c.id);
+			contexts.push({ id: c.id, create, attached: [...new Set(c.attached)], submitted: !!c.submitted, refused: c.refused === true });
+		}
+		let scanout: Uint8Array | null = null;
+		if (state.scanout !== null) {
+			scanout = unb64(state.scanout, GPU_CMD.SET_SCANOUT, HDR + 24, "the scanout");
+			// What the guest's SET_SCANOUT passed (virtio-gpu.ts): scanout 0, a rectangle inside a texture. The renderer sizes its canvas to it.
+			const sv = new DataView(scanout.buffer), id = sv.getUint32(HDR + 20, true);
+			const res = resources.find((r) => r.id === id);
+			if (!res) throw new Error("the scanout: a resource that is not saved");
+			const cv = new DataView(res.create.buffer);
+			const [x, y, w, h] = [0, 4, 8, 12].map((o) => sv.getUint32(HDR + o, true)) as [number, number, number, number];
+			if (sv.getUint32(HDR + 16, true) !== 0 || cv.getUint32(HDR + 4, true) === TARGET_BUFFER || !w || !h ||
+				x + w > cv.getUint32(HDR + 16, true) || y + h > cv.getUint32(HDR + 20, true))
+				throw new Error(`the scanout: ${w}x${h} at (${x}, ${y}) is not inside resource ${id}'s texture`);
+		}
+		return { contexts, resources, scanout };
+	}
+
+	/**
+	 * restoreState()'s calls to the renderer, in order: each must be
+	 * answered OK, but none is sent for what the renderer refused before
+	 * the snapshot (the blob has nothing of it either).
+	 */
+	async #replay(plan: RestorePlan, blob: Uint8Array): Promise<void> {
+		// The load's error: the reason a restore is refused (a profile refused, no WebGL2 ...).
+		if (this.#failed || !this.#init) throw new Error(this.#failure || "no 3D renderer");
+		const call = async (what: string, cmd: Uint8Array) => {
+			const r = await this.#link.call({ cmd });
+			if (r.code) throw new Error(`${what}: 0x${r.code.toString(16)} from the renderer`);
+		};
+		const refused = new Set(plan.resources.filter((r) => r.refused).map((r) => r.id));
+		for (const c of plan.contexts) if (!c.refused) await call(`CTX_CREATE of context ${c.id}`, unfenced(c.create));
+		for (const r of plan.resources) if (!r.refused) await call(`RESOURCE_CREATE_3D of resource ${r.id}`, unfenced(r.create));
+		for (const c of plan.contexts) {
+			if (c.refused) continue;
+			for (const id of c.attached)
+				if (!refused.has(id)) await call(`CTX_ATTACH_RESOURCE of resource ${id} to context ${c.id}`, hdr(GPU_CMD.CTX_ATTACH_RESOURCE, c.id, id));
+		}
+		if (plan.scanout) await call("SET_SCANOUT", unfenced(plan.scanout));
+		await this.#link.restore!(blob);
 	}
 
 	command(cmd: Uint8Array, ctx: GpuBackendContext): Uint8Array | null | Promise<Uint8Array | null> {
@@ -323,16 +652,25 @@ export class VirglGpuBackend implements GpuBackend {
 				need(44);
 				const id = dv.getUint32(HDR, true);
 				if (!id || this.#resources.has(id)) return resp(GPU_RESP.ERR_INVALID_RESOURCE_ID);
-				this.#resources.set(id, {
+				const res: Resource3d = {
 					target: dv.getUint32(HDR + 4, true), format: dv.getUint32(HDR + 8, true),
 					width: dv.getUint32(HDR + 16, true), height: dv.getUint32(HDR + 20, true), backing: null, starts: [],
-				});
+					create: this.#snapshots ? cmd.slice() : null,
+				};
+				this.#resources.set(id, res);
 				this.#start();
-				return this.#send({ cmd }, fenced);
+				// The guest's kernel keeps the id whatever the renderer answers (it logs "response 0x1200").
+				return this.#sendCreate({ cmd }, fenced, () => (res.refused = true));
 			}
 			case GPU_CMD.RESOURCE_UNREF: {
 				need(8);
-				if (!this.#resources.delete(dv.getUint32(HDR, true))) return resp(GPU_RESP.ERR_INVALID_RESOURCE_ID);
+				const id = dv.getUint32(HDR, true);
+				if (!this.#resources.delete(id)) return resp(GPU_RESP.ERR_INVALID_RESOURCE_ID);
+				if (this.#snapshots) {
+					// As vrend: detached from every context, and off the scanout.
+					for (const s of this.#attached.values()) s.delete(id);
+					if (this.#scanout && new DataView(this.#scanout.buffer).getUint32(HDR + 20, true) === id) this.#scanout = null;
+				}
 				return this.#send({ cmd }, fenced);
 			}
 			case GPU_CMD.RESOURCE_ATTACH_BACKING: {
@@ -384,11 +722,17 @@ export class VirglGpuBackend implements GpuBackend {
 					return resp(GPU_RESP.OK_NODATA);
 				}
 				this.#contexts.add(id);
-				return this.#send({ cmd }, fenced);
+				if (!this.#snapshots) return this.#send({ cmd }, fenced);
+				const create = cmd.slice();
+				this.#made(id, create);
+				return this.#sendCreate({ cmd }, fenced, this.#ctxRefused(id, create));
 			}
 			case GPU_CMD.CTX_DESTROY: {
 				const id = dv.getUint32(16, true);
 				this.#submitted.delete(id);
+				this.#creates.delete(id);
+				this.#attached.delete(id);
+				this.#refusedContexts.delete(id);
 				// Not made in the renderer (held, or from before a restore and not used since): nothing to tell it.
 				if (this.#pending.delete(id) || !this.#contexts.delete(id)) return resp(GPU_RESP.OK_NODATA);
 				return this.#send({ cmd }, fenced);
@@ -398,6 +742,11 @@ export class VirglGpuBackend implements GpuBackend {
 				// A 2D resource (a dumb buffer): the renderer has none of that id, nothing to attach.
 				if (!this.#resources.has(dv.getUint32(HDR, true))) return resp(GPU_RESP.OK_NODATA);
 				this.#adopt(dv.getUint32(16, true));
+				if (this.#snapshots) {
+					const s = this.#attached.get(dv.getUint32(16, true));
+					if (type === GPU_CMD.CTX_ATTACH_RESOURCE) s?.add(dv.getUint32(HDR, true));
+					else s?.delete(dv.getUint32(HDR, true));
+				}
 				return this.#send({ cmd }, fenced);
 			case GPU_CMD.SUBMIT_3D:
 				this.#submitted.add(dv.getUint32(16, true));
@@ -409,6 +758,8 @@ export class VirglGpuBackend implements GpuBackend {
 				// Before any 3D use the renderer has no scanout (a 2D client turning
 				// its scanout off): nothing to tell, and no reason to load it.
 				if (!this.#started) return resp(GPU_RESP.OK_NODATA);
+				if (this.#snapshots && type === GPU_CMD.SET_SCANOUT && cmd.length >= HDR + 24)
+					this.#scanout = dv.getUint32(HDR + 20, true) && dv.getUint32(HDR + 8, true) && dv.getUint32(HDR + 12, true) ? cmd.slice() : null;
 				return this.#send({ cmd }, fenced);
 			default:
 				// Blobs, UUIDs, 2D commands on a 3D resource: not offered.
@@ -577,12 +928,28 @@ export interface VirglGpuApi {
 	blit?(res: number, x: number, y: number, w: number, h: number, flags?: number): number;
 	present(res: number, x: number, y: number, w: number, h: number): number;
 	read(res: number, x: number, y: number, w: number, h: number, bpp?: number): Uint8Array | null;
+	/**
+	 * Snapshot sessions (gl.md, Snapshots with live GL state), absent in a
+	 * module from before them. The codes are Linux's errno numbers (0, or
+	 * negative: -16 EBUSY, -5 EIO ...), the cause on stderr.
+	 */
+	setProfile?(id: number): number;
+	buildId?(): string;
+	save?(): { code: number; data?: Uint8Array };
+	restore?(blob: Uint8Array): number;
+	snapStats?(): { saved: number; cleared: number; contentBytes: number; journalBytes: number };
 }
 
 /** What GpuRenderer runs on: the module's helpers and its WebGL2 context (an OffscreenCanvas). */
 export interface GpuRendererCore {
 	gpu: VirglGpuApi;
 	gl: WebGL2RenderingContext;
+	/**
+	 * Called with each line the module prints to stderr (gl.ts sets the
+	 * module's printErr up so), while GpuRenderer sets it: the cause of a
+	 * snapshot save's or restore's failure, for its error.
+	 */
+	stderr?: ((line: string) => void) | null;
 }
 
 /** A resource's texture in the renderer's WebGL2 context (GpuRenderer.texture()). */
@@ -671,6 +1038,13 @@ export interface GpuRendererStats {
 	/** WebGL2 contexts lost so far, and new renderers made after a loss. */
 	losses: number;
 	renewals: number;
+	/**
+	 * A snapshot session's last save() or restore() that succeeded: the
+	 * module's counts (resources saved with their content and CLEARED, the
+	 * content and replay bytes; gl.md, Save and restore), how long the last
+	 * save() took from its call (waits included) and the module's restore.
+	 */
+	snapshot?: { saved: number; cleared: number; contentBytes: number; journalBytes: number; saveMs: number; restoreMs: number };
 }
 
 export interface GpuRendererOptions {
@@ -690,10 +1064,83 @@ export interface GpuRendererOptions {
 	 * loss is final: every 3D command fails from then on.
 	 */
 	renew?: () => Promise<GpuRendererCore>;
+	/**
+	 * A GPU snapshot session (the device side's too, VirglGpuBackend):
+	 * each module instance gives the capset profile of snapshot sessions
+	 * (gpu.setProfile(1), before its capsets; a module that cannot gives no
+	 * renderer), so that save() and restore() work.
+	 */
+	snapshots?: boolean;
 }
 
 /** After a renewal failed, the next new GL context tries again only this much later (ms). */
 const RENEW_RETRY_MS = 1000;
+
+/** How long save() waits for queued commands, fences and a busy module (ms; the kernel's snapshot point bounds its wait by it). */
+const SAVE_WAIT_MS = GPU_SAVE_WAIT_MS;
+
+/** kw_vgpu_set_profile()'s profile of snapshot sessions (KW_VGPU_PROFILE_WEBGL2_V1). */
+const PROFILE_WEBGL2_V1 = 1;
+
+/** The snapshot functions' codes (kw_virgl.h, KW_VGPU_E*): the name, and what a save and a restore mean by it when the module printed no reason. */
+const SNAP_CODES: Record<number, [name: string, save: string, restore: string]> = {
+	[-5]: ["EIO", "a context in error, the WebGL context lost, or a readback failed", "a context or resource missing or extra, an upload, a replay or a check failed"],
+	[-12]: ["ENOMEM", "out of memory", "out of memory"],
+	[-16]: ["EBUSY", "busy: a query active or its result to come, stream-out targets set, or a vtest client open", "busy"],
+	[-19]: ["ENODEV", "no renderer", "no renderer"],
+	[-22]: ["EINVAL", "invalid", "not a KWGPU1 blob, or a malformed one"],
+	[-95]: ["ENOTSUP", "a resource it cannot save exactly, or no capset profile", "another capset profile, or capsets this renderer does not cover"],
+	[-116]: ["ESTALE", "stale", "a blob of another renderer build"],
+};
+
+/** A snapshot function's failure: the module's reason (its stderr lines, the last three) and the code. */
+function snapReason(op: "save" | "restore", code: number, lines: string[]): string {
+	const c = SNAP_CODES[code];
+	const why = lines.map((l) => l.replace(/^kw_virgl: (save: |restore: )?/, "")).slice(-3).join("; ") || (c ? c[op === "save" ? 1 : 2] : "an unknown error");
+	return `${why} (${code}${c ? ` ${c[0]}` : ""})`;
+}
+
+/** A later task (WebGL gives fences and query results between tasks): messages for the first rounds, then 1 ms timeouts. */
+function nextTask(round: number): Promise<void> {
+	return new Promise((resolve) => {
+		if (round >= 16 || typeof MessageChannel !== "function") {
+			setTimeout(resolve, 1);
+			return;
+		}
+		const ch = new MessageChannel();
+		ch.port1.onmessage = () => {
+			ch.port1.close();
+			resolve();
+		};
+		ch.port2.postMessage(0);
+	});
+}
+
+/**
+ * The contexts of a KWGPU1 blob that have a replay stream (they hold
+ * objects once restored), or null if its context table does not read
+ * (gl.md, Save and restore: the blob).
+ */
+function replayed(blob: Uint8Array): number[] | null {
+	if (blob.length < 96) return null;
+	const dv = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
+	const ids: number[] = [];
+	let at = dv.getUint32(64, true);
+	for (let n = dv.getUint32(68, true); n > 0; n--) {
+		if (at + 12 > blob.length) return null;
+		const id = dv.getUint32(at, true), words = dv.getUint32(at + 8, true);
+		if (words) ids.push(id);
+		at += 12 + 4 * dv.getUint32(at + 4, true) + 4 * words;
+	}
+	return at <= blob.length ? ids : null;
+}
+
+/** A snapshot session's capset profile, on a core before its first capset; throws why not. */
+function setProfile(c: GpuRendererCore): void {
+	if (!c.gpu.setProfile) throw new Error("the renderer module has no snapshot sessions (no gpu.setProfile: a module from before them)");
+	const r = c.gpu.setProfile(PROFILE_WEBGL2_V1);
+	if (r) throw new Error(`the renderer refused the capset profile of snapshot sessions: ${r === -16 ? "too late, it gave a capset or made a context already" : r === -22 ? "no such profile" : "error"} (${r})`);
+}
 
 /** The current scanout and its latest frame (GpuRenderer.scanout). */
 export interface GpuScanout {
@@ -773,6 +1220,12 @@ export class GpuRenderer {
 	#polling = false;
 	#rounds = 0;
 	#wake: MessagePort | null = null;
+	/** GpuRendererOptions.snapshots. */
+	#snapshots: boolean;
+	/** restore() was asked: a second one is refused (a failed one leaves the module half restored). */
+	#restoring = false;
+	/** dispose() was called: a context's loss is not listened for. */
+	#disposed = false;
 
 	/**
 	 * `load` gives the module's helpers and its WebGL2 context: called once,
@@ -784,8 +1237,11 @@ export class GpuRenderer {
 		this.#renew = opts.renew;
 		this.#strict = !!opts.strictWaits;
 		this.#log = opts.log ?? (() => {});
+		this.#snapshots = !!opts.snapshots;
 		const core = new Promise<GpuRendererCore>((resolve, reject) => (this.#settle = { resolve, reject }));
 		this.init = core.then((c) => {
+			// Before the first capset: the guest's are the profile's.
+			if (this.#snapshots) setProfile(c);
 			const capsets: GpuInit["capsets"] = [];
 			for (const { id, version, size } of VIRGL_CAPSETS) {
 				const cs = c.gpu.capset(id);
@@ -836,6 +1292,11 @@ export class GpuRenderer {
 		return this.#started;
 	}
 
+	/** A GPU snapshot session's renderer (GpuRendererOptions.snapshots). */
+	get snapshots(): boolean {
+		return this.#snapshots;
+	}
+
 	/** Run a command and answer (after the commands before it). */
 	call(req: GpuRequest): GpuReply | Promise<GpuReply> {
 		this.start();
@@ -880,6 +1341,143 @@ export class GpuRenderer {
 		}
 		this.#resources.clear();
 		this.#contexts.clear();
+	}
+
+	/**
+	 * The machine does not start after all (dropGl()): reset(), and no
+	 * longer hear the WebGL2 context's loss, of the current core or of one
+	 * still loading. Its loader lets the context go on purpose
+	 * (GlLoader.release()), which is no loss to report or count.
+	 */
+	dispose(): void {
+		this.#disposed = true;
+		this.#listening?.abort();
+		this.#listening = null;
+		this.reset();
+	}
+
+	/**
+	 * A snapshot session's renderer state (GpuRendererOptions.snapshots) as
+	 * a KWGPU1 blob, at the snapshot point (the guest parked): taken once
+	 * the queued commands have run, no fenced answer is held and a fence put
+	 * after them has retired (one still outstanding would never retire in a
+	 * restored renderer), within `waitMs`. The module's -16 (EBUSY; a query
+	 * result that WebGL gives from a later task clears so) is asked again
+	 * from a later task within the same wait. Rejects with the module's
+	 * reason (its stderr line) and code: at once for any other code. Every
+	 * rejection is an Error "gpu save: <reason>", a module call that throws
+	 * (an abort, out of memory) included.
+	 */
+	async save(waitMs = SAVE_WAIT_MS): Promise<Uint8Array> {
+		try {
+			return await this.#save(waitMs);
+		} catch (e) {
+			throw new Error(`gpu save: ${(e as Error)?.message ?? e}`, { cause: e });
+		}
+	}
+
+	async #save(waitMs: number): Promise<Uint8Array> {
+		const t0 = performance.now();
+		if (!this.#started) throw new Error("no renderer (the guest has not used 3D)");
+		const c = await this.#snapCore();
+		let seq: number | null = null;
+		for (let round = 0; ; round++) {
+			const why = this.#snapLive(c);
+			if (why) throw new Error(why);
+			const late = performance.now() - t0 >= waitMs;
+			if (!this.#queue && seq === null) seq = c.gpu.fence();
+			const busy = this.#queue ? "the renderer is still being made" : this.#waits.length ? `${this.#waits.length} fenced answers still wait for the GPU`
+				: !this.#done(seq!) ? "a fence is still outstanding (the GPU is not done)" : "";
+			if (busy) {
+				if (late) throw new Error(`${busy} after ${waitMs} ms`);
+			} else {
+				const { result: r, lines } = this.#printed(c, () => c.gpu.save!());
+				if (!r.code && r.data) {
+					this.#snapStats(c, { saveMs: performance.now() - t0 });
+					return r.data;
+				}
+				if (r.code !== -16 || late) throw new Error(snapReason("save", r.code, lines));
+			}
+			await nextTask(round);
+		}
+	}
+
+	/**
+	 * Put a save() blob back into this renderer, a new one whose contexts
+	 * and resources the device side made again, empty, with the same
+	 * commands (VirglGpuBackend.restoreState()). Rejects with
+	 * GpuRestoreError, the module's reason in it. A restore that fails after
+	 * the module's checks leaves the renderer half restored, so restore() is
+	 * asked once per renderer: after a failure the caller ends this instance
+	 * and boots fresh. Then the scanout is presented again (the guest may
+	 * not flush it for a long time). Every rejection is a GpuRestoreError,
+	 * a module call that throws (an abort, out of memory) included, its
+	 * message the reason.
+	 */
+	async restore(blob: Uint8Array): Promise<void> {
+		try {
+			await this.#restore(blob);
+		} catch (e) {
+			throw restoreError(e);
+		}
+	}
+
+	async #restore(blob: Uint8Array): Promise<void> {
+		this.start();
+		const c = await this.#snapCore();
+		const why = this.#snapLive(c) || (this.#restoring ? "this renderer was asked to restore already (a failed restore leaves it half restored: boot fresh)" : this.#queue ? "the renderer is still being made" : "");
+		if (why) throw new Error(why);
+		this.#restoring = true;
+		const t0 = performance.now();
+		const { result: code, lines } = this.#printed(c, () => c.gpu.restore!(blob));
+		if (code) throw new Error(snapReason("restore", code, lines));
+		this.#snapStats(c, { restoreMs: performance.now() - t0 });
+		// Contexts with a replay stream hold objects now: after a loss they are stale, not made again (#loseContext).
+		for (const id of replayed(blob) ?? this.#contexts) if (this.#contexts.has(id)) this.#submitted.add(id);
+		if (this.#scanout) this.#present();
+	}
+
+	/** The core for save() and restore(), once up; throws why there is none. */
+	async #snapCore(): Promise<GpuRendererCore> {
+		try {
+			await this.init;
+		} catch (e) {
+			throw new Error(`no renderer: ${(e as Error)?.message ?? e}`);
+		}
+		const c = this.#core!;
+		if (!this.#snapshots) throw new Error("not a GPU snapshot session (GpuRendererOptions.snapshots)");
+		if (!c.gpu.save || !c.gpu.restore) throw new Error("the renderer module has no snapshot functions (a module from before them)");
+		return c;
+	}
+
+	/** Why `c` cannot save or restore now, or "". */
+	#snapLive(c: GpuRendererCore): string {
+		if (!this.#lost && c.gl.isContextLost()) this.#loseContext();
+		if (this.#lost) return "the WebGL2 context was lost";
+		if (this.#core !== c) return "a new renderer was made after a lost WebGL2 context";
+		if (this.#staleContexts.size || this.#staleResources.size)
+			return `the guest still holds ${this.#staleContexts.size} contexts and ${this.#staleResources.size} resources of a lost WebGL2 context (their programs must end first)`;
+		return "";
+	}
+
+	/** Run one of the module's snapshot functions, with the lines it prints to stderr meanwhile (a failure's reason). */
+	#printed<T>(c: GpuRendererCore, f: () => T): { result: T; lines: string[] } {
+		const lines: string[] = [], was = c.stderr;
+		c.stderr = (s) => lines.push(s);
+		try {
+			return { result: f(), lines };
+		} finally {
+			c.stderr = was;
+		}
+	}
+
+	#snapStats(c: GpuRendererCore, ms: { saveMs?: number; restoreMs?: number }): void {
+		const s = c.gpu.snapStats?.() ?? { saved: 0, cleared: 0, contentBytes: 0, journalBytes: 0 };
+		const was = this.stats.snapshot;
+		this.stats.snapshot = {
+			saved: s.saved, cleared: s.cleared, contentBytes: s.contentBytes, journalBytes: s.journalBytes,
+			saveMs: ms.saveMs ?? was?.saveMs ?? 0, restoreMs: ms.restoreMs ?? was?.restoreMs ?? 0,
+		};
 	}
 
 	/** The scanout (a 3D resource on it) and how many frames it got, or null. */
@@ -1209,11 +1807,13 @@ export class GpuRenderer {
 		return { code };
 	}
 
-	/** A core is the current one: listen for its context's loss. */
+	/** A core is the current one: listen for its context's loss (not after dispose()). */
 	#attach(c: GpuRendererCore): void {
 		this.#core = c;
 		this.#glErrorsSeen = c.gpu.glErrors?.() ?? 0;
 		this.#listening?.abort();
+		this.#listening = null;
+		if (this.#disposed) return;
 		const ac = new AbortController();
 		this.#listening = ac;
 		// The browser may drop the context (memory pressure, a GPU reset, a GPU
@@ -1342,6 +1942,13 @@ export class GpuRenderer {
 	/** The new renderer is up: make the idle contexts again, and run what queued. */
 	#renewed(c: GpuRendererCore): void {
 		if (c === this.#core || c.gl.isContextLost()) return this.#renewFailed(new Error("the new WebGL2 context is lost too"));
+		if (this.#snapshots) {
+			try {
+				setProfile(c);
+			} catch (e) {
+				return this.#renewFailed(e);
+			}
+		}
 		for (const { id, version, data } of this.#capsets) {
 			const cs = c.gpu.capset(id);
 			if (!cs || cs.version !== version || cs.data.length !== data.length) return this.#renewFailed(new Error(`the new renderer's capset ${id} differs in version or size from the one the guest has`));
@@ -1458,5 +2065,7 @@ export function inlineGpuLink(r: GpuRenderer): GpuLink {
 		post: (req) => r.post(req),
 		reset: () => r.reset(),
 		buffer: (n) => r.buffer(n),
+		save: () => r.save(),
+		restore: (blob) => r.restore(blob),
 	};
 }
