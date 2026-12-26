@@ -2839,6 +2839,18 @@ console.log(r.stdout + r.stderr);
 			assert.equal((await k.vm.exec("cat", ["/mnt/m/m.txt"])).stdout, "memory\n");
 			await m.unmount();
 		});
+
+		test("kwbox vsock connect", async (t) => {
+			const got: string[] = [];
+			const l = k.vm.vsock!.listen(5000, async (c) => {
+				got.push(await new Response(c.readable).text().catch((e: Error) => e.message));
+				await c.writable.close().catch(() => {});
+			});
+			t.after(() => l.close());
+			const r = await parked(5000, () => k.vm.exec("sh", ["-c", "echo over | kwbox vsock connect 5000"]));
+			assert.deepEqual(r, { stdout: "", stderr: "", exitCode: 0, signal: null });
+			assert.equal(got.at(-1), "over\n");
+		});
 	});
 
 	// A distro root (guest/distro/alpine, the kw layer of guest/base/rootfs on top): what only a full userland has.
