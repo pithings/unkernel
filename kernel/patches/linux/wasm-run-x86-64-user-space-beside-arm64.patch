@@ -102,17 +102,17 @@ Co-developed-by: JeremySu0818 <xinghong.su0818@gmail.com>
  arch/wasm/kernel/syscalls/Makefile           |  40 +
  arch/wasm/kernel/syscalls/syscall_32.tbl     | 480 ++++++++++++
  arch/wasm/kernel/syscalls/syscall_x86_64.tbl | 396 ++++++++++
- arch/wasm/kernel/traps.c                     | 398 +++++++++-
+ arch/wasm/kernel/traps.c                     | 395 +++++++++-
  arch/wasm/kernel/x86_cpu.c                   | 302 ++++++++
  arch/wasm/kernel/x86_fpu.c                   | 138 ++++
  arch/wasm/kernel/x86_ptrace.c                | 638 ++++++++++++++++
  arch/wasm/kernel/x86_signal.c                | 734 +++++++++++++++++++
  arch/wasm/kernel/x86_sys.c                   | 665 +++++++++++++++++
  arch/wasm/kernel/x86_syscall_table.c         |  43 ++
- arch/wasm/mm/fault.c                         |  32 +-
+ arch/wasm/mm/fault.c                         |  48 +-
  arch/wasm/mm/sigpage.c                       | 357 ++++++++-
  arch/wasm/mm/tlb.c                           |   8 +
- 47 files changed, 5861 insertions(+), 29 deletions(-)
+ 47 files changed, 5870 insertions(+), 33 deletions(-)
  create mode 100644 arch/wasm/include/asm/auxvec.h
  create mode 100644 arch/wasm/include/asm/compat.h
  create mode 100644 arch/wasm/include/asm/ldt.h
@@ -3380,7 +3380,7 @@ diff --git a/arch/wasm/kernel/traps.c b/arch/wasm/kernel/traps.c
  			break;
  		case KW_EV_FAULT:
  			do_user_fault(regs, cpu->ev.addr, cpu->ev.access);
-@@ -383,3 +404,378 @@ void __noreturn user_mode_loop(struct pt_regs *regs)
+@@ -383,3 +404,375 @@ void __noreturn user_mode_loop(struct pt_regs *regs)
  		}
  	}
  }
@@ -3577,9 +3577,6 @@ diff --git a/arch/wasm/kernel/traps.c b/arch/wasm/kernel/traps.c
 +		     (addr & ~0xfffUL) == 0xffffffffff600000UL) &&
 +	    x86_emulate_vsyscall(regs, addr))
 +		return;
-+	current->thread.trap_nr = 14;
-+	current->thread.error_code = 4 | (access == KW_ACCESS_WRITE ? 2 : 0) |
-+				     (access == KW_ACCESS_EXEC ? 16 : 0);
 +	regs->x86->rflags |= X86_EFLAGS_RF;
 +	do_user_fault(regs, addr, access);
 +}
@@ -6339,7 +6336,29 @@ diff --git a/arch/wasm/mm/fault.c b/arch/wasm/mm/fault.c
  }
  
  /*
-@@ -213,6 +225,20 @@ void do_user_page_fault(struct pt_regs *regs, unsigned long addr,
+@@ -200,9 +212,16 @@ static void kw_show_segv(struct pt_regs *regs, const char *what,
+  * handled must not show in a later signal's frame.
+  */
+ static void kw_fault_signal(struct pt_regs *regs, int signo, int code,
+-			    unsigned long addr)
++			    unsigned long addr, unsigned int error_code)
+ {
+ 	regs->badaddr = addr;
++#ifdef CONFIG_WASM_X86
++	/* The same holds for x86's trapno and err. */
++	if (pt_regs_is_x86(regs)) {
++		current->thread.trap_nr = 14;
++		current->thread.error_code = error_code;
++	}
++#endif
+ 	force_sig_fault(signo, code, (void __user *)addr);
+ }
+ 
+@@ -210,15 +229,30 @@ void do_user_page_fault(struct pt_regs *regs, unsigned long addr,
+ 			unsigned int access)
+ {
+ 	struct mm_struct *mm = current->mm;
++	unsigned int error_code = 0;
  	vm_fault_t fault;
  	int code;
  
@@ -6350,7 +6369,7 @@ diff --git a/arch/wasm/mm/fault.c b/arch/wasm/mm/fault.c
 +		/* Capture P before fault handling changes the hardware-visible
 +		 * mapping. PROT_NONE is not present, even with a resident page.
 +		 */
-+		current->thread.error_code = 4 |
++		error_code = 4 |
 +			(access == KW_ACCESS_WRITE ? 2 : 0) |
 +			(access == KW_ACCESS_EXEC ? 16 : 0) |
 +			(ptep && (pte_val(READ_ONCE(*ptep)) & _PAGE_PRESENT) ? 1 : 0);
@@ -6360,7 +6379,27 @@ diff --git a/arch/wasm/mm/fault.c b/arch/wasm/mm/fault.c
  	if (addr < TASK_SIZE && kw_fixup_ad(mm, addr, access))
  		return;
  
-@@ -352,6 +378,7 @@ unsigned long raw_copy_to_user(void __user *to, const void *from,
+ 	if (addr >= TASK_SIZE) {
+ 		kw_show_segv(regs, "fault above TASK_SIZE", addr, access);
+-		kw_fault_signal(regs, SIGSEGV, SEGV_MAPERR, addr);
++		kw_fault_signal(regs, SIGSEGV, SEGV_MAPERR, addr, error_code);
+ 		return;
+ 	}
+ 
+@@ -230,10 +264,10 @@ void do_user_page_fault(struct pt_regs *regs, unsigned long addr,
+ 		pagefault_out_of_memory();
+ 	else if (fault & (VM_FAULT_SIGBUS | VM_FAULT_HWPOISON |
+ 			  VM_FAULT_HWPOISON_LARGE))
+-		kw_fault_signal(regs, SIGBUS, BUS_ADRERR, addr);
++		kw_fault_signal(regs, SIGBUS, BUS_ADRERR, addr, error_code);
+ 	else {
+ 		kw_show_segv(regs, "segfault", addr, access);
+-		kw_fault_signal(regs, SIGSEGV, code, addr);
++		kw_fault_signal(regs, SIGSEGV, code, addr, error_code);
+ 	}
+ }
+ 
+@@ -352,6 +386,7 @@ unsigned long raw_copy_to_user(void __user *to, const void *from,
  		if (!p)
  			break;
  		memcpy(p, from, len);
@@ -6368,7 +6407,7 @@ diff --git a/arch/wasm/mm/fault.c b/arch/wasm/mm/fault.c
  		from += len;
  		addr += len;
  		n -= len;
-@@ -371,6 +398,7 @@ unsigned long __clear_user(void __user *to, unsigned long n)
+@@ -371,6 +406,7 @@ unsigned long __clear_user(void __user *to, unsigned long n)
  		if (!p)
  			break;
  		memset(p, 0, len);
