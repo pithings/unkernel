@@ -49,6 +49,10 @@ import { btTransfer, type BtDown } from "./bluetooth.ts";
 import { usbTransfer, type UsbBackend, type UsbDeviceKey } from "./usb.ts";
 import { VirglGpuBackend, type GpuInit, type GpuLink, type GpuReply, type GpuRequest } from "./gl-gpu.ts";
 import { SnapshotCommitError, awakeTimeout, receivedSnapshot, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotHoldDecision, type SnapshotOptions } from "./snapshot.ts";
+import { P9_PORT, serve9p, type P9Export, type P9Server } from "./9p.ts";
+import type { Fs } from "./fs.ts";
+import { sharedMountStats } from "./mounts.ts";
+import { VSOCK_HEADER_SIZE, VSOCK_OP_REQUEST, VSOCK_OP_RST, VsockHost } from "./vsock.ts";
 import { type FromWorker, type ToWorker, type WorkerBootSpec, type WorkerExit, type WorkerPort } from "./worker-protocol.ts";
 
 export interface ServeKernelOptions {
@@ -62,6 +66,8 @@ export interface ServeKernelOptions {
 	whyNoCpus?: Platform["whyNoCpus"];
 	/** Opens a WebUSB device of this worker's navigator.usb by its ids (js/web/usb.ts), for kwusb. */
 	openUsb?: (key: UsbDeviceKey) => Promise<UsbBackend | undefined>;
+	/** Opens a host directory as an Fs (js/node/nodefs.ts) so 9p mounts run on this worker thread. */
+	openFs?: (dir: string) => Fs;
 	/** Starts the profiler's time sampler thread (Platform.spawnSampler), from this worker. */
 	spawnSampler?: Platform["spawnSampler"];
 }
@@ -298,7 +304,62 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		vsockIn++;
 		kernel.vsock.deliver(pkt);
 	};
+	// Worker-local 9p server for host-directory mounts (nodeFs()): serves port 564
+	// directly on this thread with zero cross-thread hops, handing off any attach to
+	// an owner-side export (MemoryFs / custom Fs) seamlessly.
+	let workerVsock: VsockHost | undefined;
+	let workerP9: P9Server | undefined;
+	let vsockBufferSize: number | undefined;
+	let vsockInit: { guestCid: number; rxMax: number } | undefined;
+	const earlyWorkerTx: Uint8Array[] = [];
+	const workerExports = new Map<string, { path: string; readOnly: boolean; exp: P9Export }>();
+	const ownerP9Ports = new Set<number>();
+	const ensureWorker9p = (): { vsock: VsockHost; p9: P9Server } => {
+		if (!workerVsock) {
+			const log = (msg: string) => post({ t: "log", msg });
+			workerVsock = new VsockHost({
+				send: (pkt) => {
+					if (instance) instance.kernel.vsock.deliver(pkt);
+					else earlyWorkerTx.push(pkt);
+				},
+				bufferSize: vsockBufferSize,
+				log,
+			});
+			if (vsockInit) workerVsock.deviceReady(vsockInit.guestCid, vsockInit.rxMax);
+			workerP9 = serve9p(workerVsock, log, {
+				onForeignAttach: (conn, msize, frame) => {
+					const saved = workerVsock!.detach(conn);
+					if (typeof saved === "string") return false;
+					ownerP9Ports.add(saved.remotePort);
+					const copy = frame.slice();
+					post({ t: "p9-handoff", conn: saved, msize, frame: copy }, [copy.buffer]);
+					return true;
+				},
+			});
+		}
+		return { vsock: workerVsock, p9: workerP9! };
+	};
 	const onVsockPacket = (pkt: Uint8Array) => {
+		if (pkt.length >= VSOCK_HEADER_SIZE) {
+			const dstPort = (pkt[20]! | (pkt[21]! << 8) | (pkt[22]! << 16) | (pkt[23]! << 24)) >>> 0;
+			if (dstPort === P9_PORT) {
+				const srcPort = (pkt[16]! | (pkt[17]! << 8) | (pkt[18]! << 16) | (pkt[19]! << 24)) >>> 0;
+				const op = pkt[30]! | (pkt[31]! << 8);
+				if (op === VSOCK_OP_REQUEST) {
+					if (workerVsock) {
+						ownerP9Ports.delete(srcPort);
+						workerVsock.receive(pkt);
+						return;
+					}
+					ownerP9Ports.add(srcPort);
+				} else if (workerVsock && !ownerP9Ports.has(srcPort)) {
+					workerVsock.receive(pkt);
+					return;
+				} else if (op === VSOCK_OP_RST) {
+					ownerP9Ports.delete(srcPort);
+				}
+			}
+		}
 		vsockBytes += pkt.length;
 		if (vsockOut.push(pkt) === 1) queueMicrotask(flushVsock);
 		if (vsockBytes >= 65536 || vsockOut.length >= 64) flushVsock();
@@ -431,6 +492,37 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		if (spec.shared) shared = new SharedServer(spec.shared, post, (msg) => post({ t: "log", msg }));
 		const restore = spec.restore && receivedSnapshot(spec.restore);
 		spec.restore = undefined;
+		vsockBufferSize = spec.vsockBufferSize;
+		for (const p of spec.ownerP9Keep ?? []) ownerP9Ports.add(p >>> 0);
+		if (spec.workerMountsRestore?.mounts.length) {
+			if (!options.openFs) {
+				post({ t: "boot-error", stage: "boot", message: "snapshot: host file systems: this worker cannot open host directories" });
+				return;
+			}
+			try {
+				const { vsock, p9 } = ensureWorker9p();
+				p9.next = Math.max(p9.next, spec.workerMountsRestore.next);
+				for (const m of spec.workerMountsRestore.mounts) {
+					const conn = vsock.adopt(m.export.conn);
+					const stats = m.statsBuf ? sharedMountStats(m.statsBuf, true) : undefined;
+					const exp = await p9.restoreExport(options.openFs(m.dir), { readOnly: m.readOnly, timeout: m.timeout, inodes: m.inodes, stats }, m.export, conn);
+					workerExports.set(exp.name, { path: m.path, readOnly: m.readOnly, exp });
+					exp.onConnection = (connected) => {
+						if (!connected) {
+							workerExports.delete(exp.name);
+							exp.remove();
+						}
+						post({ t: "p9-conn", name: exp.name, connected });
+					};
+				}
+			} catch (e) {
+				workerP9?.close();
+				workerVsock?.shutdown();
+				workerExports.clear();
+				post({ t: "boot-error", stage: "boot", message: `snapshot: host file systems: ${(e as Error)?.message ?? e}` });
+				return;
+			}
+		}
 		try {
 			vm = await bootWorkerKernel({
 				defaultKernel: () => { throw new BootError("boot", "the worker was not told where the kernel is"); },
@@ -476,8 +568,12 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				sound: sound ?? false,
 				soundIn: soundIn ?? false,
 				camera: camera ?? false,
-				// The protocol (VsockHost) runs on the owner; this side passes the packets.
-				vsock: spec.vsock ? { raw: { onPacket: onVsockPacket, onInit: (guestCid, rxMax) => post({ t: "vsock-ready", guestCid, rxMax }), keep: spec.vsockKeep } } : false,
+				// The protocol (VsockHost) runs on the owner, except worker-local nodeFs() 9p exports.
+				vsock: spec.vsock ? { raw: { onPacket: onVsockPacket, onInit: (guestCid, rxMax) => {
+					vsockInit = { guestCid, rxMax };
+					workerVsock?.deviceReady(guestCid, rxMax);
+					post({ t: "vsock-ready", guestCid, rxMax });
+				}, keep: spec.vsockKeep } } : false,
 				shm: !!spec.shm,
 				serial: spec.serial ? { ports: spec.serial, raw: { send: onSerial } } : false,
 				bluetooth: spec.bluetooth ? { raw: { send: onBt } } : false,
@@ -501,6 +597,29 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		// aborted while the kernel instantiated still loads the snapshot (Kernel.boot()).
 		if (restore) restore.memory = new Uint8Array(0);
 		instance = vm;
+		if (spec.vsock) {
+			for (const p of earlyWorkerTx.splice(0)) vm.kernel.vsock.deliver(p);
+			vm.kernel.vsock.hostBusy = () => {
+				if (!workerP9) return "";
+				for (const w of workerExports.values()) {
+					const b = workerP9.exportBusy(w.exp);
+					if (b) return `host file system ${w.path}: ${b}`;
+				}
+				return "";
+			};
+			vm.kernel.vsock.onSave = () => {
+				if (!workerP9 || !workerExports.size) return undefined;
+				return {
+					next: workerP9.next,
+					mounts: [...workerExports.values()].map((w) => ({
+						path: w.path,
+						readOnly: w.readOnly,
+						...(w.exp.byPath ? { inodes: "path" as const } : {}),
+						export: workerP9!.saveExport(w.exp),
+					})),
+				};
+			};
+		}
 		// The owner ends CPU 0's user code when it has written to the shared transport (worker-shared.ts, #ring()).
 		// Only on SMP (more than one CPU): a UP kernel takes no IPI bits, even on a shared memory.
 		const kernelMemory = vm.kernel.memory.buffer;
@@ -537,7 +656,10 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		byIndex = new Map(kinds.map((_, i) => i).filter((i) => !skippedAt.has(i)).map((i, n) => [i, built[n]!]));
 		// The owner keeps its own output stream; drain this one so it holds nothing.
 		void vm.output.pipeTo(new WritableStream()).catch(() => {});
-		const stats = (): InstanceStats => (spec.compileMs === undefined ? vm.stats() : { ...vm.stats(), compileMs: spec.compileMs });
+		const stats = (): InstanceStats => {
+			const base = spec.compileMs === undefined ? vm.stats() : { ...vm.stats(), compileMs: spec.compileMs };
+			return workerVsock ? { ...base, vsock: { ...workerVsock.stats } } : base;
+		};
 		post({ t: "started", cmdline: vm.cmdline, memoryMiB: vm.memoryMiB, memory64: vm.memory64, stats: stats(), disks: disks(), skipped: vm.skippedDisks, distro: vm.distro });
 		const timer = setInterval(() => {
 			post({ t: "stats", stats: stats(), disks: disks() });
@@ -547,6 +669,9 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			clearInterval(timer);
 			clearInterval(pollTimer);
 			shared?.detach();
+			workerP9?.close();
+			workerVsock?.shutdown();
+			workerExports.clear();
 			flush();
 			flushVsock();
 			flushSerial();
@@ -745,6 +870,36 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			if (instance) for (const p of msg.packets) deliverVsock(instance.kernel, p);
 			shared?.vsockAck();
 			break;
+		case "p9-add": {
+			const { id, name } = msg;
+			if (!options.openFs) {
+				post({ t: "p9-added", id, ok: false, error: "this worker cannot open host directories" });
+				break;
+			}
+			try {
+				const { p9 } = ensureWorker9p();
+				const stats = msg.statsBuf ? sharedMountStats(msg.statsBuf, true) : undefined;
+				const exp = p9.add(options.openFs(msg.dir), { name, readOnly: msg.readOnly, timeout: msg.timeout, inodes: msg.inodes, stats });
+				workerExports.set(name, { path: msg.path, readOnly: msg.readOnly, exp });
+				exp.onConnection = (connected) => {
+					if (!connected) {
+						workerExports.delete(name);
+						exp.remove();
+					}
+					post({ t: "p9-conn", name, connected });
+				};
+				post({ t: "p9-added", id, ok: true });
+			} catch (e) {
+				post({ t: "p9-added", id, ok: false, error: (e as Error)?.message ?? String(e) });
+			}
+			break;
+		}
+		case "p9-remove": {
+			const w = workerExports.get(msg.name);
+			workerExports.delete(msg.name);
+			w?.exp.remove();
+			break;
+		}
 		case "tunnel":
 			tunnel?.deliver(msg.packets);
 			break;

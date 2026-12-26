@@ -101,11 +101,8 @@ export function decodeVsockHeader(pkt: Uint8Array): VsockHeader {
 	};
 }
 
-/** A packet: the header (its len is the payload's) and the payload. */
-export function encodeVsockPacket(h: Omit<VsockHeader, "len">, payload?: Uint8Array): Uint8Array {
-	const n = payload?.length ?? 0;
-	const pkt = new Uint8Array(VSOCK_HEADER_SIZE + n);
-	const dv = new DataView(pkt.buffer);
+function writeVsockHeader(pkt: Uint8Array, h: Omit<VsockHeader, "len">, n: number): void {
+	const dv = new DataView(pkt.buffer, pkt.byteOffset, VSOCK_HEADER_SIZE);
 	dv.setUint32(0, h.srcCid >>> 0, true);
 	dv.setUint32(4, Math.floor(h.srcCid / 2 ** 32), true);
 	dv.setUint32(8, h.dstCid >>> 0, true);
@@ -118,7 +115,23 @@ export function encodeVsockPacket(h: Omit<VsockHeader, "len">, payload?: Uint8Ar
 	dv.setUint32(32, h.flags, true);
 	dv.setUint32(36, h.bufAlloc, true);
 	dv.setUint32(40, h.fwdCnt, true);
+}
+
+/** A packet: the header (its len is the payload's) and the payload. */
+export function encodeVsockPacket(h: Omit<VsockHeader, "len">, payload?: Uint8Array): Uint8Array {
+	const n = payload?.length ?? 0;
+	const pkt = new Uint8Array(VSOCK_HEADER_SIZE + n);
+	writeVsockHeader(pkt, h, n);
 	if (payload) pkt.set(payload, VSOCK_HEADER_SIZE);
+	return pkt;
+}
+
+function encodeVsockPacket2(h: Omit<VsockHeader, "len">, p1: Uint8Array, p2: Uint8Array): Uint8Array {
+	const n = p1.length + p2.length;
+	const pkt = new Uint8Array(VSOCK_HEADER_SIZE + n);
+	writeVsockHeader(pkt, h, n);
+	pkt.set(p1, VSOCK_HEADER_SIZE);
+	if (p2.length) pkt.set(p2, VSOCK_HEADER_SIZE + p1.length);
 	return pkt;
 }
 
@@ -143,10 +156,10 @@ export interface VsockSnapshot {
 	guestCid: number;
 	rxMax: number;
 	/**
-	 * Host file systems (inline, or in worker mode, saved on the owner): each
-	 * mount's 9p session and the vsock connection it runs on, which a
-	 * restore takes over; the kernel keeps exactly these connections and
-	 * resets every other.
+	 * Host file systems (inline, or in worker mode, saved across the owner and
+	 * any worker-local nodeFs() mounts): each mount's 9p session and the vsock
+	 * connection it runs on, which a restore takes over; the kernel keeps
+	 * exactly these connections and resets every other.
 	 */
 	mounts?: MountsSnapshot;
 }
@@ -280,7 +293,8 @@ export class VsockDevice {
 					this.#head = 0;
 				}
 				if (buf) {
-					new Uint8Array(this.#memory().buffer).set(pkt.subarray(0, max >>> 0), Number(buf));
+					const m = max >>> 0;
+					new Uint8Array(this.#memory().buffer).set(pkt.length <= m ? pkt : pkt.subarray(0, m), Number(buf));
 					this.stats.toGuest++;
 					this.stats.toGuestBytes += pkt.length;
 				}
@@ -329,6 +343,20 @@ export class VsockDevice {
 /** @internal A snapshot of a connection VsockHost made (its counters), or why it cannot be kept now. */
 export function saveVsockConnection(c: VsockConnection): VsockConnSnapshot | string {
 	return c instanceof Connection ? c.saveState() : "not a connection of this host";
+}
+
+/** @internal Direct byte-level handle for in-process protocol servers (9p) that own their frames and backpressure. */
+export interface VsockDirect {
+	attach(onData: (chunk: Uint8Array) => void, onEnd: (err?: VsockError) => void): void;
+	pause(): void;
+	resume(): void;
+	writeOwned(data: Uint8Array): void;
+	writeOwned2(hdr: Uint8Array, payload: Uint8Array): void;
+}
+
+/** @internal Direct handle for a Connection of VsockHost, or undefined for other VsockConnection implementations. */
+export function directVsockConnection(c: VsockConnection): VsockDirect | undefined {
+	return c instanceof Connection ? c.direct() : undefined;
 }
 
 /** Why a vsock operation failed: `code` is the errno name. */
@@ -433,8 +461,8 @@ export interface VsockHostOptions {
 interface TxItem {
 	data: Uint8Array;
 	at: number;
-	resolve: () => void;
-	reject: (e: Error) => void;
+	resolve?: () => void;
+	reject?: (e: Error) => void;
 }
 
 type ConnState = "connecting" | "established" | "closing" | "closed";
@@ -457,6 +485,9 @@ class Connection implements VsockConnection {
 	#readDone = false;
 	#readCancelled = false;
 	#peerShutSend = false;
+	#onData: ((chunk: Uint8Array) => void) | undefined;
+	#onEnd: ((err?: VsockError) => void) | undefined;
+	#directPaused = false;
 	// Sending.
 	#peerBufAlloc = 0;
 	#peerFwdCnt = 0;
@@ -532,6 +563,21 @@ class Connection implements VsockConnection {
 		this.#txCnt = s.txCnt >>> 0;
 	}
 
+	/** Release this connection from its host without sending RST or SHUTDOWN (handoff to another host). */
+	detach(): VsockConnSnapshot | string {
+		const s = this.saveState();
+		if (typeof s === "string") return s;
+		this.state = "closed";
+		this.#readDone = true;
+		this.#onData = undefined;
+		this.#onEnd = undefined;
+		clearTimeout(this.#closeTimer);
+		this.#stallDone();
+		this.#host.forget(this);
+		this.#resolveClosed("closed");
+		return s;
+	}
+
 	/** The fields every packet on this connection carries. */
 	header(op: number, flags = 0): Omit<VsockHeader, "len"> {
 		this.#sentFwd = this.#fwdCnt;
@@ -545,11 +591,41 @@ class Connection implements VsockConnection {
 		this.#host.sendPacket(encodeVsockPacket(this.header(op, flags), payload));
 	}
 
+	#send2(op: number, flags: number, p1: Uint8Array, p2: Uint8Array): void {
+		this.#host.sendPacket(encodeVsockPacket2(this.header(op, flags), p1, p2));
+	}
+
+	direct(): VsockDirect {
+		return {
+			attach: (onData, onEnd) => {
+				this.#onData = onData;
+				this.#onEnd = onEnd;
+				this.#directPaused = false;
+				if (this.#readDone) onEnd(this.#resetErr && !this.#peerShutSend ? this.#resetErr : undefined);
+				else this.#pump();
+			},
+			pause: () => {
+				this.#directPaused = true;
+			},
+			resume: () => {
+				if (!this.#directPaused) return;
+				this.#directPaused = false;
+				this.#pump();
+			},
+			writeOwned: (data) => this.#writeOwned(data),
+			writeOwned2: (hdr, payload) => this.#writeOwned2(hdr, payload),
+		};
+	}
+
 	/** A packet from the guest on this connection. */
 	receive(h: VsockHeader, pkt: Uint8Array): void {
 		const before = this.#credit();
 		this.#peerBufAlloc = h.bufAlloc;
 		this.#peerFwdCnt = h.fwdCnt;
+		// Every packet carries the guest's credit. Ask again only once it grew
+		// (an unchanged answer to CREDIT_REQUEST must not start a ping-pong),
+		// checked before #data() may synchronously spend the newly arrived credit.
+		if (this.#credit() > before) this.#stallDone();
 		switch (h.op) {
 		case VSOCK_OP_RESPONSE:
 			if (this.state === "connecting") {
@@ -592,9 +668,6 @@ class Connection implements VsockConnection {
 			this.#violation(`op ${h.op}`);
 			return;
 		}
-		// Every packet carries the guest's credit. Ask again only once it grew
-		// (an unchanged answer to CREDIT_REQUEST must not start a ping-pong).
-		if (this.#credit() > before) this.#stallDone();
 		this.#flush();
 	}
 
@@ -627,6 +700,12 @@ class Connection implements VsockConnection {
 			this.#consume(bytes.length);
 			return;
 		}
+		if (this.#onData && !this.#directPaused && !this.#rx.length) {
+			this.#fwdCnt = (this.#fwdCnt + bytes.length) >>> 0;
+			this.#onData(bytes);
+			this.#maybeCreditUpdate();
+			return;
+		}
 		this.#rx.push(bytes.slice());
 		this.#rxBytes += bytes.length;
 		this.#pump();
@@ -634,7 +713,29 @@ class Connection implements VsockConnection {
 
 	/** Hand the reader one chunk if it waits; end the stream when the guest sends no more. */
 	#pump(): void {
-		if (this.#readDone || !this.#wantRead) return;
+		if (this.#readDone) return;
+		if (this.#onData) {
+			if (this.state === "closed") {
+				this.#rx = [];
+				this.#rxBytes = 0;
+			}
+			while (!this.#directPaused && this.#rx.length) {
+				const chunk = this.#rx.shift()!;
+				this.#rxBytes -= chunk.length;
+				this.#fwdCnt = (this.#fwdCnt + chunk.length) >>> 0;
+				this.#onData(chunk);
+				this.#maybeCreditUpdate();
+				if (this.#readDone) return;
+			}
+			if (!this.#rx.length && (this.#peerShutSend || this.state === "closed")) {
+				this.#readDone = true;
+				const err = this.#resetErr && !this.#peerShutSend ? this.#resetErr : undefined;
+				this.#maybeFinish();
+				this.#onEnd?.(err);
+			}
+			return;
+		}
+		if (!this.#wantRead) return;
 		const chunk = this.#rx.shift();
 		if (chunk) {
 			this.#wantRead = false;
@@ -654,6 +755,10 @@ class Connection implements VsockConnection {
 	/** The reader took `n` bytes: more credit for the guest, told when its view runs low. */
 	#consume(n: number): void {
 		this.#fwdCnt = (this.#fwdCnt + n) >>> 0;
+		this.#maybeCreditUpdate();
+	}
+
+	#maybeCreditUpdate(): void {
 		if (this.state !== "established") return;
 		// The guest's window is the smaller of our buffer and its own: Linux caps
 		// what it sends to its local buf_alloc (256 KiB by default,
@@ -675,6 +780,63 @@ class Connection implements VsockConnection {
 			this.#tx.push({ data: data.slice(), at: 0, resolve, reject });
 			this.#flush();
 		});
+	}
+
+	#writeOwned(data: Uint8Array): void {
+		if (!data.length || this.#resetErr || this.#peerShutRcv || this.state === "closed" || this.#shutSent & VSOCK_SHUTDOWN_SEND || this.#closeWanted) return;
+		if (this.state === "established" && !this.#tx.length) {
+			let at = 0;
+			while (at < data.length) {
+				const credit = this.#credit();
+				if (credit <= 0) break;
+				const n = Math.min(credit, this.#host.maxPayload, data.length - at);
+				this.#send(VSOCK_OP_RW, 0, at === 0 && n === data.length ? data : data.subarray(at, at + n));
+				this.#txCnt = (this.#txCnt + n) >>> 0;
+				this.#host.stats.bytesOut += n;
+				at += n;
+			}
+			if (at === data.length) return;
+			this.#tx.push({ data, at });
+			this.#flush();
+			return;
+		}
+		this.#tx.push({ data, at: 0 });
+		this.#flush();
+	}
+
+	#writeOwned2(hdr: Uint8Array, payload: Uint8Array): void {
+		const total = hdr.length + payload.length;
+		if (!total || this.#resetErr || this.#peerShutRcv || this.state === "closed" || this.#shutSent & VSOCK_SHUTDOWN_SEND || this.#closeWanted) return;
+		if (this.state === "established" && !this.#tx.length) {
+			const credit = this.#credit();
+			if (credit >= hdr.length) {
+				const firstMax = Math.min(credit, this.#host.maxPayload);
+				const take = Math.min(payload.length, firstMax - hdr.length);
+				this.#send2(VSOCK_OP_RW, 0, hdr, take === payload.length ? payload : payload.subarray(0, take));
+				const sent = hdr.length + take;
+				this.#txCnt = (this.#txCnt + sent) >>> 0;
+				this.#host.stats.bytesOut += sent;
+				let at = take;
+				while (at < payload.length) {
+					const c = this.#credit();
+					if (c <= 0) break;
+					const n = Math.min(c, this.#host.maxPayload, payload.length - at);
+					this.#send(VSOCK_OP_RW, 0, payload.subarray(at, at + n));
+					this.#txCnt = (this.#txCnt + n) >>> 0;
+					this.#host.stats.bytesOut += n;
+					at += n;
+				}
+				if (at === payload.length) return;
+				this.#tx.push({ data: payload.slice(at), at: 0 });
+				this.#flush();
+				return;
+			}
+		}
+		const combined = new Uint8Array(total);
+		combined.set(hdr, 0);
+		combined.set(payload, hdr.length);
+		this.#tx.push({ data: combined, at: 0 });
+		this.#flush();
 	}
 
 	/** Send what the guest's credit allows. */
@@ -704,7 +866,7 @@ class Connection implements VsockConnection {
 			item.at += n;
 			if (item.at === item.data.length) {
 				this.#tx.shift();
-				item.resolve();
+				item.resolve?.();
 			}
 		}
 		if (this.#closeWanted) this.#shutdown(VSOCK_SHUTDOWN_RCV | VSOCK_SHUTDOWN_SEND);
@@ -713,7 +875,7 @@ class Connection implements VsockConnection {
 	#failWrites(e: VsockError): void {
 		const tx = this.#tx;
 		this.#tx = [];
-		for (const t of tx) t.reject(e);
+		for (const t of tx) t.reject?.(e);
 	}
 
 	/** Tell the guest about a shutdown (once the data written is out, for SEND). */
@@ -757,7 +919,7 @@ class Connection implements VsockConnection {
 			this.#consume(this.#rxBytes);
 			this.#rx = [];
 			this.#rxBytes = 0;
-			try { this.#rc.close(); } catch {}
+			if (!this.#onData) try { this.#rc.close(); } catch {}
 		}
 		this.#closeWanted = true;
 		this.#flush();
@@ -802,7 +964,8 @@ class Connection implements VsockConnection {
 			this.#rxBytes = 0;
 			if (!this.#readDone) {
 				this.#readDone = true;
-				try { this.#rc.error(this.#resetErr); } catch {}
+				if (this.#onEnd) this.#onEnd(this.#resetErr);
+				else try { this.#rc.error(this.#resetErr); } catch {}
 			}
 		} else this.#pump();
 		try { this.writable.abort?.(this.#resetErr).catch(() => {}); } catch {}
@@ -987,6 +1150,11 @@ export class VsockHost implements Vsock {
 		this.#conns.set(c.key, c);
 		this.stats.open = this.#conns.size;
 		return c;
+	}
+
+	/** @internal Release an established, quiet connection without closing it on the wire (handoff to another host). */
+	detach(c: VsockConnection): VsockConnSnapshot | string {
+		return c instanceof Connection ? c.detach() : "not a connection of this host";
 	}
 
 	/** RST in answer to a packet that has no connection. */

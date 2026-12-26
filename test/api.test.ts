@@ -3706,6 +3706,132 @@ console.log(r.stdout + r.stderr);
 		await vm2.stop({ reason: "test" });
 	});
 
+	test("worker mode: worker-local nodeFs mixed with owner MemoryFs (handoff, live stats, guest umount, cross-mode snapshot/restore)",
+		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-api-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		writeFileSync(path.join(dir, "a.txt"), "from-worker-nodefs\n");
+		const mem = new MemoryFs({ "b.txt": "from-owner-memfs\n" });
+		// Mount nodeFs first (activates worker-local 9p), then mount MemoryFs (triggers p9-handoff).
+		const vm = await boot(t, { worker: true, log: () => {}, mounts: { "/mnt/node": nodeFs(dir) } });
+		assert.ok(vm instanceof sdk.WorkerKernel);
+		assert.equal((await vm.exec("cat", ["/mnt/node/a.txt"])).stdout, "from-worker-nodefs\n");
+		const mNode = vm.mounts.get("/mnt/node");
+		assert.ok(mNode && mNode.mounted);
+		assert.ok(mNode.stats.requests > 0);
+		assert.ok(mNode.stats.bytesRead >= 19);
+
+		await vm.mount("/mnt/mem", mem);
+		const r = await vm.exec("sh", ["-c", "cat /mnt/mem/b.txt && echo w > /mnt/node/out.txt && echo m > /mnt/mem/m.txt"]);
+		assert.equal(r.exitCode, 0);
+		assert.equal(r.stdout, "from-owner-memfs\n");
+		assert.equal(readFileSync(path.join(dir, "out.txt"), "utf8"), "w\n");
+		assert.equal(new TextDecoder().decode(mem.readFile("/m.txt")), "m\n");
+		assert.ok(mNode.stats.bytesWritten >= 2);
+		const vs = vm.stats().vsock;
+		assert.ok(vs && vs.bytesIn > 0 && vs.bytesOut > 0);
+
+		let snap: Awaited<ReturnType<typeof vm.snapshot>> | undefined;
+		for (let i = 0; !snap; i++) {
+			try {
+				snap = sdk.decodeSnapshot(sdk.encodeSnapshot(await vm.snapshot()));
+			} catch (e) {
+				if (i >= 20 || !/host file system|in flight/.test((e as Error).message)) throw e;
+			}
+		}
+		assert.equal(snap.devices.vsock?.mounts?.mounts.length, 2);
+
+		// Guest-initiated umount clears mounted on the owner handle.
+		assert.equal((await vm.exec("umount", ["/mnt/node"])).exitCode, 0);
+		for (let i = 0; mNode.mounted && i < 50; i++) await new Promise((res) => setTimeout(res, 20));
+		assert.equal(mNode.mounted, false);
+		await vm.stop({ reason: "test" });
+
+		// Restore both mounts in worker mode, then restore the same snapshot inline.
+		const vm2 = await boot(t, { worker: true, log: () => {}, restore: snap, mounts: { "/mnt/node": nodeFs(dir), "/mnt/mem": mem } });
+		assert.equal((await vm2.exec("sh", ["-c", "cat /mnt/node/out.txt; cat /mnt/mem/m.txt; echo r > /mnt/node/r.txt"])).stdout, "w\nm\n");
+		assert.equal(readFileSync(path.join(dir, "r.txt"), "utf8"), "r\n");
+		await vm2.stop({ reason: "test" });
+
+		const vm3 = await boot(t, { log: () => {}, restore: snap, mounts: { "/mnt/node": nodeFs(dir), "/mnt/mem": mem } });
+		assert.equal((await vm3.exec("sh", ["-c", "cat /mnt/node/r.txt; cat /mnt/mem/b.txt"])).stdout, "r\nfrom-owner-memfs\n");
+		await vm3.stop({ reason: "test" });
+	});
+
+	test("worker mode: nodeFs stays responsive while a guest process spins",
+		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-api-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		writeFileSync(path.join(dir, "small.txt"), "hi\n");
+		writeFileSync(path.join(dir, "big.bin"), new Uint8Array(4 << 20));
+		const vm = await boot(t, { worker: true, log: () => {}, mounts: { "/mnt/n": nodeFs(dir) } });
+		const t0 = performance.now();
+		const r = await vm.exec("sh", ["-c",
+			"while :; do :; done & pid=$!; " +
+			"i=0; while [ $i -lt 50 ]; do exec 3</mnt/n/small.txt; exec 3<&-; i=$((i+1)); done; " +
+			"dd if=/mnt/n/big.bin of=/dev/null bs=128k 2>/dev/null; " +
+			"kill $pid 2>/dev/null; wait $pid 2>/dev/null; true"]);
+		const dt = performance.now() - t0;
+		assert.equal(r.exitCode, 0, r.stderr);
+		assert.ok(dt < 3000, `busy-guest nodeFs access took ${dt.toFixed(0)} ms (expected < 3000 ms)`);
+		await vm.stop({ reason: "test" });
+	});
+
+	test("worker mode: nodeFs with replaced or deleted methods runs on the owner and enforces them",
+		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-api-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		writeFileSync(path.join(dir, "ok.txt"), "ok\n");
+		writeFileSync(path.join(dir, "secret.txt"), "top-secret\n");
+		let guardHits = 0;
+		const guarded = nodeFs(dir);
+		const origOpen = guarded.open;
+		guarded.open = (p, flags) => {
+			guardHits++;
+			if (p === "/secret.txt") throw new sdk.FsError("EACCES", "denied");
+			return origOpen(p, flags);
+		};
+		const noMut = nodeFs(dir);
+		delete noMut.create;
+		delete noMut.remove;
+
+		const vm = await boot(t, { worker: true, log: () => {}, mounts: { "/mnt/g": guarded, "/mnt/r": noMut } });
+		assert.equal((await vm.exec("cat", ["/mnt/g/ok.txt"])).stdout, "ok\n");
+		const denied = await vm.exec("cat", ["/mnt/g/secret.txt"]);
+		assert.notEqual(denied.exitCode, 0);
+		assert.match(denied.stderr, /Permission denied/);
+		assert.ok(guardHits >= 2, "replaced open() guard must run");
+
+		const cr = await vm.exec("sh", ["-c", "echo x > /mnt/r/new.txt"]);
+		assert.notEqual(cr.exitCode, 0);
+		assert.match(cr.stderr, /Read-only file system/);
+		const rm = await vm.exec("rm", ["/mnt/r/ok.txt"]);
+		assert.notEqual(rm.exitCode, 0);
+		assert.match(rm.stderr, /Read-only file system/);
+		assert.equal(readFileSync(path.join(dir, "ok.txt"), "utf8"), "ok\n", "host file must not be deleted");
+		await vm.stop({ reason: "test" });
+	});
+
+	test("worker mode: repeated nodeFs mount/unmount releases worker exports",
+		{ skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, async (t) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-api-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		writeFileSync(path.join(dir, "f.txt"), "hello\n");
+		const vm = await boot(t, { worker: true, log: () => {} });
+		for (let i = 0; i < 3; i++) {
+			const m = await vm.mount("/mnt/cycle", nodeFs(dir));
+			assert.equal((await vm.exec("cat", ["/mnt/cycle/f.txt"])).stdout, "hello\n");
+			await m.unmount();
+		}
+		// Previously-unmounted worker exports (fs1, fs2, fs3) must be gone (ENOENT, not EBUSY or still attachable).
+		for (const name of ["fs1", "fs2", "fs3"]) {
+			const probe = await vm.exec("kwbox", ["9p", name, "/mnt/probe"]);
+			assert.notEqual(probe.exitCode, 0, `${name} should not still be attachable`);
+			assert.match(probe.stderr, /errno 2\b|No such file/, `${name} should answer ENOENT, got: ${probe.stderr}`);
+		}
+		await vm.stop({ reason: "test" });
+	});
+
 	test("snapshot() with a data disk: resumes with the saved and the unsaved writes; refused once the disk changed", async (t) => {
 		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-api-"));
 		t.after(() => rmSync(dir, { recursive: true, force: true }));

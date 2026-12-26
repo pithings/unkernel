@@ -19,8 +19,8 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { MountError, normalizeMountPath, parseMounts, snapshotMountMismatch, toFs } from "../js/core/mounts.ts";
-import { VSOCK_HEADER_SIZE, VSOCK_OP_CREDIT_REQUEST, VSOCK_OP_CREDIT_UPDATE, VSOCK_OP_REQUEST, VSOCK_OP_RESPONSE, VSOCK_OP_RST, VSOCK_OP_RW, VsockHost,
-	decodeVsockHeader, encodeVsockPacket, type Vsock, type VsockConnection, type VsockListener } from "../js/core/vsock.ts";
+import { VSOCK_HEADER_SIZE, VSOCK_OP_CREDIT_REQUEST, VSOCK_OP_CREDIT_UPDATE, VSOCK_OP_REQUEST, VSOCK_OP_RESPONSE, VSOCK_OP_RST, VSOCK_OP_RW, VSOCK_OP_SHUTDOWN,
+	VSOCK_SHUTDOWN_RCV, VSOCK_SHUTDOWN_SEND, VsockHost, decodeVsockHeader, encodeVsockPacket, type Vsock, type VsockConnection, type VsockListener } from "../js/core/vsock.ts";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -1069,27 +1069,44 @@ test("mount helpers: paths, createKernel's mounts checked before boot", () => {
 class GuestVsock {
 	send: (pkt: Uint8Array) => void = () => {};
 	readonly port: number;
+	bufAlloc: number;
 	rxCnt = 0;
 	resets = 0;
+	creditRequests = 0;
+	autoCredit = true;
+	onCreditRequest: (() => void) | undefined;
 	#rc!: ReadableStreamDefaultController<Uint8Array>;
 	#established!: () => void;
 	readonly established = new Promise<void>((r) => (this.#established = r));
 	readonly toServer: WritableStream<Uint8Array>;
 	readonly fromServer: ReadableStream<Uint8Array>;
 
-	constructor(port: number) {
+	constructor(port: number, bufAlloc = 1 << 20) {
 		this.port = port;
+		this.bufAlloc = bufAlloc;
 		this.fromServer = new ReadableStream({ start: (c) => { this.#rc = c; } });
 		this.toServer = new WritableStream({ write: (chunk) => this.#packet(VSOCK_OP_RW, chunk) });
 	}
 
-	#packet(op: number, payload?: Uint8Array): void {
-		this.send(encodeVsockPacket({ srcCid: 3, dstCid: 2, srcPort: this.port, dstPort: 564, type: 1, op, flags: 0, bufAlloc: 1 << 20, fwdCnt: this.rxCnt }, payload));
+	#packet(op: number, payload?: Uint8Array, flags = 0): void {
+		this.send(encodeVsockPacket({ srcCid: 3, dstCid: 2, srcPort: this.port, dstPort: 564, type: 1, op, flags, bufAlloc: this.bufAlloc, fwdCnt: this.rxCnt }, payload));
 	}
 
 	connect(): Promise<void> {
 		this.#packet(VSOCK_OP_REQUEST);
 		return this.established;
+	}
+
+	sendReset(): void {
+		this.#packet(VSOCK_OP_RST);
+	}
+
+	sendShutdown(flags = VSOCK_SHUTDOWN_RCV | VSOCK_SHUTDOWN_SEND): void {
+		this.#packet(VSOCK_OP_SHUTDOWN, undefined, flags);
+	}
+
+	sendCredit(): void {
+		this.#packet(VSOCK_OP_CREDIT_UPDATE);
 	}
 
 	/** A packet from the host. */
@@ -1099,8 +1116,11 @@ class GuestVsock {
 		else if (h.op === VSOCK_OP_RW) {
 			this.rxCnt = (this.rxCnt + h.len) >>> 0;
 			this.#rc.enqueue(pkt.slice(VSOCK_HEADER_SIZE, VSOCK_HEADER_SIZE + h.len));
-		} else if (h.op === VSOCK_OP_CREDIT_REQUEST) this.#packet(VSOCK_OP_CREDIT_UPDATE);
-		else if (h.op === VSOCK_OP_RST) this.resets++;
+		} else if (h.op === VSOCK_OP_CREDIT_REQUEST) {
+			this.creditRequests++;
+			this.onCreditRequest?.();
+			if (this.autoCredit) this.#packet(VSOCK_OP_CREDIT_UPDATE);
+		} else if (h.op === VSOCK_OP_RST) this.resets++;
 	}
 }
 
@@ -1277,4 +1297,202 @@ test("snapshot mount checks: each saved mount path given, read-only as saved; ot
 	assert.match(snapshotMountMismatch(byPath, parseMounts({ "/a": tree }, true))!, /\/a has inode numbers from its paths in the snapshot/);
 	assert.match(snapshotMountMismatch(saved, parseMounts({ "/a": { fs: tree, inodes: "path" }, "/b": { fs: tree, readOnly: true } }, true))!, /\/a has inode numbers from the file system in the snapshot/);
 	assert.equal(snapshotMountMismatch(undefined, []), null);
+});
+
+test("direct vsock path: real partial-credit stall on Tread, write/clunk sync path and immediate re-request after credit growth", async () => {
+	const payload = Uint8Array.from({ length: 48 * 1024 }, (_, i) => (i * 31 + 7) & 0xff);
+	const fs = new MemoryFs({ "big.bin": payload });
+	// Small 4 KiB window so a 48 KiB Tread genuinely stalls mid-writeOwned2 and requests credit multiple times.
+	const g = new GuestVsock(4100, 4096);
+	const host = hostFor(g);
+	host.deviceReady(3, 16384 + VSOCK_HEADER_SIZE);
+	const srv = serve9p(host);
+	const exp = srv.add(fs);
+	await g.connect();
+	const c = new Client(g);
+	await c.mount(exp.name);
+	const f = await c.open("big.bin", O_RDWR);
+	const got = await c.read(f, 0, payload.length);
+	assert.deepEqual(got, payload);
+	assert.ok(g.creditRequests >= 10, `expected real credit stalls, got ${g.creditRequests} CREDIT_REQUESTs`);
+
+	// Stalled reply receiving a new Tread carrying credit must reset creditAsked before #data() spends that credit,
+	// so the next CREDIT_REQUEST goes out immediately rather than waiting 500 ms for the retry timer.
+	g.autoCredit = false;
+	let req2 = 0;
+	const sawSecondReq = new Promise<number>((r) => {
+		const t0 = performance.now();
+		g.onCreditRequest = () => {
+			req2++;
+			if (req2 === 2) r(performance.now() - t0);
+		};
+	});
+	const p1 = c.read(f, 0, 8192);
+	await tick(10);
+	assert.equal(req2, 1, "first reply stalled and asked for credit");
+	const p2 = c.read(f, 0, 4096); // carries g.rxCnt (fresh credit), which #data() immediately spends on the stalled tx / new reply
+	const dt = await sawSecondReq;
+	assert.ok(dt < 200, `expected immediate second CREDIT_REQUEST (<200 ms), took ${dt.toFixed(1)} ms`);
+	g.autoCredit = true;
+	g.onCreditRequest = undefined;
+	g.sendCredit();
+	assert.equal((await p1).length, 8192);
+	assert.equal((await p2).length, 4096);
+
+	const patch = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]);
+	assert.equal(await c.write(f, 100, patch), patch.length);
+	assert.deepEqual(await c.read(f, 100, patch.length), patch);
+	await c.clunk(f);
+	assert.equal(g.resets, 0);
+	srv.close();
+});
+
+test("direct vsock path: throwing during reply encoding does not double-leave PathGate, and throwing log does not escape receive()", async () => {
+	const EIO = 5;
+	const base = new MemoryFs({ "bad.txt": "x", "other.txt": "y" });
+	let badAttr: Partial<FsAttr> | null = { mtimeMs: Number.NaN };
+	let badCreate = false;
+	const fs: Fs = {
+		getattr(p) {
+			const a = base.getattr(p);
+			if (p === "/bad.txt" && badAttr) return { ...a, version: undefined, ...badAttr };
+			if (p === "/badcreate.txt" && badCreate) return { ...a, version: undefined, size: 1n as unknown as number };
+			return a;
+		},
+		readdir: (p) => base.readdir(p),
+		open: (p, fl) => base.open(p, fl),
+		create(p, m) {
+			const f = base.create(p, m);
+			if (p === "/badcreate.txt" && badCreate) return { ...f, getattr: () => ({ ...base.getattr(p), version: undefined, size: 1n as unknown as number }) };
+			return f;
+		},
+		remove: (p, d) => base.remove(p, d),
+	};
+	const g = new GuestVsock(4101);
+	const host = hostFor(g);
+	// Throwing log callback must not escape VsockHost.receive() or drop the EIO reply.
+	const srv = serve9p(host, () => { throw new Error("log failed"); });
+	const exp = srv.add(fs, { timeout: 200 });
+	await g.connect();
+	const c = new Client(g);
+	await c.mount(exp.name);
+
+	const { fid } = await c.walk(0, ["bad.txt"]);
+	await assert.rejects(c.getattr(fid), (e: unknown) => e instanceof P9ClientError && e.errno === EIO);
+	// PathGate must still be unlocked: an exclusive unlink must succeed immediately (not ETIMEDOUT).
+	await c.unlinkat(0, "other.txt");
+
+	// Also verify sync Tlopen and Tlcreate throwing while encoding reply (bigint size) do not corrupt PathGate.
+	badAttr = { size: 1n as unknown as number };
+	await assert.rejects(c.lopen(fid, 0), (e: unknown) => e instanceof P9ClientError && e.errno === EIO);
+	badAttr = null;
+	await c.unlinkat(0, "bad.txt");
+
+	badCreate = true;
+	const { fid: dirFid } = await c.walk(0, []);
+	await assert.rejects(c.lcreate(dirFid, "badcreate.txt"), (e: unknown) => e instanceof P9ClientError && e.errno === EIO);
+	badCreate = false;
+	await c.unlinkat(0, "badcreate.txt");
+	srv.close();
+});
+
+test("direct vsock path: connection ending while direct reader is paused still tears down export and closes files", async () => {
+	for (const how of ["reset", "shutdown", "host-shutdown"] as const) {
+		let closed = 0;
+		const fs: Fs = {
+			getattr: (p) => (p === "/" ? { type: "dir", mode: 0o755 } : { type: "file", size: 10, mode: 0o644 }),
+			readdir: () => [{ name: "hung", type: "file" }],
+			open: () => ({
+				read: () => new Promise<Uint8Array>(() => {}),
+				close: () => { closed++; },
+			}),
+		};
+		const g = new GuestVsock(4102);
+		const host = hostFor(g);
+		const srv = serve9p(host);
+		const exp = srv.add(fs, { timeout: 0 });
+		await g.connect();
+		const c = new Client(g);
+		await c.mount(exp.name);
+		const f = await c.open("hung");
+		// Flood > WINDOW + QUEUE (16 + 16 = 32) hung reads so the direct reader pauses with data buffered in #rx.
+		for (let i = 0; i < 40; i++) void c.read(f, 0, 4).catch(() => {});
+		await tick(20);
+		assert.equal(exp.connected, true);
+		if (how === "reset") g.sendReset();
+		else if (how === "shutdown") g.sendShutdown();
+		else host.shutdown();
+		await tick(20);
+		assert.equal(exp.connected, false, `${how}: export should disconnect`);
+		assert.equal(closed, 1, `${how}: open file should be closed`);
+		srv.close();
+	}
+});
+
+test("direct vsock path: requestTimeout uses monotonic clock (immune to Date.now() jumps)", async () => {
+	const ETIMEDOUT = 110;
+	const fs: Fs = {
+		getattr: (p) => (p === "/" ? { type: "dir", mode: 0o755 } : { type: "file", size: 4, mode: 0o644 }),
+		readdir: () => [{ name: "slow", type: "file" }],
+		open: () => ({ read: () => new Promise<Uint8Array>(() => {}) }),
+	};
+	const g = new GuestVsock(4103);
+	const host = hostFor(g);
+	const srv = serve9p(host);
+	const exp = srv.add(fs, { timeout: 60 });
+	await g.connect();
+	const c = new Client(g);
+	await c.mount(exp.name);
+	const f = await c.open("slow");
+	const origNow = Date.now;
+	let offset = 0;
+	Date.now = () => origNow() + offset;
+	try {
+		const p = c.read(f, 0, 4);
+		offset = -3600_000; // step wall clock back 1 hour
+		const t0 = performance.now();
+		await assert.rejects(p, (e: unknown) => e instanceof P9ClientError && e.errno === ETIMEDOUT);
+		const elapsed = performance.now() - t0;
+		assert.ok(elapsed < 400, `hung read should time out in ~60 ms despite wall-clock step back, took ${elapsed.toFixed(0)} ms`);
+	} finally {
+		Date.now = origNow;
+		srv.close();
+	}
+});
+
+test("direct vsock path: sync open/create closes file when export is dropped inside handler", async () => {
+	for (const op of ["open", "create"] as const) {
+		let closed = 0;
+		let srv!: ReturnType<typeof serve9p>;
+		let exp!: ReturnType<typeof srv.add>;
+		const fs: Fs = {
+			getattr: (p) => (p === "/" ? { type: "dir", mode: 0o755 } : { type: "file", size: 0, mode: 0o644 }),
+			readdir: () => [{ name: "a", type: "file" }],
+			open: () => {
+				if (op === "open") exp.remove();
+				return { read: () => new Uint8Array(0), close: () => { closed++; } };
+			},
+			create: () => {
+				if (op === "create") exp.remove();
+				return { read: () => new Uint8Array(0), write: () => 0, close: () => { closed++; } };
+			},
+		};
+		const g = new GuestVsock(4104);
+		const host = hostFor(g);
+		srv = serve9p(host);
+		exp = srv.add(fs);
+		await g.connect();
+		const c = new Client(g);
+		await c.mount(exp.name);
+		if (op === "open") {
+			const { fid } = await c.walk(0, ["a"]);
+			void c.lopen(fid, 0).catch(() => {});
+		} else {
+			const { fid } = await c.walk(0, []);
+			void c.lcreate(fid, "b").catch(() => {});
+		}
+		await tick(20);
+		assert.equal(closed, 1, `${op}: file opened while export closed must be closed`);
+		srv.close();
+	}
 });

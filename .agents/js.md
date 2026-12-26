@@ -328,7 +328,7 @@ parts that are easy to get wrong.
   stream, a key) and a machine with network and vsock (old sessions end;
   wget, exec() and fetch() work after).
 - Host file systems in snapshots (mounts.ts, 9p.ts; in worker mode saved
-  on the owner, below): inline the 9p server runs on the kernel's thread, so
+  across the worker's local nodeFs() mounts and the owner's mounts, below): inline the 9p server runs on the kernel's thread, so
   `VsockDevice.saveState()` saves the mounts at the snapshot point
   (`VsockSnapshot.mounts`: `MountTable.save()`). Every guest task is
   parked and a 9p request holds its task (killable wait) until answered,
@@ -640,9 +640,11 @@ parts that are easy to get wrong.
   write the store (an OpfsDisk: its requests in flight finish, its files are
   flushed and closed, later requests fail); `exportDisk(i)` returns
   `exportParts()` (CowDisk or OpfsDisk).
-- Snapshots in worker mode: the 9p servers run on the owner, which the
-  worker's snapshot point cannot save, so a snapshot with anything
-  mounted goes the way of `commit`: `WorkerKernel.snapshot()` without a
+- Snapshots in worker mode: raw `nodeFs()` mounts are served inside the
+  worker on Node (saved directly at the worker's snapshot point, as inline);
+  other 9p servers (`MemoryFs`, custom `Fs`, wrapped `nodeFs()`) run on the
+  owner, which the worker's snapshot point cannot save, so a snapshot with
+  any owner-served mount goes the way of `commit`: `WorkerKernel.snapshot()` without a
   `commit` or `hold` of the caller's makes its own (a commit that keeps
   the snapshot, a hold that answers "stop" for `stop` and "continue"
   otherwise, `dropCaches` as for a plain snapshot) and posts `snapshot`.
@@ -1310,7 +1312,10 @@ parts that are easy to get wrong.
   at CID 2, behind `vm.vsock`.
 - Credit: each connection advertises `bufferSize` (256 KiB default) and
   counts as consumed only what the reader took from `readable` (pull
-  stream, highWaterMark 0). CREDIT_UPDATE goes out when the guest's view
+  stream, highWaterMark 0), or what an internal `directVsockConnection()`
+  consumer (the 9p server) took in `onData` while unpaused (pausing holds
+  unread chunks in `#rx` for backpressure; synchronous replies piggyback
+  the updated `fwd_cnt`). CREDIT_UPDATE goes out when the guest's view
   of free space falls below half of the guest's window, which is the
   smaller of `bufferSize` and the guest's `buf_alloc` (Linux caps sends to
   its own buffer and never asks; measuring against `bufferSize` alone
@@ -1325,8 +1330,11 @@ parts that are easy to get wrong.
   and waits up to 8 s (`VSOCK_CLOSE_TIMEOUT`) for the guest's RST, then
   resets. The guest sees a host RST as EOF on reads and EPIPE on writes; a
   refused guest connect is ECONNRESET.
-- User callbacks run from a microtask, never inside the kernel's import.
-  Packets from the guest are copies.
+- Public listener callbacks run from a microtask, never inside the
+  kernel's import. The internal 9p server attaches via
+  `directVsockConnection()` and dispatches synchronous `Fs` calls inside
+  `wasm_driver_vsock_send` (catching all handler and log errors so nothing
+  throws into the import). Packets from the guest are copies.
 - Do not feed a throughput test from busybox `head -c`: it copies a byte
   at a time (~22 MiB/s by itself).
 - Test: `test/api.test.ts` (inline and worker) with
@@ -1579,7 +1587,11 @@ parts that are easy to get wrong.
   `MountError`. kwtty and kw9p are in the base's kw layer, so every
   distro and the base shell have them; a root without the base (a
   `--disk` root, `initrd: null`) does not.
-- The server and the handlers run on the owner, as vsock does. A mount
+- MemoryFs and custom Fs handlers run on the owner, as vsock does; on Node
+  in worker mode, unmodified `nodeFs()` mounts are served directly inside
+  the kernel worker (`worker-serve.ts`, with live `stats` over a 32-byte
+  `SharedArrayBuffer` and seamless foreign-attach handoff to the owner for
+  other mounts). A mount
   runs `kw9p` through `execSubprocess()`. `spawn()` and `exec()` wait
   until createKernel's mounts are done, so a first `exec()` sees them. An
   object is a `{ fs, ... }` spec only when it has `fs` (an object) and
@@ -1721,6 +1733,8 @@ parts that are easy to get wrong.
   | inline | 7 (0) | 120 (3) | 132 (3) | 190 / 102 | 739 / 1025 | 518 | 357 | 1791 (21.7k) |
   | worker | 13 (0) | 285 (3) | 287 (3) | 275 / 105 | 389 / 961 | 455 | 659 | 3185 (22.6k) |
   | inline, nodeFs | 2 (0) | 256 (3) | 262 (3) | 263 / 107 | 289 / 801 | 388 | 709 | 2890 (22.6k) |
+
+  On 2026-12-26 (after synchronous `nodeFs` and worker-local serving over the direct 9p path, `--quick`, 5-round medians): `worker, nodeFs` runs at open+close `56 µs` (3 RT), cat `67 µs` (3 RT), ls -l 1000 `63 / 30 ms`, read 128k `1103 MB/s`, write 1M `1063 MB/s`, create `200 µs`, workload `683 ms` (18.6k RT); with a 1-CPU `while :; do :; done` spinner, open+close `0.70 ms` and uncached 16 MiB `dd` `49.3 ms`.
 
   The same workload takes about 720 ms on tmpfs. One round trip is about
   50 µs inline and 100 µs in a worker; run to run the throughput columns

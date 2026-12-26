@@ -29,7 +29,7 @@ import { UsbRemote, usbPorts, usbTransfer, type UsbOption } from "./usb.ts";
 import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
 import { fetchOver } from "./http.ts";
 import { CommandTable, type HostCommand, type parseCommands } from "./commands.ts";
-import { MountTable, type FsSource, type Mount, type MountOptions, type parseMounts } from "./mounts.ts";
+import { MountTable, type FsSource, type Mount, type MountOptions, type MountsSnapshot, type WorkerMountBridge, type parseMounts } from "./mounts.ts";
 import type { GlHost } from "./gl.ts";
 import type { VkHost } from "./vk.ts";
 import type { VaHost } from "./va.ts";
@@ -46,7 +46,7 @@ import { createSoundRing } from "./sound-ring.ts";
 import { createSoundInRing } from "./sound-in-ring.ts";
 import { ConsoleOutput, errorText } from "./output.ts";
 import { SHARED_SNAPSHOT_BYTES, SnapshotCommitError, newSnapshotMemory, receivedSnapshot, restoreSnapshotMemory, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
-import type { FromWorker, ToWorker, WorkerBootSpec, WorkerEndpoint, WorkerExit, WorkerSource } from "./worker-protocol.ts";
+import type { FromWorker, ToWorker, WorkerBootSpec, WorkerEndpoint, WorkerExit, WorkerMountRestore, WorkerSource } from "./worker-protocol.ts";
 
 /** How long stop() waits for the worker to confirm (it first lets saves in flight commit, up to 10 s) before it ends the worker anyway. */
 const STOP_GRACE_MS = 12000;
@@ -173,6 +173,8 @@ export interface WorkerKernelOptions {
 	cameraChunks?: SharedArrayBuffer;
 	/** The vsock protocol runs here (VsockHost); the worker's kernel only passes packets. */
 	vsock?: boolean | VsockOption;
+	/** True when the worker can serve host-directory 9p exports (nodeFs()) directly on its own thread. */
+	workerFs?: boolean;
 	/** kwshm: the API (ShmClient) runs here, the calls run in the worker. */
 	shm?: boolean;
 	/** kwserial: the ports (SerialHost and its backends) run here, the kernel's end in the worker. */
@@ -259,6 +261,8 @@ export class WorkerKernel implements KernelHandle {
 	/** createKernel's mounts that a restore did not serve again (restoreMounts()). */
 	#mountsLeft: ReturnType<typeof parseMounts> | undefined;
 	#mounts: MountTable;
+	#p9Adds = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
+	#nextP9Add = 1;
 	#commands: CommandTable;
 	#gl: GlHost | undefined;
 	#vk: VkHost | undefined;
@@ -358,7 +362,19 @@ export class WorkerKernel implements KernelHandle {
 				log: opts.log,
 			});
 		}
-		this.#mounts = new MountTable(this.#vsock, opts.log);
+		const workerMounts: WorkerMountBridge | undefined = opts.workerFs ? {
+			add: (spec) => new Promise<void>((resolve, reject) => {
+				if (this.#result) {
+					reject(new Error("the kernel exited"));
+					return;
+				}
+				const id = this.#nextP9Add++;
+				this.#p9Adds.set(id, { resolve, reject });
+				post({ t: "p9-add", id, ...spec });
+			}),
+			remove: (name) => post({ t: "p9-remove", name }),
+		} : undefined;
+		this.#mounts = new MountTable(this.#vsock, opts.log, workerMounts);
 		this.#commands = new CommandTable(this.#vsock, opts.log);
 		if (opts.gpu) {
 			const gpu = opts.gpu;
@@ -522,6 +538,26 @@ export class WorkerKernel implements KernelHandle {
 			break;
 		case "vsock-ready":
 			this.#vsock?.deviceReady(m.guestCid, m.rxMax);
+			break;
+		case "p9-added": {
+			const p = this.#p9Adds.get(m.id);
+			this.#p9Adds.delete(m.id);
+			if (m.ok) p?.resolve();
+			else p?.reject(new Error(m.error));
+			break;
+		}
+		case "p9-conn":
+			this.#mounts.workerConnected(m.name, m.connected);
+			break;
+		case "p9-handoff":
+			if (this.#vsock) {
+				try {
+					const conn = this.#vsock.adopt(m.conn);
+					this.#mounts.adoptConnection(conn, m.msize, m.frame);
+				} catch (e) {
+					this.#log(`[9p] handoff failed: ${(e as Error)?.message ?? e}`);
+				}
+			}
 			break;
 		case "tunnel":
 			if (this.#tailscale) for (const p of m.packets) this.#tailscale.sendPacket(p);
@@ -705,6 +741,8 @@ export class WorkerKernel implements KernelHandle {
 		this.#va?.shutdown();
 		void this.#tailscale?.close();
 		this.#commands.shutdown();
+		for (const p of this.#p9Adds.values()) p.reject(new Error(`the kernel worker has ended (${res.reason})`));
+		this.#p9Adds.clear();
 		this.#mounts.shutdown();
 		this.#vsock?.shutdown();
 		for (const resolve of this.#profiles.values()) resolve(this.#profile);
@@ -929,13 +967,14 @@ export class WorkerKernel implements KernelHandle {
 
 	/**
 	 * @internal createKernel({ worker, restore, mounts }), before the worker
-	 * boots: serve the snapshot's mounts again here (their 9p servers run on
-	 * this thread). Returns the connections the restored kernel keeps.
+	 * boots: serve the snapshot's mounts again (host directories in the worker,
+	 * everything else here). Returns the connections the restored kernel keeps
+	 * and any worker-side mount restore specs.
 	 */
-	async restoreMounts(snap: KernelSnapshot, list: ReturnType<typeof parseMounts>): Promise<string[]> {
-		const { keep, rest } = await this.#mounts.restore(snap.devices?.vsock?.mounts, list);
+	async restoreMounts(snap: KernelSnapshot, list: ReturnType<typeof parseMounts>): Promise<{ keep: string[]; ownerP9Keep: number[]; workerRestore?: { next: number; mounts: WorkerMountRestore[] } }> {
+		const { keep, ownerP9Keep, workerRestore, rest } = await this.#mounts.restore(snap.devices?.vsock?.mounts, list);
 		this.#mountsLeft = rest;
-		return [...keep];
+		return { keep: [...keep], ownerP9Keep, workerRestore };
 	}
 
 	/** Host commands, as inline (commands.ts): the handlers run on this thread. */
@@ -1091,7 +1130,7 @@ export class WorkerKernel implements KernelHandle {
 		if (why) return Promise.reject(new Error(`snapshot: ${why}`));
 		if (commit !== undefined && typeof commit !== "function") return Promise.reject(new TypeError("snapshot: commit must be a function"));
 		if (hold !== undefined && (typeof hold !== "function" || !commit)) return Promise.reject(new TypeError("snapshot: hold must be a function, and needs commit"));
-		const own = !commit && this.#mounts.mounts.size > 0;
+		const own = !commit && this.#mounts.hasOwnerMounts;
 		if (own) {
 			const { stop } = opts;
 			// #commitHeld() keeps the snapshot (`held`), which snapshot-result resolves with.
@@ -1127,13 +1166,13 @@ export class WorkerKernel implements KernelHandle {
 	#commitHeld(id: number, snap: KernelSnapshot, vsockIn: number): void {
 		const w = this.#snapshots.get(id);
 		if (!w?.commit) return;
-		if (this.#mounts.mounts.size) {
+		if (this.#mounts.hasOwnerMounts) {
 			let busy = this.#mounts.snapshotBusy();
-			const mounts = busy ? undefined : this.#mounts.save();
+			const ownerMounts = busy ? undefined : this.#mounts.save();
 			const late = this.#vsockSent - vsockIn;
 			if (!busy && late > VSOCK_SENT_RING) busy = `${late} vsock packets are on the way to the guest`;
-			else if (!busy && late && mounts) {
-				const keep = new Set(mounts.mounts.map((m) => `${m.export.conn.remotePort}:${m.export.conn.localPort}`));
+			else if (!busy && late && ownerMounts) {
+				const keep = new Set(ownerMounts.mounts.map((m) => `${m.export.conn.remotePort}:${m.export.conn.localPort}`));
 				let n = 0;
 				for (let i = vsockIn; i < this.#vsockSent; i++) {
 					const at = (i % VSOCK_SENT_RING) * 2;
@@ -1146,7 +1185,13 @@ export class WorkerKernel implements KernelHandle {
 				if (!this.#result) this.#endpoint.post({ t: "snapshot-commit", id, ok: false, error: `host file systems: ${busy}` });
 				return;
 			}
-			if (mounts && snap.devices.vsock) snap.devices.vsock = { ...snap.devices.vsock, mounts };
+			if (ownerMounts && snap.devices.vsock) {
+				const prev = snap.devices.vsock.mounts;
+				const merged: MountsSnapshot = prev
+					? { next: Math.max(prev.next, ownerMounts.next, this.#mounts.nextExport), mounts: [...prev.mounts, ...ownerMounts.mounts] }
+					: { ...ownerMounts, next: Math.max(ownerMounts.next, this.#mounts.nextExport) };
+				snap.devices.vsock = { ...snap.devices.vsock, mounts: merged };
+			}
 		}
 		w.held = snap;
 		const abort = (w.abort = new AbortController());
@@ -1234,7 +1279,16 @@ export class WorkerKernel implements KernelHandle {
 	/** The latest snapshot from the worker, with uptimeMs brought up to date while it runs. */
 	stats(): InstanceStats {
 		const s = this.#stats!;
-		const vsock: VsockStats | undefined = this.#vsock ? { ...this.#vsock.stats } : undefined;
+		let vsock: VsockStats | undefined;
+		if (this.#vsock) {
+			const o = this.#vsock.stats;
+			const w = s.vsock;
+			vsock = w ? {
+				open: o.open + w.open, accepted: o.accepted + w.accepted, connected: o.connected + w.connected,
+				refused: o.refused + w.refused, resets: o.resets + w.resets,
+				bytesIn: o.bytesIn + w.bytesIn, bytesOut: o.bytesOut + w.bytesOut, violations: o.violations + w.violations,
+			} : { ...o };
+		}
 		return { ...s, vsock, shm: this.#shm?.stats, serial: this.#serial?.stats, bluetooth: this.#bluetooth?.stats, usb: this.#usb?.stats, uptimeMs: this.#result || !s.uptimeMs ? s.uptimeMs : s.uptimeMs + performance.now() - this.#statsAt };
 	}
 }
@@ -1272,14 +1326,19 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 	const endpoint = platform.spawnWorker!();
 	const vm = new WorkerKernel(endpoint, {
 		onOutput: opts.onOutput, onProgress: progress, log, onDiskError: opts.onDiskError,
-		display: opts.display ?? (opts.gpu ? true : undefined), onDisplay: opts.onDisplay, onInput: opts.onInput, sound: opts.sound, soundRing, soundIn: opts.soundIn, soundInRing, camera: opts.camera, cameraFrames, cameraStore, cameraChunks, vsock: opts.vsock ?? true, shm: opts.shm, serial: opts.serial, bluetooth: opts.bluetooth, usb: opts.usb, shared,
+		display: opts.display ?? (opts.gpu ? true : undefined), onDisplay: opts.onDisplay, onInput: opts.onInput, sound: opts.sound, soundRing, soundIn: opts.soundIn, soundInRing, camera: opts.camera, cameraFrames, cameraStore, cameraChunks, vsock: opts.vsock ?? true, workerFs: !!platform.workerFs, shm: opts.shm, serial: opts.serial, bluetooth: opts.bluetooth, usb: opts.usb, shared,
 		console: consoleRing, gpu,
 	});
-	// A snapshot's host file systems are served here again before the worker resumes the kernel.
+	// A snapshot's host file systems are served again before the worker resumes the kernel.
 	let vsockKeep: string[] | undefined;
+	let ownerP9Keep: number[] | undefined;
+	let workerMountsRestore: { next: number; mounts: WorkerMountRestore[] } | undefined;
 	if (opts.restore?.devices?.vsock?.mounts?.mounts.length) {
 		try {
-			vsockKeep = await vm.restoreMounts(opts.restore, mounts);
+			const r = await vm.restoreMounts(opts.restore, mounts);
+			vsockKeep = r.keep;
+			if (r.ownerP9Keep.length) ownerP9Keep = r.ownerP9Keep;
+			workerMountsRestore = r.workerRestore;
 		} catch (e) {
 			vm.abandon((e as Error)?.message ?? String(e));
 			throw new BootError("boot", `snapshot: host file systems: ${(e as Error)?.message ?? e}`, { cause: e });
@@ -1340,6 +1399,7 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 			soundIn: opts.soundIn ? { ...(soundInRing && { ring: soundInRing }) } : false,
 			camera: opts.camera ? { ...(cameraFrames && { frames: cameraFrames }), ...(cameraCodecs.length && { compressed: cameraCodecs }), ...(cameraChunks && { chunks: cameraChunks }) } : false,
 			vsock: !!(opts.vsock ?? true),
+			...(typeof opts.vsock === "object" && opts.vsock.bufferSize !== undefined ? { vsockBufferSize: opts.vsock.bufferSize } : {}),
 			shm: !!opts.shm,
 			serial: serialPorts(opts.serial) || undefined,
 			bluetooth: !!opts.bluetooth || undefined,
@@ -1349,6 +1409,8 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 			console: consoleRing,
 			restore,
 			vsockKeep,
+			ownerP9Keep,
+			workerMountsRestore,
 			profile: opts.profile === true ? {} : opts.profile || undefined,
 		};
 		transfer = [...kernelTransfer, ...initrdTransfer, ...diskTransfer, ...restoreTransfer];

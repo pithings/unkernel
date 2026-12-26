@@ -59,6 +59,7 @@ export function nodePlatform(bundledKernel: URL): Platform {
 		absoluteUrl: (src) => pathToFileURL(resolve(src)).href,
 		devices: nodeDevices,
 		distroSpec: nodeDistroSpec,
+		workerFs: true,
 		// net.tailscale: the client is a chunk of its own, imported only then.
 		tailscale: loadTailscale,
 	};

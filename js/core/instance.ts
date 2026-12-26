@@ -538,6 +538,8 @@ export interface Platform {
 	defaultMemoryFallbackMiB?: number[];
 	/** Start a worker running serveKernel() (worker-serve.ts); without it there is no worker mode. */
 	spawnWorker?: () => WorkerEndpoint;
+	/** True when the worker can open host-directory Fs exports (nodeFs()) directly on its own thread. */
+	workerFs?: boolean;
 	/** Start a thread running a secondary CPU of an SMP kernel (cpu.ts, runCpu()); without it the kernel gets one CPU. */
 	spawnCpu?: (init: CpuInit) => CpuEndpoint;
 	/** Why spawnCpu cannot work on the kernel's thread (browsers: no cross-origin isolation, a main thread), or undefined. */

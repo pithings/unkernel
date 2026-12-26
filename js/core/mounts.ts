@@ -4,8 +4,9 @@
 // vm.mount(). Built on the 9p server (9p.ts) and kwtty (tty.ts): the server
 // listens on vsock port 564, and a mount runs `kw9p NAME PATH [ro]` in the
 // guest through exec(), which retries its connect while kwtty is not up
-// yet. Both run on the thread that owns the VM, so the API and the handlers
-// are the same inline and in worker mode.
+// yet. MemoryFs and custom Fs run on the thread that owns the VM, while
+// unmodified nodeFs() mounts in Node worker mode run inside the kernel worker
+// so their 9p traffic skips the worker-owner MessagePort.
 //
 //   const vm = await createKernel({ mounts: { "/mnt/host": { "hello.txt": "hi\n" } } });
 //   await vm.exec("cat", ["/mnt/host/hello.txt"]);    // spawn() and exec() wait for these mounts
@@ -32,10 +33,11 @@
 // as any host change).
 
 import { P9_PORT, serve9p, type P9Export, type P9ExportSnapshot, type P9Server } from "./9p.ts";
-import type { Fs } from "./fs.ts";
+import { workerFsDir, type Fs } from "./fs.ts";
 import { MemoryFs, type FsTree } from "./memfs.ts";
 import { PtyError, execSubprocess, type ExecResult } from "./tty.ts";
-import { VsockHost, type Vsock } from "./vsock.ts";
+import { VsockHost, type Vsock, type VsockConnection } from "./vsock.ts";
+import type { WorkerMountRestore } from "./worker-protocol.ts";
 
 /** A file system to mount: an Fs (MemoryFs, nodeFs(), your own) or a plain object tree (made a MemoryFs). */
 export type FsSource = Fs | FsTree;
@@ -249,30 +251,123 @@ export async function guestRun(vsock: Vsock, file: string, args: string[], timeo
 	}
 }
 
+/** @internal MountStats backed by a 32-byte SharedArrayBuffer (4 x u64: requests, errors, bytesRead, bytesWritten). */
+export function sharedMountStats(buf: SharedArrayBuffer, writer = false): MountStats {
+	const u = new BigUint64Array(buf, 0, 4);
+	let req = 0, err = 0, rd = 0, wr = 0;
+	if (writer) {
+		return {
+			get requests() { return req; },
+			set requests(v: number) { req = v; Atomics.store(u, 0, BigInt(v)); },
+			get errors() { return err; },
+			set errors(v: number) { err = v; Atomics.store(u, 1, BigInt(v)); },
+			get bytesRead() { return rd; },
+			set bytesRead(v: number) { rd = v; Atomics.store(u, 2, BigInt(v)); },
+			get bytesWritten() { return wr; },
+			set bytesWritten(v: number) { wr = v; Atomics.store(u, 3, BigInt(v)); },
+		};
+	}
+	return {
+		get requests() { return Number(Atomics.load(u, 0)); },
+		get errors() { return Number(Atomics.load(u, 1)); },
+		get bytesRead() { return Number(Atomics.load(u, 2)); },
+		get bytesWritten() { return Number(Atomics.load(u, 3)); },
+	};
+}
+
+/** @internal Runs a host-directory 9p export (nodeFs()) inside the kernel worker. */
+export interface WorkerMountBridge {
+	add(spec: { name: string; path: string; dir: string; readOnly: boolean; timeout?: number; inodes?: "backend" | "path"; statsBuf?: SharedArrayBuffer }): Promise<void>;
+	remove(name: string): void;
+}
+
+class WorkerExport implements P9Export {
+	readonly name: string;
+	readonly byPath: boolean;
+	readonly stats: MountStats;
+	connected: boolean;
+	removed = false;
+	onConnection: ((connected: boolean) => void) | undefined;
+	#onRemove: (name: string) => void;
+
+	constructor(name: string, byPath: boolean, statsBuf: SharedArrayBuffer | undefined, connected: boolean, onRemove: (name: string) => void) {
+		this.name = name;
+		this.byPath = byPath;
+		this.stats = statsBuf ? sharedMountStats(statsBuf, false) : { requests: 0, errors: 0, bytesRead: 0, bytesWritten: 0 };
+		this.connected = connected;
+		this.#onRemove = onRemove;
+	}
+
+	setConnected(open: boolean): void {
+		if (this.removed || this.connected === open) return;
+		this.connected = open;
+		try { this.onConnection?.(open); } catch {}
+	}
+
+	remove(): void {
+		if (this.removed) return;
+		this.removed = true;
+		this.connected = false;
+		this.onConnection = undefined;
+		this.#onRemove(this.name);
+	}
+}
+
 /** @internal The mounts of one instance (KernelInstance and WorkerKernel each have one). */
 export class MountTable {
 	#vsock: Vsock | undefined;
 	#log: (msg: string) => void;
+	#worker: WorkerMountBridge | undefined;
 	#server: P9Server | undefined;
 	#mounts = new Map<string, MountHandle>();
+	#workerExports = new Map<string, WorkerExport>();
 	/** createKernel's mounts while they run: rejects with the first failure. */
 	#boot: Promise<unknown> | undefined;
 	#down = false;
 
-	constructor(vsock: Vsock | undefined, log: (msg: string) => void) {
+	constructor(vsock: Vsock | undefined, log: (msg: string) => void, worker?: WorkerMountBridge) {
 		this.#vsock = vsock;
 		this.#log = log;
+		this.#worker = worker;
 	}
 
 	get mounts(): ReadonlyMap<string, Mount> {
 		return this.#mounts;
 	}
 
+	/** True when at least one mount is served on this (owner) thread rather than in the worker. */
+	get hasOwnerMounts(): boolean {
+		for (const h of this.#mounts.values()) if (!(h.exp instanceof WorkerExport)) return true;
+		return false;
+	}
+
+	/** Next export number allocated on this table (shared across owner and worker exports). */
+	get nextExport(): number {
+		return this.#server?.next ?? 1;
+	}
+
+	/** Worker reported that a worker-local 9p export opened or closed its guest connection. */
+	workerConnected(name: string, connected: boolean): void {
+		this.#workerExports.get(name)?.setConnected(connected);
+	}
+
+	/** Take over a guest 9p connection handed off from the worker after Tversion. */
+	adoptConnection(conn: VsockConnection, msize: number, frame: Uint8Array): void {
+		const vsock = this.#vsock;
+		if (!vsock || this.#down) {
+			conn.reset();
+			return;
+		}
+		this.#server ??= serve9p(vsock, this.#log);
+		this.#server.adoptConnection(conn, msize, frame);
+	}
+
 	/**
 	 * Why a snapshot cannot be started now, or undefined. Mounts do not
 	 * refuse it: inline the 9p server runs on the kernel's thread, so it is
-	 * saved at the snapshot point; in worker mode it is saved on the owner
-	 * while the worker holds the kernel there (WorkerKernel.snapshot()).
+	 * saved at the snapshot point; in worker mode worker-local nodeFs() mounts
+	 * are saved at the snapshot point in the worker and owner-side mounts on
+	 * the owner while the worker holds the kernel there (WorkerKernel.snapshot()).
 	 */
 	snapshotBlocker(): string | undefined {
 		if (this.#boot) return "createKernel's mounts are still being mounted";
@@ -280,23 +375,25 @@ export class MountTable {
 		return undefined;
 	}
 
-	/** At the snapshot point: why the mounts cannot be saved now (a request in flight), or "". */
+	/** At the snapshot point: why the mounts served here cannot be saved now (a request in flight), or "". */
 	snapshotBusy(): string {
 		const why = this.snapshotBlocker();
 		if (why) return why;
 		for (const h of this.#mounts.values()) {
+			if (h.exp instanceof WorkerExport) continue;
 			const b = this.#server!.exportBusy(h.exp);
 			if (b) return `host file system ${h.path}: ${b}`;
 		}
 		return "";
 	}
 
-	/** At the snapshot point (snapshotBusy() was ""): the mounts, or undefined without any. */
+	/** At the snapshot point (snapshotBusy() was ""): the mounts served here, or undefined without any. */
 	save(): MountsSnapshot | undefined {
-		if (!this.#mounts.size || !this.#server) return undefined;
+		const owner = [...this.#mounts.values()].filter((h) => !(h.exp instanceof WorkerExport));
+		if (!owner.length || !this.#server) return undefined;
 		return {
 			next: this.#server.next,
-			mounts: [...this.#mounts.values()].map((h) => ({ path: h.path, readOnly: h.readOnly, ...(h.exp.byPath ? { inodes: "path" as const } : {}), export: this.#server!.saveExport(h.exp) })),
+			mounts: owner.map((h) => ({ path: h.path, readOnly: h.readOnly, ...(h.exp.byPath ? { inodes: "path" as const } : {}), export: this.#server!.saveExport(h.exp) })),
 		};
 	}
 
@@ -307,25 +404,49 @@ export class MountTable {
 	 * (VsockDevice.keep) and the given mounts that were not in the
 	 * snapshot, which mountAll() mounts once the kernel runs.
 	 */
-	async restore(saved: MountsSnapshot | undefined, given: Parsed[]): Promise<{ keep: Set<string>; rest: Parsed[] }> {
+	async restore(saved: MountsSnapshot | undefined, given: Parsed[]): Promise<{ keep: Set<string>; ownerP9Keep: number[]; workerRestore?: { next: number; mounts: WorkerMountRestore[] }; rest: Parsed[] }> {
 		const keep = new Set<string>();
-		if (!saved?.mounts.length) return { keep, rest: given };
+		const ownerP9Keep: number[] = [];
+		const workerMounts: WorkerMountRestore[] = [];
+		if (!saved?.mounts.length) return { keep, ownerP9Keep, rest: given };
 		const vsock = this.#vsock;
 		if (!(vsock instanceof VsockHost)) throw new MountError("ENODEV", "host file systems in a snapshot need this instance's vsock host");
 		this.#server ??= serve9p(vsock, this.#log);
 		this.#server.next = Math.max(this.#server.next, saved.next);
 		for (const m of saved.mounts) {
 			const g = given.find((x) => x.path === m.path)!;
-			const conn = vsock.adopt(m.export.conn);
+			const fs = toFs(g.fs);
+			const dir = this.#worker ? workerFsDir(fs) : undefined;
 			// The kernel's socket: guest port (the connection's remote end) : host port.
 			keep.add(`${m.export.conn.remotePort}:${m.export.conn.localPort}`);
-			const exp = await this.#server.restoreExport(toFs(g.fs), { readOnly: m.readOnly, timeout: g.opts.requestTimeout, inodes: m.inodes }, m.export, conn);
+			if (dir !== undefined && this.#worker) {
+				const statsBuf = typeof SharedArrayBuffer === "function" ? new SharedArrayBuffer(32) : undefined;
+				const exp = new WorkerExport(m.export.name, m.inodes === "path", statsBuf, true, (name) => {
+					this.#workerExports.delete(name);
+					this.#worker?.remove(name);
+				});
+				this.#workerExports.set(exp.name, exp);
+				workerMounts.push({ path: m.path, dir, readOnly: m.readOnly, timeout: g.opts.requestTimeout, inodes: m.inodes, export: m.export, statsBuf });
+				const h = new MountHandle(this, exp, m.path, m.readOnly);
+				h.state = "mounted";
+				this.#mounts.set(m.path, h);
+				this.#watch(h);
+				continue;
+			}
+			const conn = vsock.adopt(m.export.conn);
+			ownerP9Keep.push(m.export.conn.remotePort >>> 0);
+			const exp = await this.#server.restoreExport(fs, { readOnly: m.readOnly, timeout: g.opts.requestTimeout, inodes: m.inodes }, m.export, conn);
 			const h = new MountHandle(this, exp, m.path, m.readOnly);
 			h.state = "mounted";
 			this.#mounts.set(m.path, h);
 			this.#watch(h);
 		}
-		return { keep, rest: given.filter((g) => !saved.mounts.some((m) => m.path === g.path)) };
+		return {
+			keep,
+			ownerP9Keep,
+			...(workerMounts.length ? { workerRestore: { next: saved.next, mounts: workerMounts } } : {}),
+			rest: given.filter((g) => !saved.mounts.some((m) => m.path === g.path)),
+		};
 	}
 
 	/** Unmounted in the guest (umount by hand, or the connection failed): the handle is gone. */
@@ -382,10 +503,37 @@ export class MountTable {
 			}
 		}
 		if (opts.inodes !== undefined && opts.inodes !== "backend" && opts.inodes !== "path") throw new MountError("EINVAL", `inodes must be "backend" or "path", not ${JSON.stringify(opts.inodes)}`);
-		const exp = this.#server.add(fs, { readOnly: opts.readOnly, timeout: opts.requestTimeout, inodes: opts.inodes });
-		const h = new MountHandle(this, exp, p, !!opts.readOnly);
-		this.#mounts.set(p, h);
-		this.#watch(h);
+		const dir = this.#worker ? workerFsDir(fs) : undefined;
+		let exp: P9Export;
+		if (dir !== undefined && this.#worker) {
+			const name = `fs${this.#server.next++}`;
+			const statsBuf = typeof SharedArrayBuffer === "function" ? new SharedArrayBuffer(32) : undefined;
+			const wexp = new WorkerExport(name, opts.inodes === "path", statsBuf, false, (n) => {
+				this.#workerExports.delete(n);
+				this.#worker?.remove(n);
+			});
+			this.#workerExports.set(name, wexp);
+			exp = wexp;
+			const h = new MountHandle(this, exp, p, !!opts.readOnly);
+			this.#mounts.set(p, h);
+			this.#watch(h);
+			try {
+				await this.#worker.add({ name, path: p, dir, readOnly: !!opts.readOnly, timeout: opts.requestTimeout, inodes: opts.inodes, statsBuf });
+			} catch (e) {
+				h.gone();
+				throw new MountError(this.#down ? "ECONNABORTED" : "EREMOTE", `mount ${p}: ${(e as Error)?.message ?? e}`, e);
+			}
+			if (this.#down) {
+				h.gone();
+				throw new MountError("ECONNABORTED", `mount ${p}: the kernel exited`);
+			}
+		} else {
+			exp = this.#server.add(fs, { readOnly: opts.readOnly, timeout: opts.requestTimeout, inodes: opts.inodes });
+			const h = new MountHandle(this, exp, p, !!opts.readOnly);
+			this.#mounts.set(p, h);
+			this.#watch(h);
+		}
+		const h = this.#mounts.get(p)!;
 		const fail = (e: MountError): never => {
 			h.gone();
 			throw e;
@@ -452,6 +600,7 @@ export class MountTable {
 		this.#down = true;
 		for (const h of [...this.#mounts.values()]) h.state = "gone";
 		this.#mounts.clear();
+		this.#workerExports.clear();
 		this.#server?.close();
 	}
 }
