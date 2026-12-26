@@ -193,7 +193,9 @@ and returns at once. For a user task `arch_stay_move()` sets TIF_KW_MOVE
 on its next way to user mode, at once if it runs in user mode, at the end
 of the call for itself (`taskset -c 1 cmd`, `pthread_setaffinity_np()` on
 itself), at the wakeup if it sleeps in a system call. A task let go
-meanwhile moves the upstream way (stopper or `move_queued_task()`). A held
+meanwhile moves the upstream way (stopper or `move_queued_task()`); if it is
+held again before the stopper runs, `migration_cpu_stop()` marks it likewise
+and lets the caller go, which would else wait for its next sleep to end. A held
 kthread gets EBUSY, unless it is moving itself (`arch_kthread_move()`).
 
 ### Placement
@@ -500,6 +502,40 @@ CPU's instance (`wasm_kw_cpu` is `kw_cpus[smp_processor_id()]`, and a task
 that moves starts afresh on the new CPU), so nothing compiled on one CPU is
 reachable from another. The atomics build makes exclusives, LSE and
 barriers atomic (a64/isa.md, Exclusives).
+
+## Programs on their task's stack
+
+kwprog (js.md, Programs on their task's stack; the top of
+`arch/wasm/kernel/kwprog.c`):
+
+- The program's instance and stack are in its CPU's host thread, so the task
+  stays there until it exits: `kw_stay_schedule()` and
+  `kw_exit_to_user_move()` never let it go (`kw_prog_held()`).
+  `sched_setaffinity()` to a mask without its CPU fails with EBUSY; a cpuset's
+  mask is recorded and has no effect on it. An affinity change that comes
+  between the start on a CPU and the hold moves the task first and starts
+  again (`kw_prog_hold()`, under `pi_lock`).
+- While it computes, its CPU takes no interrupt before the next system call or
+  `kw_prog_poll()`, which the host's rewrite of the module makes it call about
+  every 0.15 ms (js.md). `kw_prog_leave()` marks the CPU lazy for TLB flushes
+  (MM) and idle for RCU, so neither waits even for that: a module written to
+  hold the CPU can poll tens of milliseconds late. The marks cost
+  0.01-0.08 µs a system call. A missed flush cannot matter
+  meanwhile: the program reaches the kernel's memory only through the shim,
+  by the window's kernel address, and the window's pages are pinned;
+  `kw_prog_return()` flushes everything before the kernel uses the mm.
+- What needs that CPU itself waits for the poll: `smp_call_function()`,
+  stoppers (a move to or from it), `work_on_cpu()`, `lru_add_drain_all()`
+  (`drop_caches`), its timers, softirqs and other tasks, and on CPU 0 every
+  device and `kw_host_call()`. That cannot deadlock, since a program waits for
+  nothing outside its calls. Beside a program that computes on another CPU
+  (median / longest, ms; beside an arm64 process that computes in brackets;
+  2026-12-25, Ryzen 9 9950X3D, Node 24.22.1, inline on 2 and worker mode on 2
+  and 4 CPUs, load 9): a flush of its address space 0.01-0.02 / 0.15 (0.01-0.02
+  / 0.14), `drop_caches` 0.11-0.15 / 0.34 (0.11-0.14 / 0.52), a task's move
+  onto that CPU 0.06-0.08 / 10 (0.03 / 10), `/bin/true` there from fork to exit
+  7.4-7.5 / 12 (7.5 / 11; the scheduler's slices), an RCU grace period 18 /
+  19-37, as beside an idle CPU.
 
 ## Costs
 

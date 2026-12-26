@@ -5437,6 +5437,127 @@ static void mv_exec_check(void)
 	      away, n, cpus, err, abnormal, mv_w.bad);
 }
 
+/*
+ * Park cycles back to back (each requested as soon as this task resumes, so
+ * that it starts while others still do) while processes change the affinity
+ * of sleeping ones: each of those, resumed, has its CPU's stopper
+ * (migration/N) move it. A stopper parked while a task was still on its way
+ * out of the last cycle was asked twice with one work item, and ran it for
+ * ever: every later cycle fails.
+ */
+static void mv_park_check(void)
+{
+	enum { SLEEPERS = 4, MOVERS = 4, KIDS = SLEEPERS + MOVERS, CYCLES = 500 };
+	pid_t kid[KIDS];
+	struct park_info p = { 0 };
+	unsigned last;
+	int fd, i, n = 0, busy = 0;
+	double t0 = mono(), t = t0;
+
+	fd = open("/proc/kwpark", O_WRONLY);
+	if (fd < 0 || park_read(&p)) {
+		CHECK(0, "move: no /proc/kwpark");
+		return;
+	}
+	last = p.done;
+	for (i = 0; i < KIDS; i++) {
+		kid[i] = fork();
+		if (kid[i])
+			continue;
+		if (i < SLEEPERS)
+			for (;;)
+				pause();
+		for (unsigned k = i;; k++) {
+			unsigned long mask = 1UL << (k / SLEEPERS % mv.online);
+
+			syscall(SYS_sched_setaffinity, kid[k % SLEEPERS], sizeof(mask), &mask);
+		}
+	}
+	/* One cycle may find a task that cannot park; a stuck CPU fails them all. */
+	while (n < CYCLES && busy < 3 && mono() - t < 10 && write(fd, "1", 1) == 1 && !park_read(&p)) {
+		if (p.done == last)
+			continue;
+		last = p.done;
+		t = mono();
+		n++;
+		busy = p.result ? busy + 1 : 0;
+	}
+	close(fd);
+	for (i = KIDS - 1; i >= 0; i--)
+		kill(kid[i], SIGKILL);
+	CHECK(n == CYCLES && !busy,
+	      "move: %d of %d park cycles while affinities change (%.0f ms; last result %d, blocker %s)",
+	      n, CYCLES, (mono() - t0) * 1000, p.result, p.blocker);
+	if (n < CYCLES)
+		return;	/* a CPU stands still: they cannot all be reaped */
+	for (i = 0; i < KIDS; i++)
+		waitpid(kid[i], NULL, 0);
+}
+
+/*
+ * sched_setaffinity() on a process that is about to sleep again: pairs of one
+ * that sleeps in pause() and one that wakes it by a signal and then changes
+ * its affinity, which may find it just let go of its CPU and held there again
+ * when the stopper gets to it. The call must not wait for the sleep to end.
+ */
+static void mv_pause_handler(int sig)
+{
+	(void)sig;
+}
+
+static void mv_pause_check(void)
+{
+	enum { PAIRS = 4 };
+	struct { volatile double since; volatile long calls; } *s;
+	pid_t sleeper[PAIRS], waker[PAIRS];
+	int i, stuck = 0;
+	long calls = 0;
+
+	s = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	for (i = 0; i < PAIRS; i++) {
+		sleeper[i] = fork();
+		if (sleeper[i] == 0) {
+			signal(SIGUSR1, mv_pause_handler);
+			for (;;)
+				pause();
+		}
+		waker[i] = fork();
+		if (waker[i])
+			continue;
+		usleep(20000);	/* the handler is set */
+		for (unsigned r = i + 1;; s[i].calls++) {
+			unsigned long mask;
+
+			r = r * 1103515245 + 12345;
+			mask = 1UL << ((r >> 16) % mv.online);
+			kill(sleeper[i], SIGUSR1);
+			for (volatile unsigned k = (r >> 8) % 3000; k; k--)
+				;
+			s[i].since = mono();
+			syscall(SYS_sched_setaffinity, sleeper[i], sizeof(mask), &mask);
+			s[i].since = 0;
+		}
+	}
+	sleep(2);
+	for (i = 0; i < PAIRS; i++) {
+		double t = s[i].since;
+
+		calls += s[i].calls;
+		stuck += t && mono() - t > 1;
+	}
+	for (i = 0; i < PAIRS; i++) {
+		kill(waker[i], SIGKILL);
+		if (!stuck)
+			waitpid(waker[i], NULL, 0);
+	}
+	for (i = 0; i < PAIRS; i++) {
+		kill(sleeper[i], SIGKILL);
+		waitpid(sleeper[i], NULL, 0);
+	}
+	CHECK(!stuck, "move: %ld affinity changes of processes about to sleep in pause(): %d stuck", calls, stuck);
+	munmap(s, 4096);
+}
+
 static void move_checks(void)
 {
 	struct mv_stats a, b;
@@ -5463,6 +5584,8 @@ static void move_checks(void)
 		mv_wake_check(1);
 	mv_exec_check();
 	mv_setaff(0, mv.all);
+	mv_pause_check();
+	mv_park_check();
 	if (mv_stats_read(&b)) {
 		CHECK(0, "move: no /proc/kwmove");
 		return;

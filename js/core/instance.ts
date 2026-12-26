@@ -15,6 +15,8 @@ import { VsockHost, type Vsock, type VsockStats } from "./vsock.ts";
 import { inlineShm, type Shm, type ShmClient, type ShmStats } from "./shm.ts";
 import { SerialHost, serialPorts, type Serial, type SerialOption, type SerialStats } from "./serial.ts";
 import { BluetoothHost, type Bluetooth, type BluetoothOption, type BluetoothStats } from "./bluetooth.ts";
+import { checkPrograms } from "./prog-check.ts";
+import type { ProgStats } from "./prog.ts";
 import { UsbHost, UsbWorkerSide, attachUsbBackends, usbPorts, type Usb, type UsbOption, type UsbStats } from "./usb.ts";
 import type { GpuBackend, VirtioGpuStats } from "./virtio-gpu.ts";
 import { attachOn, connectOn, execOn, spawnOn, ttySessions, watchDefaultUser, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
@@ -280,6 +282,18 @@ export interface CreateKernelOptions {
 	 */
 	shm?: boolean;
 	/**
+	 * The guest runs executable .wasm files (WASI preview 1 or 0, one
+	 * thread) on their process's own stack in the kernel, so that their
+	 * system calls are direct calls (/dev/kwprog, prog.ts). Such a program
+	 * stays on the CPU it started on, and a snapshot is refused while one
+	 * runs. What cannot run so (threads, a module that prog-preempt.ts
+	 * refuses, an engine that lacks something, which the log says) goes to
+	 * serveWasiPrograms(), if that is there, as does a program with
+	 * KWWASI_RUN=worker in its environment. Default true; false: no device,
+	 * and every program needs serveWasiPrograms().
+	 */
+	wasmPrograms?: boolean;
+	/**
 	 * Serial ports (kwserial, serial.ts): the guest gets /dev/ttyACM0 to
 	 * ttyACM3 (or `ports` of them), and `serial` on the instance attaches a
 	 * backend to a port (a Web Serial SerialPort through webSerialBackend()
@@ -525,6 +539,8 @@ export interface InstanceStats extends KernelStats {
 	serial?: SerialStats;
 	bluetooth?: BluetoothStats;
 	usb?: UsbStats;
+	/** Where the guest has /dev/kwprog (CreateKernelOptions.wasmPrograms): the programs and their modules (prog.ts). */
+	wasmPrograms?: ProgStats;
 	/** virtio-gpu (gpu option): commands, transfers, flushes. */
 	gpu?: VirtioGpuStats;
 }
@@ -1164,6 +1180,7 @@ export class KernelInstance implements KernelHandle {
 			serial: this.#serial?.stats,
 			bluetooth: this.#bluetooth?.stats,
 			usb: this.#usb?.stats,
+			wasmPrograms: k.prog.enabled ? k.prog.stats : undefined,
 			gpu: k.gpu ? { ...k.gpu.stats } : undefined,
 		};
 	}
@@ -1386,6 +1403,12 @@ export async function bootLocalKernel(
 		log,
 	}) : undefined;
 
+	// What the engine cannot run on a task's stack must not be offered: kwwasi then takes every program.
+	const offered = opts.wasmPrograms ?? true;
+	const unfit = offered ? await checkPrograms((opts.cpus ?? 1) > 1) : undefined;
+	if (unfit) log(`[prog] this engine cannot run programs on their task's stack (${unfit}); not offered`);
+	const wasmPrograms = offered && !unfit;
+
 	let instance: KernelInstance | undefined;
 	let started!: () => void;
 	const startedP = new Promise<void>((r) => (started = r));
@@ -1419,6 +1442,7 @@ export async function bootLocalKernel(
 			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
 			onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
 			shm: !!opts.shm,
+			wasmPrograms,
 			serialPorts: nSerial,
 			onSerial: serialOpt?.raw ? serialOpt.raw.send : serialHost && ((m) => serialHost.receive(m)),
 			bluetooth: !!opts.bluetooth,

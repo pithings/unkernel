@@ -196,6 +196,10 @@
 //                                      fails to start then reloads once on the page's thread,
 //                                      boot.ts bootUpOnce()), else off; ?worker=0: the page's
 //                                      thread, one CPU unless ?cpus= asks for more.
+//   ?wasmprog=0                        URL only: no WASI program runs on its task's own stack in
+//                                      the kernel (the SDK's wasmPrograms, /dev/kwprog); each
+//                                      runs in a worker of its own (js/web/wasi.ts), as those do
+//                                      that cannot run so, or in an engine that cannot.
 //   ?shared=0                          in worker mode: messages even where shared memory works
 //                                      (to compare the two)
 //   ?cpus=N                            boot the SMP kernel on N CPUs (2 to 16, at most
@@ -447,6 +451,8 @@ export interface Config {
 	glParam: boolean;
 	/** The GL option was set (?gl= in the URL or the saved settings), not the default. */
 	glAsked: boolean;
+	/** ?wasmprog=: the SDK's wasmPrograms. */
+	wasmPrograms: boolean;
 	/** ?glload=eager: the SDK's gl.eager (the renderer loads before the boot). */
 	glEager: boolean;
 	/** This load's URL names ?gl= or ?gpu=: a suspended session must match them (else its own GL devices are kept for its resume, boot.ts). */
@@ -851,6 +857,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		glBlocked,
 		glWhy,
 		// Not settings (SETTING_NAMES): this load's URL only.
+		wasmPrograms: url.get("wasmprog") !== "0",
 		glStrictWaits: url.get("glwait") === "strict",
 		gpu: glParam && !glWhy && url.get("gpu") !== "0" && params.get("display") !== "0",
 		vk: vkParam && !vkWhy,

@@ -25,7 +25,10 @@ kernel (SMP, below).
   itself and sets `kw_park_final`. A task that has not parked after 2 s
   (stopped or traced, in a D-state sleep, a kernel thread without a park
   point, created but never woken) ends the cycle: every parked task is
-  resumed and the result is -EBUSY naming that task.
+  resumed and the result is -EBUSY naming that task. While a kwprog
+  program runs (its state is on its wasm stack) the cycle ends so at once,
+  before it disturbs anything (`kw_park_refused()`), and so does one in
+  which a program starts while user tasks park.
 - **User tasks**: kwparkd sets `TIF_NOTIFY_SIGNAL` (repeated every tick
   until the task parks), which ends interruptible sleeps. The task parks at
   the top of `user_mode_loop()`, after the exit work, where its state is
@@ -103,7 +106,8 @@ kernel (SMP, below).
   goes to `kthread_exit()`), or for a user task
   `irqentry_exit_to_user_mode()` (delivers signals that arrived while
   parked; no syscall-exit work, so no duplicate ptrace stop) and
-  `user_mode_loop()`.
+  `user_mode_loop()`. A task still `KW_PARK_RESUMING` when the next cycle
+  starts has not parked: the phases wait for it.
 
 ## Snapshots
 
@@ -252,6 +256,12 @@ CPUs).
   point continues (a user task runs `irqentry_exit_to_user_mode()` first).
   A task that parks just as a phase ends with -EBUSY sees the flag cleared
   (a barrier on both sides) and calls its park off itself.
+- **Stoppers** (`migration/N`) park after every user task and resume before
+  anything else. A resumed user task that may not stay on its CPU has the
+  stopper move it (`sched_stay_release()`), with one work item per CPU, free
+  again only because the stopper runs first: queued twice while the stopper
+  is parked, the item stays on its list and the stopper runs it for ever, so
+  that CPU does nothing else (kwtest's `move:` park check).
 - **Rendezvous** (park.c): kwparkd, parked last, sets a round number and
   `kw_park_final` and kicks every CPU. Each other CPU that reaches
   `arch_cpu_idle()` with nothing pending stores the round in its slot,
