@@ -124,7 +124,7 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
 warns if they differed, so a header change also needs a kernel commit and
 a patch re-export.
 
-- `KW_ABI_VERSION` is 9. `tlb.c` compares it with `kw_abi_version()` at
+- `KW_ABI_VERSION` is 10. `tlb.c` compares it with `kw_abi_version()` at
   boot and panics on a mismatch. Bump it in both copies on any change to
   the layout or the semantics; the header describes the current contract
   only. A new `KW_ISA_*` bit is an ABI change; implementing an extension
@@ -143,6 +143,25 @@ a patch re-export.
   belongs to a new module instance, so kwemu forgets its JIT slots without
   `kw_host_jit_free`, asks `kw_host_jit_caps` again and drops all decoded
   code.
+- **Address-space contexts** (`kw.asid=1`, off by default; `tlb.c`): each
+  CPU gives kwemu an area (`kw_set_ctx_area()`, `KW_CTX_AREA_SIZE`, about
+  0.7 MiB) and switches with `kw_switch_ctx()` instead of `kw_set_pgd()`,
+  naming one of `KW_CTX_SLOTS` slots (found by `mm->context.kw_id`, a
+  64-bit id never reused, so a reused page table starts empty; the least
+  recently switched to is replaced). Every flush of an
+  mm increments `mm->context.kw_gen` before it reaches the CPUs in
+  `mm_cpumask` (`flush_tlb_all()` counts in `kw_all_gen`), and a switch
+  passes `keep` only if the slot saw the current generations: a flush this
+  CPU did not apply (an mm that was not loaded, lazy TLB, a flush deferred
+  during a compile) makes the slot start empty. A flush applied to the live
+  slot moves its generation to its own if it was the next one, else a full
+  flush moves it to the mm's current one (`kw_flush_live()`).
+  The content epochs (8 bytes per page frame, from memblock in
+  `kw_cpu_alloc_boot()`) are incremented, atomically and after the write,
+  by every write user space may see: `arch_free_page()`,
+  `flush_dcache_page()` (`ARCH_IMPLEMENTS_FLUSH_DCACHE_PAGE`: page cache
+  writes), the uaccess writes (`kw_user_written()`: copies, `put_user()`,
+  futex operations) and ptrace's `flush_icache_user_page()`.
 - A `struct kw_cpu` is what `kw.cache=MiB` on the command line says, from
   `KW_CPU_SIZE` (9 MiB) to `KW_CPU_SIZE_MAX` (24 MiB; `tlb.c`,
   `kw_cpu_size`; another value is ignored with a `kw.cache:` message; the
@@ -200,9 +219,13 @@ a patch re-export.
   `KW_EV_FAULT`, and the kernel sets the bits directly (a fast path, like
   Svadu) or goes through `handle_mm_fault`.
 - Flushes: `flush_tlb_*` and `update_mmu_cache` call
-  `kw_flush_tlb_range`/`kw_flush_tlb_all`, `switch_mm` calls `kw_set_pgd`.
+  `kw_flush_tlb_range`/`kw_flush_tlb_all`, `switch_mm` calls `kw_set_pgd`
+  (with `kw.asid=1` `kw_switch_ctx`).
   Code the kernel or the host writes (COW copies, page reuse, file data,
-  kwshm) becomes visible only after one of these or a guest IC IVAU. A
+  kwshm) becomes visible only after one of these or a guest IC IVAU. With
+  `kw.asid=1` neither a flush nor a switch is: the content epochs cover the
+  kernel's writes, and other writers (`process_vm_writev()`, O_DIRECT
+  reads into user pages, the host through kwshm) need IC IVAU, as on arm64. A
   CPU's own guest stores into decoded code are tracked exactly and need no
   flush (kw_emu.h, Decoded-code cache).
 - `kw_clear_reservation` runs before every `kw_run()` in

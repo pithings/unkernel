@@ -8,6 +8,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -143,6 +144,7 @@ static int failures;
 #include <linux/fuse.h>
 #include <linux/futex.h>
 #include <poll.h>
+#include <spawn.h>
 #include <sys/epoll.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
@@ -5840,6 +5842,455 @@ static void jit_smp_checks(void)
 	mv_setaff(0, mv.all);
 }
 
+/*
+ * asid: code and translations across processes (kernel.md, Address-space
+ * contexts: with kw.asid=1 kwemu keeps the last address spaces of each CPU,
+ * and trusts the blocks of a page in every process while the page's content
+ * epoch is unchanged; without it the same checks cover plain flushes).
+ * Workers, two per CPU (up to 8), run their own code at one address and
+ * change it in every way a process can: stores into running code, W^X by
+ * mprotect(), munmap() and a new page (also one the kernel zeroed, which
+ * must raise SIGILL), a file rewritten between two mappings, a COW child,
+ * and a shared page that worker 0 rewrites by stores or read(); and a
+ * mapped file page that a child truncates while the worker sleeps must read
+ * the new contents. Meanwhile new images of kwtest start at the same
+ * addresses by fork() and exec. Then new images start from this mm alone
+ * (posix_spawn(), and clone(CLONE_VM) while this process waits) while
+ * threads on the other CPUs unmap pages, each a flush of this mm that may
+ * reach the child's CPU while it switches to its new mm in execve(). Each
+ * new image at once maps, writes and unmaps a data page at one address
+ * again and again (a stale translation would read the page before) and runs
+ * code at the workers' address. Every call's result is checked.
+ */
+#define AS_CODE_VA ((void *)0x100000000UL)
+#define AS_DATA_VA ((void *)0x108000000UL)
+#define AS_SHARED_VA ((void *)0x110000000UL)
+#define AS_CALLS 200000	/* enough for the JIT to compile the loop and the function */
+#define AS_CODE_WORDS 260
+#define AS_MS 4000
+#define AS_WORKERS_MAX 8
+
+typedef uint64_t (*as_fn)(uint64_t);
+
+static struct {
+	int failures, rounds, shared_seen;	/* shared_seen: calls of the shared page by workers but 0 */
+	long unmaps;
+	char first[160];
+} *as_sh;	/* shared by the workers */
+static int as_stop;
+
+/*
+ * f(x) = x * a + b at p + 0x400 (movz x1, #a; movz x2, #b; madd x0, x0, x1,
+ * x2; ret). The entry at p jumps there indirectly (adr x16, #0x400; br x16),
+ * so that the function is a block of its own, looked up after the entry's:
+ * the case in which the blocks of a page are trusted without a check.
+ */
+static void as_write(uint32_t *p, unsigned a, unsigned b)
+{
+	p[0] = 0x10002010u;
+	p[1] = 0xd61f0200u;
+	p[256] = 0xd2800001u | (a & 0xffff) << 5;
+	p[257] = 0xd2800002u | (b & 0xffff) << 5;
+	p[258] = 0x9b010800u;
+	p[259] = 0xd65f03c0u;
+}
+
+/* as_write() and IC IVAU, for code run where it is written. */
+static void as_emit(uint32_t *p, unsigned a, unsigned b)
+{
+	as_write(p, a, b);
+	__builtin___clear_cache((char *)p, (char *)(p + AS_CODE_WORDS));
+}
+
+/* A worker's failure: counted, and the first one described. */
+static void __attribute__((format(printf, 1, 2))) as_fail(const char *fmt, ...)
+{
+	va_list ap;
+
+	if (!as_sh || __atomic_fetch_add(&as_sh->failures, 1, __ATOMIC_RELAXED))
+		return;
+	va_start(ap, fmt);
+	vsnprintf(as_sh->first, sizeof(as_sh->first), fmt, ap);
+	va_end(ap);
+}
+
+/* AS_CALLS calls of f must sum to those of x * a + b. */
+static int as_check(as_fn f, const char *what, unsigned a, unsigned b)
+{
+	uint64_t sum = 0, want = 0;
+
+	for (uint64_t i = 0; i < AS_CALLS; i++) {
+		sum += f(i);
+		want += i * a + b;
+	}
+	if (sum != want)
+		as_fail("pid %d %s a=%u b=%u: sum %llu, want %llu", getpid(), what, a, b, (unsigned long long)sum,
+			(unsigned long long)want);
+	return sum == want;
+}
+
+static sigjmp_buf as_ill_jmp;
+
+static void as_on_ill(int sig)
+{
+	(void)sig;
+	siglongjmp(as_ill_jmp, 1);
+}
+
+/* An unlinked file in /tmp. */
+static int as_tmpfile(void)
+{
+	char path[] = "/tmp/kwtest-asid-XXXXXX";
+	int fd = mkstemp(path);
+
+	if (fd < 0)
+		_exit(2);
+	unlink(path);
+	return fd;
+}
+
+static void *as_map_file(void *at, int prot, int fd)
+{
+	void *p = mmap(at, 4096, prot, MAP_SHARED | MAP_FIXED, fd, 0);
+
+	if (p == MAP_FAILED)
+		_exit(2);
+	return p;
+}
+
+static void as_protect(void *p, int prot)
+{
+	if (mprotect(p, 4096, prot))
+		_exit(2);
+}
+
+static uint32_t *as_map_code(int prot)
+{
+	uint32_t *p = mmap(AS_CODE_VA, 4096, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+
+	if (p == MAP_FAILED)
+		_exit(2);
+	return p;
+}
+
+/* `kwtest asid-child`: a new image at the workers' addresses. */
+static int as_child(void)
+{
+	int stale = 0, code;
+
+	for (uint64_t i = 1; i <= 32; i++) {
+		volatile uint64_t *d = mmap(AS_DATA_VA, 4096, PROT_READ | PROT_WRITE,
+					    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+
+		if (d == MAP_FAILED)
+			return 2;
+		stale += d[0] != 0;
+		d[0] = i;
+		stale += d[0] != i;
+		munmap((void *)d, 4096);
+	}
+	as_emit(as_map_code(PROT_READ | PROT_WRITE | PROT_EXEC), 77, 5);
+	code = as_check((as_fn)AS_CODE_VA, "new image", 77, 5);
+	if (stale || !code)
+		printf("FAIL asid: pid %d (new image): %d stale data reads, code %s\n", getpid(), stale,
+		       code ? "ok" : "BAD");
+	return stale || !code;
+}
+
+/* The rounds run until `end`, and at least twice through every case (worker 0's case 5 both ways). */
+static void as_worker(int id, long end, int shm_fd)
+{
+	unsigned seed = 12345u * (id + 1);
+	uint32_t *shared_rx = as_map_file(AS_SHARED_VA, PROT_READ | PROT_EXEC, shm_fd);
+	unsigned *shared_ver = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 4096);
+	int pfd[2], status;
+
+	if (shared_ver == MAP_FAILED || pipe(pfd))
+		_exit(2);
+	for (int round = 0; round < 16 || mv_now_ms() < end; round++) {
+		unsigned a = (rand_r(&seed) & 0xfff) + 1, b = rand_r(&seed) & 0xffff;
+		uint32_t *p;
+
+		switch ((round + id) % 8) {
+		case 0:	/* stores into running code */
+			p = as_map_code(PROT_READ | PROT_WRITE | PROT_EXEC);
+			as_emit(p, a, b);
+			as_check((as_fn)p, "rwx", a, b);
+			as_emit(p, a + 1, b);
+			as_check((as_fn)p, "rwx rewritten", a + 1, b);
+			break;
+		case 1:	/* W^X */
+			p = as_map_code(PROT_READ | PROT_WRITE);
+			as_emit(p, a, b);
+			as_protect(p, PROT_READ | PROT_EXEC);
+			as_check((as_fn)p, "w^x", a, b);
+			as_protect(p, PROT_READ | PROT_WRITE);
+			as_emit(p, a + 2, b);
+			as_protect(p, PROT_READ | PROT_EXEC);
+			as_check((as_fn)p, "w^x rewritten", a + 2, b);
+			break;
+		case 2:	/* a new page at the same address */
+			p = as_map_code(PROT_READ | PROT_WRITE | PROT_EXEC);
+			as_emit(p, a, b);
+			as_check((as_fn)p, "remap first", a, b);
+			munmap(p, 4096);
+			p = as_map_code(PROT_READ | PROT_WRITE | PROT_EXEC);
+			as_emit(p, a + 3, b);
+			as_check((as_fn)p, "remap second", a + 3, b);
+			break;
+		case 3: {	/* a file rewritten between two mappings, no IC IVAU: the kernel's job */
+			uint32_t code[AS_CODE_WORDS] = { 0 };
+			int fd = as_tmpfile();
+
+			as_write(code, a, b);
+			if (pwrite(fd, code, sizeof(code), 0) != sizeof(code) || ftruncate(fd, 4096))
+				_exit(2);
+			p = as_map_file(AS_CODE_VA, PROT_READ | PROT_EXEC, fd);
+			as_check((as_fn)p, "file first", a, b);
+			munmap(p, 4096);
+			as_write(code, a + 4, b);
+			if (pwrite(fd, code, sizeof(code), 0) != sizeof(code))
+				_exit(2);
+			p = as_map_file(AS_CODE_VA, PROT_READ | PROT_EXEC, fd);
+			as_check((as_fn)p, "file rewritten", a + 4, b);
+			munmap(p, 4096);
+			close(fd);
+			break;
+		}
+		case 4: {	/* fork: the child rewrites its COW copy, the parent keeps its code */
+			pid_t child;
+
+			p = as_map_code(PROT_READ | PROT_WRITE | PROT_EXEC);
+			as_emit(p, a, b);
+			as_check((as_fn)p, "before fork", a, b);
+			child = fork();
+			if (child == 0) {
+				as_check((as_fn)p, "child inherited", a, b);
+				as_emit(p, a + 5, b);
+				as_check((as_fn)p, "child rewritten", a + 5, b);
+				_exit(0);
+			}
+			as_check((as_fn)p, "parent after fork", a, b);
+			if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status))
+				as_fail("pid %d COW child: status %#x", getpid(), child < 0 ? -1 : status);
+			as_check((as_fn)p, "parent after child", a, b);
+			break;
+		}
+		case 5:	/* the shared page, rewritten by worker 0 (odd version: being written) */
+			if (id == 0) {
+				uint32_t *rw = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+				uint32_t code[AS_CODE_WORDS] = { 0 };
+				unsigned v = __atomic_load_n(shared_ver, __ATOMIC_RELAXED);
+
+				if (rw == MAP_FAILED)
+					_exit(2);
+				__atomic_store_n(shared_ver, v + 1, __ATOMIC_RELAXED);
+				__atomic_thread_fence(__ATOMIC_SEQ_CST);
+				if (round & 8) {	/* written by the kernel: read() from a pipe */
+					as_write(code, v / 2 + 2, 7);
+					if (write(pfd[1], code, sizeof(code)) != sizeof(code) ||
+					    read(pfd[0], rw, sizeof(code)) != sizeof(code))
+						_exit(2);
+					__builtin___clear_cache((char *)rw, (char *)(rw + AS_CODE_WORDS));
+				} else {
+					as_emit(rw, v / 2 + 2, 7);
+				}
+				__atomic_store_n(shared_ver, v + 2, __ATOMIC_RELEASE);
+				munmap(rw, 4096);
+			}
+			for (int tries = 0; tries < 4; tries++) {
+				unsigned v1 = __atomic_load_n(shared_ver, __ATOMIC_ACQUIRE), v2;
+				uint64_t got, want = 1000ull * (v1 / 2 + 1) + 7;
+
+				__asm__ volatile("isb" ::: "memory");
+				if (v1 & 1)
+					continue;
+				got = ((as_fn)shared_rx)(1000);
+				__atomic_thread_fence(__ATOMIC_ACQUIRE);
+				v2 = __atomic_load_n(shared_ver, __ATOMIC_RELAXED);
+				if (v1 != v2)
+					continue;
+				if (got != want)
+					as_fail("pid %d shared page version %u: got %llu, want %llu", getpid(), v1,
+						(unsigned long long)got, (unsigned long long)want);
+				if (id)
+					__atomic_fetch_add(&as_sh->shared_seen, 1, __ATOMIC_RELAXED);
+			}
+			break;
+		case 6: {	/* a mapped file page that a child truncates and writes again while this process sleeps */
+			uint64_t v1 = a, v2 = a + 6, got, got2;
+			volatile uint64_t *m;
+			int fd = as_tmpfile(), gofd[2];
+			char go;
+			pid_t child;
+
+			if (pwrite(fd, &v1, 8, 0) != 8 || ftruncate(fd, 4096) || pipe(gofd))
+				_exit(2);
+			m = as_map_file(AS_DATA_VA, PROT_READ, fd);
+			child = fork();
+			if (child == 0)
+				_exit(read(gofd[0], &go, 1) != 1 || ftruncate(fd, 0) || pwrite(fd, &v2, 8, 0) != 8 ||
+				      ftruncate(fd, 4096));
+			got = m[0];	/* a translation to the page the child drops */
+			if (child < 0 || write(gofd[1], "g", 1) != 1 || waitpid(child, &status, 0) != child)
+				_exit(2);
+			close(gofd[0]);
+			close(gofd[1]);
+			got2 = m[0];
+			if (got != v1 || got2 != v2 || !WIFEXITED(status) || WEXITSTATUS(status))
+				as_fail("pid %d truncated file page: read %llu then %llu, want %llu then %llu", getpid(),
+					(unsigned long long)got, (unsigned long long)got2, (unsigned long long)v1,
+					(unsigned long long)v2);
+			munmap((void *)m, 4096);
+			close(fd);
+			break;
+		}
+		case 7:	/* a new page where code ran, zeroed by the kernel (MAP_POPULATE): it runs as UDF */
+			p = as_map_code(PROT_READ | PROT_WRITE | PROT_EXEC);
+			as_emit(p, a, b);
+			as_check((as_fn)p, "before the new page", a, b);
+			sched_yield();	/* saved: other address spaces may take its blocks */
+			munmap(p, 4096);
+			p = mmap(AS_CODE_VA, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+				 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_POPULATE, -1, 0);
+			if (p == MAP_FAILED)
+				_exit(2);
+			signal(SIGILL, as_on_ill);
+			if (!sigsetjmp(as_ill_jmp, 1)) {
+				uint64_t got = ((as_fn)p)(1);
+
+				as_fail("pid %d new zeroed page at the code address ran and returned %llu (old a=%u b=%u)",
+					getpid(), (unsigned long long)got, a, b);
+			}
+			signal(SIGILL, SIG_DFL);
+			break;
+		}
+		__atomic_fetch_add(&as_sh->rounds, 1, __ATOMIC_RELAXED);
+		sched_yield();
+	}
+}
+
+/* musl declares it only with _GNU_SOURCE. */
+int clone(int (*fn)(void *), void *stack, int flags, void *arg, ...);
+
+static int as_exec(void *arg)
+{
+	char *const *av = arg, *const env[] = { NULL };
+
+	execve("/proc/self/exe", av, env);
+	_exit(3);
+}
+
+/* Unmaps a page it touched, again and again: a flush of this mm on every CPU that has it. */
+static void *as_unmapper(void *arg)
+{
+	long cpu = (long)arg;
+
+	if (cpu >= 0 && mv_setaff(0, 1UL << cpu))
+		return NULL;
+	while (!__atomic_load_n(&as_stop, __ATOMIC_ACQUIRE)) {
+		volatile char *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+		if (p == MAP_FAILED)
+			continue;
+		p[0] = 1;
+		if (!munmap((void *)p, 4096))
+			__atomic_fetch_add(&as_sh->unmaps, 1, __ATOMIC_RELAXED);
+	}
+	return NULL;
+}
+
+/* A new image of kwtest (`asid-child`) by fork() and exec (0), posix_spawn() (1) or clone(CLONE_VM) (2); 0 if it passed. */
+static int as_new_image(int how, char *stack)
+{
+	char *const av[] = { "kwtest", "asid-child", NULL }, *const env[] = { NULL };
+	pid_t pid = -1;
+	int status;
+
+	if (how == 0 && (pid = fork()) == 0)
+		as_exec((void *)av);
+	/* vfork: this process sleeps until the child's execve() lets go of this mm */
+	if (how == 1 && posix_spawn(&pid, "/proc/self/exe", NULL, NULL, av, env))
+		pid = -1;
+	/* a child in this mm that execs while this process sleeps in waitpid() */
+	if (how == 2)
+		pid = clone(as_exec, stack + (1 << 16), 0x100 /* CLONE_VM */ | SIGCHLD, (void *)av);
+	return pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status);
+}
+
+static void asid_checks(void)
+{
+	long online = sysconf(_SC_NPROCESSORS_ONLN), t0 = mv_now_ms(), end = t0 + AS_MS * 5 / 8;
+	int workers = online * 2 > AS_WORKERS_MAX ? AS_WORKERS_MAX : online * 2;
+	int threads = online > 1 ? online - 1 : 1, made = 0, started = 0, abnormal = 0;
+	pid_t pids[AS_WORKERS_MAX];
+	int execs = 0, bad_execs = 0, spawns = 0, bad_spawns = 0, status;
+	int shm_fd = syscall(SYS_memfd_create, "kwtest-asid", 0);
+	unsigned long all = online >= 63 ? ~0UL >> 1 : (1UL << online) - 1;
+	pthread_t th[AS_WORKERS_MAX];
+	char *stack = malloc(1 << 16);
+	uint32_t *rw;
+
+	as_sh = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	rw = shm_fd < 0 || ftruncate(shm_fd, 8192) ? MAP_FAILED : mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+	if (as_sh == MAP_FAILED || rw == MAP_FAILED || !stack) {
+		CHECK(0, "asid: set-up (shared page %s, memfd %d, shared code page %s, stack %s)",
+		      as_sh == MAP_FAILED ? "BAD" : "ok", shm_fd, rw == MAP_FAILED ? "BAD" : "ok", stack ? "ok" : "BAD");
+		as_sh = NULL;
+		return;
+	}
+	as_emit(rw, 1, 7);	/* version 0: x * 1 + 7 */
+	munmap(rw, 4096);
+	/* The workers, and new images by fork() and exec beside them. */
+	for (int i = 0; i < workers; i++) {
+		pid_t pid = fork();
+
+		if (pid == 0) {
+			as_worker(i, end, shm_fd);
+			_exit(0);
+		}
+		if (pid > 0)
+			pids[started++] = pid;
+	}
+	for (; execs < 1 || mv_now_ms() < end; execs++)
+		bad_execs += as_new_image(0, stack);
+	for (int i = 0; i < started; i++)
+		if (waitpid(pids[i], &status, 0) != pids[i] || !WIFEXITED(status) || WEXITSTATUS(status))
+			abnormal++;
+	close(shm_fd);
+	CHECK(started == workers && !abnormal && !as_sh->failures && as_sh->rounds >= 16 * workers && as_sh->shared_seen &&
+	      !bad_execs,
+	      "asid: %d of %d workers on %ld CPUs changed their code at one address in %d rounds (%d calls of the shared "
+	      "page by others than its writer), %d new images beside them: %d failure(s), %d abnormal exit(s), %d bad "
+	      "image(s)%s%s",
+	      started, workers, online, as_sh->rounds, as_sh->shared_seen, execs, as_sh->failures, abnormal, bad_execs,
+	      as_sh->failures ? "; first: " : "", as_sh->first);
+	/*
+	 * Alone on the CPUs, so that the unmapping threads keep the spawned
+	 * child's CPU busy with flushes of this mm while it execs.
+	 */
+	if (threads > AS_WORKERS_MAX)
+		threads = AS_WORKERS_MAX;
+	as_stop = 0;
+	for (int i = 0; i < threads; i++)
+		made += !pthread_create(&th[made], NULL, as_unmapper, (void *)(online > 1 ? (long)i + 1 : -1L));
+	if (online > 1)
+		mv_setaff(0, 1);
+	for (end = mv_now_ms() + AS_MS * 3 / 8; spawns < 2 || mv_now_ms() < end; spawns++)
+		bad_spawns += as_new_image(1 + (spawns & 1), stack);
+	__atomic_store_n(&as_stop, 1, __ATOMIC_RELEASE);
+	for (int i = 0; i < made; i++)
+		pthread_join(th[i], NULL);
+	mv_setaff(0, all);
+	free(stack);
+	CHECK(!bad_spawns && made == threads && as_sh->unmaps >= made,
+	      "asid: %d new images from this mm by posix_spawn() and clone() beside %d unmapping threads (%ld unmaps): "
+	      "%d bad; %ld ms",
+	      spawns, made, as_sh->unmaps, bad_spawns, mv_now_ms() - t0);
+	munmap(as_sh, 4096);
+	as_sh = NULL;
+}
+
 /* CPUs in a sysfs list such as "0-3" or "0,2-3"; 0 if it cannot be read. */
 static long cpu_list_count(const char *path)
 {
@@ -5920,6 +6371,8 @@ int main(int argc, char **argv)
 	/* exec'd by fp_checks() with FPCR and FPSR set: exec must clear both. */
 	if (argc > 1 && !strcmp(argv[1], "fpstate"))
 		return (MRS(fpcr) != 0) | (MRS(fpsr) != 0) << 1;
+	if (argc > 1 && !strcmp(argv[1], "asid-child"))
+		return as_child();
 	/* Only the ISA result checks (also under qemu-aarch64). */
 	if (argc > 1 && !strcmp(argv[1], "isa")) {
 		isa_result_checks(argv[0]);
@@ -5949,6 +6402,14 @@ int main(int argc, char **argv)
 		excl_smp_checks();
 		move_checks();
 		jit_smp_checks();
+		goto done;
+	}
+	/* Only the asid: checks, for boots with kw.asid=1. */
+	if (argc > 1 && !strcmp(argv[1], "asid")) {
+		mkdir("/proc", 0555);
+		mount("proc", "/proc", "proc", 0, NULL);
+		wait_cpus();
+		asid_checks();
 		goto done;
 	}
 #endif
@@ -6085,6 +6546,7 @@ int main(int argc, char **argv)
 	excl_smp_checks();
 	move_checks();
 	jit_smp_checks();
+	asid_checks();
 #endif
 
 done:

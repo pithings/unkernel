@@ -12,13 +12,16 @@ store, single-copy atomic on a shared memory as memcpy's memory.copy is
 not. Futex operations are atomic instructions on the user word where the
 build has them.
 
+With kw.asid=1 every uaccess write (the copies, put_user(), futex
+operations) changes the content epoch of the page after it (mm/tlb.c).
+
 Co-developed-by: Joel Severin <joel.severin@icemanor.se>
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/include/asm/futex.h   |  70 ++++++
- arch/wasm/include/asm/uaccess.h | 108 ++++++++++
- arch/wasm/mm/fault.c            | 367 ++++++++++++++++++++++++++++++++
- 3 files changed, 545 insertions(+)
+ arch/wasm/include/asm/futex.h   |  72 +++++++
+ arch/wasm/include/asm/uaccess.h | 124 +++++++++++
+ arch/wasm/mm/fault.c            | 369 ++++++++++++++++++++++++++++++++
+ 3 files changed, 565 insertions(+)
  create mode 100644 arch/wasm/include/asm/futex.h
  create mode 100644 arch/wasm/include/asm/uaccess.h
  create mode 100644 arch/wasm/mm/fault.c
@@ -27,7 +30,7 @@ diff --git a/arch/wasm/include/asm/futex.h b/arch/wasm/include/asm/futex.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/futex.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_FUTEX_H
@@ -58,8 +61,9 @@ new file mode 100644
 +		return -EFAULT;
 +
 +	*uval = oldval;
-+	__atomic_compare_exchange_n(p, uval, newval, false, __ATOMIC_SEQ_CST,
-+				    __ATOMIC_SEQ_CST);
++	if (__atomic_compare_exchange_n(p, uval, newval, false, __ATOMIC_SEQ_CST,
++					__ATOMIC_SEQ_CST))
++		kw_user_written(p);
 +	return 0;
 +}
 +
@@ -93,6 +97,7 @@ new file mode 100644
 +	default:
 +		return -ENOSYS;
 +	}
++	kw_user_written(p);
 +	*oval = old;
 +	return 0;
 +}
@@ -102,7 +107,7 @@ diff --git a/arch/wasm/include/asm/uaccess.h b/arch/wasm/include/asm/uaccess.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/uaccess.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,124 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_UACCESS_H
@@ -133,6 +138,18 @@ new file mode 100644
 + * required access and may not be faulted in (pagefault_disabled()).
 + */
 +void *kw_user_addr(const void __user *uaddr, size_t len, bool write);
++/*
++ * After a write through kw_user_addr(): the page gets a new content epoch
++ * (mm/tlb.c; kwemu then checks decoded code of it again). Only with
++ * kw.asid=1, which allocates the epochs.
++ */
++extern atomic64_t *kw_page_epoch;
++void __kw_user_written(void *p);
++static inline void kw_user_written(void *p)
++{
++	if (unlikely(kw_page_epoch))
++		__kw_user_written(p);
++}
 +
 +/*
 + * get_user() and put_user(): an aligned 1, 2, 4 or 8 bytes never crosses a
@@ -178,15 +195,19 @@ new file mode 100644
 +		switch (size) {
 +		case 1:
 +			WRITE_ONCE(*(u8 *)p, *(const u8 *)from);
++			kw_user_written(p);
 +			return 0;
 +		case 2:
 +			WRITE_ONCE(*(u16 *)p, *(const u16 *)from);
++			kw_user_written(p);
 +			return 0;
 +		case 4:
 +			WRITE_ONCE(*(u32 *)p, *(const u32 *)from);
++			kw_user_written(p);
 +			return 0;
 +		case 8:
 +			WRITE_ONCE(*(u64 *)p, *(const u64 *)from);
++			kw_user_written(p);
 +			return 0;
 +		}
 +	}
@@ -215,7 +236,7 @@ diff --git a/arch/wasm/mm/fault.c b/arch/wasm/mm/fault.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/mm/fault.c
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,369 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Page faults and user memory access.
@@ -558,6 +579,7 @@ new file mode 100644
 +		if (!p)
 +			break;
 +		memcpy(p, from, len);
++		kw_user_written(p);
 +		from += len;
 +		addr += len;
 +		n -= len;
@@ -577,6 +599,7 @@ new file mode 100644
 +		if (!p)
 +			break;
 +		memset(p, 0, len);
++		kw_user_written(p);
 +		addr += len;
 +		n -= len;
 +	}

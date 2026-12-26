@@ -28,17 +28,17 @@ Co-developed-by: Joel Severin <joel.severin@icemanor.se>
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
  arch/wasm/Kbuild               |   1 +
- arch/wasm/Kconfig              | 120 +++++++++++++++++++++++++++++++++
+ arch/wasm/Kconfig              | 122 +++++++++++++++++++++++++++++++++
  arch/wasm/Kconfig.debug        |   1 +
- arch/wasm/Makefile             |  64 ++++++++++++++++++
+ arch/wasm/Makefile             |  64 +++++++++++++++++
  arch/wasm/include/asm/Kbuild   |  11 +++
  arch/wasm/kernel/Makefile      |  31 +++++++++
  arch/wasm/kernel/asm-offsets.c |  20 ++++++
- arch/wasm/kernel/vmlinux.lds.S | 110 ++++++++++++++++++++++++++++++
+ arch/wasm/kernel/vmlinux.lds.S | 110 +++++++++++++++++++++++++++++
  arch/wasm/lib/Makefile         |   4 ++
  arch/wasm/mm/Makefile          |   6 ++
  scripts/Makefile.clang         |   1 +
- 11 files changed, 369 insertions(+)
+ 11 files changed, 371 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -60,7 +60,7 @@ diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/Kconfig
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,122 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +
 +menu "Wasm-specific options"
@@ -110,6 +110,8 @@ new file mode 100644
 +	select GENERIC_SMP_IDLE_THREAD if SMP
 +	select ARCH_USE_QUEUED_RWLOCKS if SMP
 +	select ARCH_TASKS_STAY_ON_CPU if SMP
++	# switch_mm() with interrupts off, also for exec (mm/tlb.c).
++	select ARCH_WANT_IRQS_OFF_ACTIVATE_MM
 +
 +# arm64 ELF userspace runs on the kwemu software CPU with real page tables
 +# (fork, mmap, copy-on-write). The original linux-wasm NOMMU mode (programs

@@ -22,7 +22,7 @@ const std = @import("std");
 const core = @import("../cpu/core.zig");
 const c = @import("kw_h"); // include/kw_emu.h via translate-c
 
-pub const abi_version: u32 = 9;
+pub const abi_version: u32 = 10;
 /// The smallest size of `struct kw_cpu`, and the largest (`Layout`).
 pub const cpu_size: usize = 9 << 20;
 pub const cpu_size_max: usize = 24 << 20;
@@ -93,7 +93,32 @@ const Tlb = extern struct { tag: u64, add: u64 };
 /// first): hot code pages whose vpns collide would otherwise refill each
 /// other, and every refill gets a new generation, so all their blocks would
 /// be revalidated again and again.
-const XTlb = extern struct { tag: u64, add: u64, gen: u64, _pad: u64 = 0 };
+/// `epoch`: the page's content epoch (kw_set_ctx_area) that `gen` was last
+/// checked against, or `no_epoch`.
+const XTlb = extern struct { tag: u64, add: u64, gen: u64, epoch: u64 = no_epoch };
+/// `XTlb.epoch` without content epochs: never shared.
+const no_epoch = std.math.maxInt(u64);
+
+/// Address-space contexts (kw_set_ctx_area, kw_switch_ctx): the exec TLB and
+/// up to `ctx_dkeep` data-TLB entries of an address space that is not
+/// loaded, in the area the kernel gave. `x` is indexed as the exec TLB;
+/// only the sets in `sets` may hold valid entries.
+pub const ctx_slots = 8;
+const ctx_dkeep = 128;
+const CtxSlot = extern struct {
+    nsets: u32,
+    nd: u32,
+    sets: [tlb_n]u16,
+    di: [ctx_dkeep]u16,
+    d: [ctx_dkeep]Tlb,
+    x: [2 * tlb_n]XTlb,
+};
+/// A shared exec entry (`sharedGen`): valid while `stamp` is
+/// `Priv.share_stamp`.
+const ShareEntry = extern struct { tag: u64, add: u64, gen: u64, epoch: u64, stamp: u64 };
+const share_n = 4096;
+const CtxArea = extern struct { slots: [ctx_slots]CtxSlot, share: [share_n]ShareEntry };
+pub const ctx_area_size = @sizeOf(CtxArea);
 
 const pte_v: u64 = 1 << 0;
 const pte_r: u64 = 1 << 1;
@@ -113,7 +138,9 @@ const ppn_mask: u64 = (1 << 44) - 1;
 // count. Blocks are found through a 2-way set-associative table keyed by
 // the virtual pc and are trusted without checks only while
 //   block.tgen == exec-TLB[pc page].gen.
-// Every exec-TLB fill gets a fresh generation, and kw_flush_tlb_all,
+// Every exec-TLB fill gets a fresh generation (with address-space contexts:
+// or the one of a saved fill of the same vpn and host page whose content
+// epoch did not change, `sharedGen`), and kw_flush_tlb_all,
 // kw_flush_tlb_range (for that page), kw_set_pgd and a guest's instruction
 // cache invalidation (A64 IC IVAU, `icInvalidate`) all retire generations.
 // A block whose generation is stale is revalidated before it runs: same
@@ -219,8 +246,11 @@ pub const Block = extern struct {
     op: u32,
     /// Ops (incl. a trailing `goto` when the block does not end in a jump).
     n: u16,
-    /// Guest instructions.
-    ninsn: u16,
+    /// Guest instructions (at most 64: the A64 tier's `max_block`).
+    ninsn: u8,
+    /// -Dkwemu-jit: the address space (`Priv.as_stamp`) in which the block
+    /// last counted towards the compile threshold (jitcore.zig `pageWarm`).
+    as_stamp: u8 = 0,
     /// 64-byte chunks of the page the block's instructions occupy.
     mask: u64,
     /// JIT tier (-Dkwemu-jit): compile countdown / compiled slot (see
@@ -365,7 +395,20 @@ pub const Gx = struct {
     pub const window_regens_max = ring_regens + 1;
     pub const grows = window_regens_max + 1;
     pub const grow_icount = grows + 1;
-    pub const end = grow_icount + 1;
+    /// kw_switch_ctx calls, those that restored a context, the exec entries
+    /// restored; content epochs kwemu changed (a store into code, IC IVAU, a
+    /// mark evicted or stale); decodes of a pc whose set holds it with another host
+    /// (`pcWays`).
+    pub const ctx_switch = grow_icount + 1;
+    pub const ctx_restore = ctx_switch + 1;
+    pub const ctx_xrestored = ctx_restore + 1;
+    pub const ctx_dropped = ctx_xrestored + 1;
+    pub const pc_other_host = ctx_dropped + 1;
+    /// Exec fills that took a shared entry's generation; restored entries
+    /// whose page's content epoch changed (they get a new generation).
+    pub const ctx_shared = pc_other_host + 1;
+    pub const ctx_stale = ctx_shared + 1;
+    pub const end = ctx_stale + 1;
 };
 
 pub inline fn gx(cpu: *Cpu, i: usize, n: u64) void {
@@ -410,6 +453,23 @@ const Priv = extern struct {
     /// The JIT's emission state while it emits a module (-Dkwemu-jit; empty
     /// otherwise): off the kernel stack.
     emit: jc.EmitArea,
+    /// kw_set_ctx_area: the area (0: none).
+    ctx: u64,
+    /// kw_set_ctx_area's content epochs (u64 each; 0: none) and their count.
+    ctx_epochs: u64,
+    ctx_nframes: u64,
+    /// The share table's current stamp (`ShareEntry`).
+    share_stamp: u64,
+    /// The slot whose translations are live (+1; 0: none), the slots that
+    /// hold saved translations (bit per slot; never the live one).
+    ctx_live: u32,
+    ctx_used: u32,
+    /// The live address space's stamp (`Block.as_stamp`): a new one at
+    /// every kw_set_pgd and kw_switch_ctx without `keep` (`newAddressSpace`),
+    /// the slot's own (`slot_stamp`) with it; the last one handed out.
+    as_stamp: u8,
+    as_last: u8,
+    slot_stamp: [ctx_slots]u8,
 };
 
 inline fn hostLoad(comptime T: type, addr: u64) T {
@@ -574,7 +634,8 @@ pub const Cpu = extern struct {
             for (0..dtlb_n) |i| h[i] = 0;
         }
         d.n = 0;
-        // Only `translate` fills an exec-TLB entry, and it logs the set.
+        // Only `translate` and `ctxRestore` fill exec-TLB entries, and they
+        // log the set.
         const xl = &self.priv.xlog;
         if (xl.n <= xlog_len) {
             for (xl.e[0..@intCast(xl.n)]) |set| {
@@ -636,6 +697,7 @@ pub const Cpu = extern struct {
         for (&self.priv.tlb_x) |*e| {
             if (e.gen != 0) e.gen = self.newGen();
         }
+        self.dropSaved();
         if (jc.enabled) jc.clearXfer(self);
     }
 
@@ -660,8 +722,12 @@ pub const Cpu = extern struct {
         if (self.hostPageOf(va)) |page| {
             if (self.isMarked(page)) {
                 xhit = true;
+                const epoch = self.savedDropPage(page);
                 for (&self.priv.tlb_x) |*e| {
-                    if (e.gen != 0 and e.tag != invalid_tag and (e.tag << page_shift) +% e.add == page) e.gen = self.newGen();
+                    if (e.gen != 0 and e.tag != invalid_tag and (e.tag << page_shift) +% e.add == page) {
+                        e.gen = self.newGen();
+                        e.epoch = epoch;
+                    }
                 }
             }
         }
@@ -786,7 +852,10 @@ pub const Cpu = extern struct {
                     if (xl.n < xlog_len) xl.e[@intCast(xl.n)] = @intCast(i);
                     if (xl.n <= xlog_len) xl.n += 1;
                 }
-                x[0] = .{ .tag = vpn, .add = add, .gen = self.newGen() };
+                // With content epochs a saved context's generation for the
+                // same page is shared (`sharedGen`).
+                const epoch = self.pageEpoch(host);
+                x[0] = .{ .tag = vpn, .add = add, .gen = self.sharedGen(vpn, add, epoch) orelse self.newGen(), .epoch = epoch };
             },
         }
         return host;
@@ -915,6 +984,263 @@ pub const Cpu = extern struct {
         }
     }
 
+    // ---- address-space contexts ------------------------------------------------
+    //
+    // A saved exec entry keeps its generation, so the blocks trusted under it
+    // are trusted again when its context is restored. That is exact while
+    // the kernel says the mappings did not change (`keep`), and while the
+    // content of every page such an entry maps is the one its blocks were
+    // checked against: the kernel changes the page's content epoch when it
+    // frees or writes the page, and kwemu does when this CPU stores into
+    // decoded code or a page loses its marks (`unmarkPage`, `staleMarks`,
+    // `icInvalidate`); a restored entry whose epoch changed gets a new
+    // generation. IC IVAU on another CPU (`retireAll`) and the cache resets
+    // forget everything. A page whose blocks a saved or shared entry trusts
+    // stays marked through a nursery reset (`savedTrust`), so this CPU's
+    // stores into it are seen.
+    //
+    // The share table (`CtxArea.share`, by vpn) holds the entries saved at a
+    // switch: a fill of the same vpn to the same page with the same epoch
+    // takes their generation (`sharedGen`), so processes that map the same
+    // code at the same address (the same program, its libraries) trust the
+    // same blocks, also a new process and the next one of a program that
+    // runs again and again.
+
+    fn ctxArea(self: *const Cpu) *CtxArea {
+        return @ptrFromInt(@as(usize, @intCast(self.priv.ctx)));
+    }
+
+    /// Forget every saved and shared entry.
+    fn dropSaved(self: *Cpu) void {
+        self.priv.ctx_used = 0;
+        self.priv.share_stamp +%= 1;
+    }
+
+    inline fn shareAt(self: *const Cpu, vpn: u64) *ShareEntry {
+        return &self.ctxArea().share[@intCast(vpn & (share_n - 1))];
+    }
+
+    /// Enter exec entry `e` in the share table.
+    fn share(self: *Cpu, e: XTlb) void {
+        if (e.gen == 0 or e.epoch == no_epoch) return;
+        self.shareAt(e.tag).* = .{ .tag = e.tag, .add = e.add, .gen = e.gen, .epoch = e.epoch, .stamp = self.priv.share_stamp };
+    }
+
+    pub fn setCtxArea(self: *Cpu, area: u64, epochs: u64, nframes: u64) void {
+        if (area != 0 and epochs == 0) @trap(); // kw_emu.h: required with an area
+        self.priv.ctx = area;
+        self.priv.ctx_epochs = if (area != 0) epochs else 0;
+        self.priv.ctx_nframes = nframes;
+        self.priv.ctx_live = 0;
+        self.priv.ctx_used = 0;
+        self.priv.share_stamp = 1;
+        // Zero is empty: no set listed, no entry with a generation, no share
+        // stamp (and a snapshot leaves out what stays zero).
+        if (area != 0) {
+            const words: [*]volatile u64 = @ptrCast(self.ctxArea());
+            for (0..ctx_area_size / 8) |i| words[i] = 0;
+        }
+    }
+
+    /// Blocks of one pc and different host pages stay side by side (kw_emu.h,
+    /// kw_set_ctx_area).
+    pub inline fn pcWays(self: *const Cpu) bool {
+        return self.priv.ctx != 0;
+    }
+
+    /// The content epoch of the page at host address `host`, if it has one.
+    inline fn epochOf(self: *const Cpu, host: u64) ?*u64 {
+        if (self.priv.ctx_epochs == 0) return null;
+        const pfn = (host -% self.phys_base) >> page_shift;
+        if (pfn >= self.priv.ctx_nframes) return null;
+        return @ptrFromInt(@as(usize, @intCast(self.priv.ctx_epochs + pfn * 8)));
+    }
+
+    inline fn pageEpoch(self: *const Cpu, host: u64) u64 {
+        const p = self.epochOf(host) orelse return no_epoch;
+        // Acquire: a writer increments after it wrote the page (release), so
+        // code read after this load is at least as new as the epoch.
+        return if (core.smp) @atomicLoad(u64, p, .acquire) else @as(*volatile u64, p).*;
+    }
+
+    /// The generation of a shared entry for vpn with the same host page
+    /// (`add`) and content epoch, or null: the blocks it trusts are trusted
+    /// by the new fill too.
+    fn sharedGen(self: *Cpu, vpn: u64, add: u64, epoch: u64) ?u64 {
+        if (epoch == no_epoch) return null;
+        const e = self.shareAt(vpn);
+        if (e.stamp != self.priv.share_stamp or e.tag != vpn or e.add != add or e.gen == 0 or e.epoch != epoch) return null;
+        gx(self, Gx.ctx_shared, 1);
+        return e.gen;
+    }
+
+    /// Whether a saved or shared entry trusts a block at pc with generation
+    /// `tgen` (resetNursery keeps its page marked).
+    fn savedTrust(self: *Cpu, pc: u64, host: u64, tgen: u64) bool {
+        if (self.priv.ctx == 0) return false;
+        // Only while the page's content is the one the entry was saved with:
+        // a frame freed and reused as data needs no marks (they would send
+        // its stores down the slow path), and neither a restore nor a fill
+        // trusts the entry then.
+        const now = self.pageEpoch(host & ~page_mask);
+        if (now == no_epoch) return false;
+        const vpn = pc >> page_shift;
+        const sh = self.shareAt(vpn);
+        if (sh.stamp == self.priv.share_stamp and sh.tag == vpn and sh.gen == tgen and sh.epoch == now) return true;
+        var used = self.priv.ctx_used;
+        const i: usize = @intCast(vpn & (tlb_n - 1));
+        const area = self.ctxArea();
+        while (used != 0) : (used &= used - 1) {
+            for (area.slots[@ctz(used)].x[2 * i ..][0..2]) |e| if (e.tag == vpn and e.gen == tgen and e.epoch == now) return true;
+        }
+        return false;
+    }
+
+    /// This CPU's saved and shared entries that map host `page` must not be
+    /// trusted any more: its content epoch changes (every CPU's then checks
+    /// its blocks again too, at a restore or a fill).
+    /// Returns the new epoch (no_epoch: none).
+    fn savedDropPage(self: *Cpu, page: u64) u64 {
+        const p = self.epochOf(page) orelse return no_epoch;
+        gx(self, Gx.ctx_dropped, 1);
+        if (core.smp) return @atomicRmw(u64, p, .Add, 1, .acq_rel) + 1;
+        const v: *volatile u64 = p;
+        v.* += 1;
+        return v.*;
+    }
+
+    /// Save the live exec entries (the logged sets, or all if the log
+    /// overflowed) and up to `ctx_dkeep` logged data entries, the newest
+    /// first, into `s`.
+    fn ctxSave(self: *Cpu, s: *CtxSlot) void {
+        for (s.sets[0..s.nsets]) |set| {
+            for (s.x[2 * @as(usize, set) ..][0..2]) |*e| {
+                e.tag = invalid_tag;
+                e.gen = 0;
+            }
+        }
+        s.nsets = 0;
+        const xl = &self.priv.xlog;
+        if (xl.n <= xlog_len) {
+            for (xl.e[0..@intCast(xl.n)]) |set| self.ctxSaveSet(s, set);
+        } else {
+            for (0..tlb_n) |set| self.ctxSaveSet(s, @intCast(set));
+        }
+        s.nd = 0;
+        const d = &self.priv.dlog;
+        if (d.n <= dlog_len) {
+            // The newest fills first (a restore logs the restored entries
+            // first), at most half the fill log: a log that overflows after
+            // a restore makes the next flush clear both data TLBs whole.
+            var k: usize = @intCast(d.n);
+            while (k > 0 and s.nd < ctx_dkeep) {
+                k -= 1;
+                const x = d.e[k];
+                const i: usize = x & 0x7fff;
+                const e = if (x >> 15 != 0) self.priv.tlb_w[i] else self.priv.tlb_r[i];
+                if (e.tag == invalid_tag) continue;
+                s.di[s.nd] = x;
+                s.d[s.nd] = .{ .tag = e.tag & ~code_flag, .add = e.add };
+                s.nd += 1;
+                // Once: an older fill of the same index finds it empty
+                // (`flushAll` follows).
+                if (x >> 15 != 0) {
+                    self.rmapUnlink(i);
+                    self.priv.tlb_w[i].tag = invalid_tag;
+                } else self.priv.tlb_r[i].tag = invalid_tag;
+            }
+        }
+    }
+
+    inline fn ctxSaveSet(self: *Cpu, s: *CtxSlot, set: u16) void {
+        const live = self.priv.tlb_x[2 * @as(usize, set) ..][0..2];
+        if (live[0].tag == invalid_tag and live[1].tag == invalid_tag) return;
+        const saved = s.x[2 * @as(usize, set) ..][0..2];
+        if (saved[0].gen != 0 or saved[1].gen != 0) return; // logged twice
+        saved.* = live.*;
+        s.sets[s.nsets] = set;
+        s.nsets += 1;
+        for (live) |e| self.share(e);
+    }
+
+    /// Load the translations saved in `s` into the TLBs (empty after
+    /// `flushAll`), logging them as fills.
+    fn ctxRestore(self: *Cpu, s: *CtxSlot) void {
+        const xl = &self.priv.xlog;
+        for (s.sets[0..s.nsets]) |set| {
+            const live = self.priv.tlb_x[2 * @as(usize, set) ..][0..2];
+            live.* = s.x[2 * @as(usize, set) ..][0..2].*;
+            // A page whose content epoch changed since (or that has none) has
+            // its blocks checked again.
+            for (live) |*e| {
+                if (e.tag == invalid_tag) continue;
+                gx(self, Gx.ctx_xrestored, 1);
+                const now = self.pageEpoch((e.tag << page_shift) +% e.add);
+                if (now == no_epoch or now != e.epoch) {
+                    gx(self, Gx.ctx_stale, 1);
+                    e.gen = self.newGen();
+                    e.epoch = now;
+                }
+            }
+            if (xl.n < xlog_len) xl.e[@intCast(xl.n)] = set;
+            if (xl.n <= xlog_len) xl.n += 1;
+        }
+        // Oldest first, so that the log keeps the saved order of fills.
+        var k: usize = s.nd;
+        while (k > 0) {
+            k -= 1;
+            const di = s.di[k];
+            const de = s.d[k];
+            const i: usize = di & 0x7fff;
+            if (di >> 15 != 0) {
+                const host = (de.tag << page_shift) +% de.add;
+                self.priv.tlb_w[i] = .{ .tag = if (self.isMarked(host)) de.tag | code_flag else de.tag, .add = de.add };
+                self.rmapLink(i, host);
+            } else self.priv.tlb_r[i] = de;
+            self.logFill(@intCast(di));
+        }
+        if (rmap_check) self.rmapCheck();
+    }
+
+    /// kw_switch_ctx: save the live translations into their slot, then make
+    /// `slot` live with table `pgd`, with its saved translations if `keep`.
+    pub fn switchCtx(self: *Cpu, pgd: u64, slot: u32, keep: bool) void {
+        gx(self, Gx.ctx_switch, 1);
+        if (self.priv.ctx == 0 or slot >= ctx_slots) @trap(); // kw_emu.h: after kw_set_ctx_area, a slot below KW_CTX_SLOTS
+        const area = self.ctxArea();
+        if (self.priv.ctx_live != 0) {
+            const live = self.priv.ctx_live - 1;
+            self.ctxSave(&area.slots[live]);
+            self.priv.ctx_used |= @as(u32, 1) << @intCast(live);
+        }
+        self.priv.ctx_live = 0;
+        self.pgd = pgd;
+        self.flushAll();
+        self.priv.hart.resv = core.no_resv;
+        const bit = @as(u32, 1) << @intCast(slot);
+        if (keep and self.priv.ctx_used & bit != 0) {
+            gx(self, Gx.ctx_restore, 1);
+            self.ctxRestore(&area.slots[slot]);
+        }
+        self.priv.ctx_used &= ~bit;
+        self.priv.ctx_live = slot + 1;
+        if (keep and self.priv.slot_stamp[slot] != 0) {
+            self.priv.as_stamp = self.priv.slot_stamp[slot];
+        } else {
+            self.newAddressSpace();
+            self.priv.slot_stamp[slot] = self.priv.as_stamp;
+        }
+    }
+
+    /// Blocks counted before are not the warm code of the address space
+    /// loaded now (jitcore.zig `pageWarm`). 8 bits: a stamp that comes back
+    /// only makes a region take blocks it may not run.
+    fn newAddressSpace(self: *Cpu) void {
+        self.priv.as_last +%= 1;
+        if (self.priv.as_last == 0) self.priv.as_last = 1; // 0: a block that never counted
+        self.priv.as_stamp = self.priv.as_last;
+    }
+
     // ---- decoded-code tracking ------------------------------------------------
 
     /// The ways of the mark set of `host_page`.
@@ -983,10 +1309,12 @@ pub const Cpu = extern struct {
     /// Retire the exec-TLB generations of every mapping of host `page`: its
     /// blocks are revalidated (same raw words) before they run again.
     fn unmarkPage(self: *Cpu, page: u64) void {
+        const epoch = self.savedDropPage(page);
         for (&self.priv.tlb_x) |*e| {
             if (e.gen != 0 and e.tag != invalid_tag and (e.tag << page_shift) +% e.add == page) {
                 gx(self, Gx.cs_retired, 1);
                 e.gen = self.newGen();
+                e.epoch = epoch;
             }
         }
         // Unconditional: the transfer cache may name blocks of this page
@@ -1023,14 +1351,17 @@ pub const Cpu = extern struct {
     /// Safe without retiring a generation or ending the running block: a
     /// block is trusted (`lookupIn`, the JIT's checked entries and chained
     /// lookups) only while its tgen is the generation of a live exec-TLB
-    /// entry of its pc's page; a generation is unique to one fill (or one
-    /// retire, which keeps the entry's tag and add), and flushes zero it with
-    /// the tag. So that entry maps the block's host page, and a page that no
-    /// entry maps holds no trusted block, nor one running now (blocks in
-    /// flight, a compiled function's checked members included, were trusted
-    /// when they started, and nothing in a block or in compiled code changes
-    /// the exec TLB). Each of the page's blocks is revalidated by
-    /// `lookupSlow` before it runs again, which marks it again. Marks are
+    /// entry of its pc's page; a generation names one vpn and host page (a
+    /// fill, the fills that share it, or a retire, which keeps the entry's
+    /// tag and add), and flushes zero it with the tag. So that entry maps the
+    /// block's host page, and a page that no entry maps holds no trusted
+    /// block, nor one running now (blocks in flight, a compiled function's
+    /// checked members included, were trusted when they started, and nothing
+    /// in a block or in compiled code changes the exec TLB). Saved and shared
+    /// entries of the page are not trusted any more either: dropping the
+    /// marks changes its content epoch (`savedDropPage`). Each of the page's
+    /// blocks is revalidated by `lookupSlow` before it runs again, which
+    /// marks it again. Marks are
     /// per kw_cpu, and another CPU's stores never consult them (the code
     /// epoch covers those: a64/tier.md, Coherence).
     noinline fn staleMarks(self: *Cpu, m: *Mark, page: u64) void {
@@ -1042,6 +1373,7 @@ pub const Cpu = extern struct {
             }
         }
         gx(self, Gx.mark_drops, 1);
+        _ = self.savedDropPage(page);
         m.* = .{ .key = 0, .mask = 0 };
         if (jc.enabled) jc.clearXfer(self);
     }
@@ -1157,6 +1489,7 @@ pub const Cpu = extern struct {
             bs[i].tgen = no_tgen;
         }
         self.clearMarks();
+        self.dropSaved();
         self.priv.ops_used = 0;
         self.priv.ten_head = self.priv.nursery;
         self.priv.ten_tail = self.priv.nursery;
@@ -1198,7 +1531,7 @@ pub const Cpu = extern struct {
                 if (jc.enabled) std.debug.assert(bs[i].jx.st < jc.compiled);
                 bs[i].op = op_gone;
                 bs[i].tgen = no_tgen;
-            } else if (bs[i].tgen != 0 and bs[i].tgen == self.execGen(bs[i].pc)) {
+            } else if (bs[i].tgen != 0 and (bs[i].tgen == self.execGen(bs[i].pc) or self.savedTrust(bs[i].pc, bs[i].host, bs[i].tgen))) {
                 _ = self.markChunks(bs[i].host & ~page_mask, bs[i].mask);
             }
         }
@@ -1474,16 +1807,18 @@ pub const Cpu = extern struct {
     /// The block at `pc`, decoded by `D` if no trusted copy is cached.
     pub inline fn lookupIn(self: *Cpu, comptime D: type, pc: u64) D.LookupError!*Block {
         const set = self.blockSet(pc);
-        // A generation is unique to one fill, so a block whose tgen equals
-        // either entry of pc's exec-TLB set was validated under that live
-        // fill of its own page. `lookupSlow` reuses an existing pc way, so pc
-        // appears at most once in a set.
+        // A generation names one vpn and host page (one fill, or fills that
+        // share it: `sharedGen`), so a block whose tgen equals either entry
+        // of pc's exec-TLB set was validated under that mapping of its own
+        // page, with the content it has now. `lookupSlow` reuses an existing
+        // pc way, so pc appears at most once in a set, unless `pcWays`
+        // keeps the blocks of other address spaces' code at pc beside it.
+        const x = self.priv.tlb_x[2 * @as(usize, @intCast((pc >> page_shift) & (tlb_n - 1))) ..][0..2];
         inline for (0..block_ways) |way| {
             const b = &self.blocks().ptr[set + way];
             if (b.pc == pc) {
-                const x = self.priv.tlb_x[2 * @as(usize, @intCast((pc >> page_shift) & (tlb_n - 1))) ..][0..2];
                 if (b.tgen == x[0].gen or b.tgen == x[1].gen) return b;
-                return self.lookupSlow(D, set, pc);
+                if (!self.pcWays()) return self.lookupSlow(D, set, pc);
             }
         }
         return self.lookupSlow(D, set, pc);
@@ -1496,7 +1831,8 @@ pub const Cpu = extern struct {
         const gen = self.execGen(pc);
         const ways = self.blocks().ptr[set..][0..block_ways];
         for (ways) |*b| {
-            if (b.pc == pc and b.host == host and b.op != op_gone and D.validate(self, b)) {
+            // A fill that took a shared generation trusts its blocks at once.
+            if (b.pc == pc and b.host == host and b.op != op_gone and (b.tgen == gen or D.validate(self, b))) {
                 b.tgen = gen;
                 self.markCode(host & ~page_mask, b.mask);
                 count(self, "revalidated", 1);
@@ -1506,9 +1842,18 @@ pub const Cpu = extern struct {
         count(self, "decoded", 1);
         const v = &self.after(u8, self.priv.lay.victim)[set / block_ways];
         // Reuse a way that already holds this pc (stale copy), else the victim.
+        // `pcWays`: only one with this pc and host (changed code); one
+        // with another host may be another address space's.
+        const pcways = self.pcWays();
         const way: usize = for (ways, 0..) |*b, i| {
-            if (b.pc == pc) break i;
+            if (b.pc == pc and (!pcways or b.host == host)) break i;
         } else blk: {
+            if (pcways) for (ways) |*b| {
+                if (b.pc == pc) {
+                    gx(self, Gx.pc_other_host, 1);
+                    break;
+                }
+            };
             const w = if (jc.enabled) jc.victim(self, ways, v.*) else v.*;
             v.* = (v.* + 1) & (block_ways - 1);
             break :blk w;
@@ -1562,6 +1907,7 @@ comptime {
     if (stats_on) std.debug.assert(jc.Jx.end <= 64);
     std.debug.assert(cpu_size == c.KW_CPU_SIZE and cpu_size_max == c.KW_CPU_SIZE_MAX);
     std.debug.assert(abi_version == c.KW_ABI_VERSION);
+    std.debug.assert(ctx_slots == c.KW_CTX_SLOTS and @sizeOf(CtxArea) == c.KW_CTX_AREA_SIZE);
     std.debug.assert(@alignOf(Cpu) == 8);
     std.debug.assert(@sizeOf(Slot) == 16);
     for (.{ "phys_base", "pgd", "irq_pending", "budget", "icount", "ev", "jit_busy", "flush_all", "cache_size", "cache_hold", "cache_ask" }) |f|
@@ -1603,6 +1949,9 @@ pub fn cpuInit(cpu: *Cpu, size: usize) void {
 }
 
 pub fn setPgd(cpu: *Cpu, pgd: u64) void {
+    // The live slot's translations are not saved: it holds nothing now.
+    cpu.priv.ctx_live = 0;
+    cpu.newAddressSpace();
     cpu.pgd = pgd;
     cpu.flushAll();
     cpu.priv.hart.resv = core.no_resv;

@@ -370,6 +370,19 @@ jobs:
             --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee kwtest.log
           grep -q 'kwtest: 0 failure(s)' kwtest.log
 
+      # Address-space contexts are off by default: their check (asid:, about
+      # 4 s a boot) with them on, on the UP kernel and on 2 and 4 CPUs.
+      - name: kwtest asid (kw.asid=1)
+        run: |
+          for cpus in 1 2 4; do
+            node js/cli.ts --timeout 300 --cpus "$cpus" --kernel vendor/build/bundle/unkernel.wasm --initrd base-test \
+              --append "console=hvc0 kw.asid=1 rdinit=/usr/bin/kwtest -- asid" </dev/null | tee kwtest.log
+            grep -q 'kwtest: 0 failure(s)' kwtest.log
+            grep -q 'kw.asid: .* contexts per CPU' kwtest.log
+            grep -q "workers on $cpus CPUs" kwtest.log
+            if grep -q 'WARNING:' kwtest.log; then exit 1; fi
+          done
+
       # The arm64 user ABI without a libc (guest/src/test/abitest.c), on the
       # UP kernel and on the SMP kernel with 2 CPUs.
       - name: abitest (UP, SMP)

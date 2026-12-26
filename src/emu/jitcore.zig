@@ -932,7 +932,7 @@ pub noinline fn enter(cpu: *Cpu, b: *Block, x: [*]u64, jl: u64) u64 {
     const st = &cpu.priv.jit;
     const tidx: u64 = tableSlot(slot);
     const boff: u64 = @intFromPtr(b) - @intFromPtr(cpu);
-    if (tidx < (1 << 16) and boff < (1 << 24) and b.ninsn < 256) {
+    if (tidx < (1 << 16) and boff < (1 << 24)) {
         const info = boff | (@as(u64, b.ninsn) << 24) | (@as(u64, slot) << 32) | (tidx << 48);
         const xs = xferSet(b.pc);
         const set = &st.xfer[xs];
@@ -1531,8 +1531,9 @@ pub const Error = error{ Unsupported, Overflow };
 // that block, the members of an open region of its page that has room
 // (replaced; with chaining, only regions with one live home or stale
 // code in that block's slot), the blocks of its page that have counted a
-// quarter of the threshold (`pageWarm`: otherwise each of them, when hot,
-// compiles the region again), then blocks reachable from those through
+// quarter of the threshold, the last time in this address space
+// (`pageWarm`: otherwise each of them, when hot, compiles the region
+// again), then blocks reachable from those through
 // branch and call-return targets (`I.targets`) that are already decoded,
 // valid under their page's current fill and not compiled elsewhere, on any
 // page, in breadth-first order.
@@ -1626,7 +1627,16 @@ fn current(cpu: *Cpu, c: *const Block) bool {
 }
 
 fn addMember(rg: *Region, i: u32) void {
-    for (rg.idx[0..rg.n]) |j| if (j == i) return;
+    const bs = rg.cpu.blocks();
+    for (rg.idx[0..rg.n]) |*j| {
+        if (j.* == i) return;
+        // `pcWays`: another address space's block at the same pc. Branches go
+        // to the first member at a pc (`memberAt`): keep the one valid now.
+        if (bs[j.*].pc == bs[i].pc) {
+            if (!current(rg.cpu, &bs[j.*]) and current(rg.cpu, &bs[i])) j.* = i;
+            return;
+        }
+    }
     rg.idx[rg.n] = i;
     rg.n += 1;
 }
@@ -2822,7 +2832,8 @@ pub fn Jit(comptime I: type) type {
             const set = cpu.blockSet(t);
             for (cpu.blocks()[set..][0..kwemu.block_ways], set..) |*c, i| {
                 if (c.pc != t) continue;
-                if (c.jx.st < compiled or !usable(cpu, c) or !current(cpu, c) or selfLoop(cpu, c)) return null;
+                // `pcWays`: another way may hold t of another address space.
+                if (c.jx.st < compiled or !usable(cpu, c) or !current(cpu, c) or selfLoop(cpu, c)) continue;
                 return @intCast(i);
             }
             return null;
@@ -2984,6 +2995,7 @@ pub fn Jit(comptime I: type) type {
             if (s == never) return .interp;
             if (s > b.ninsn) {
                 b.jx.st = s - b.ninsn;
+                b.as_stamp = cpu.priv.as_stamp;
                 return .interp;
             }
             if (compile(cpu, b)) return .again;
@@ -3488,7 +3500,9 @@ pub fn Jit(comptime I: type) type {
         }
 
         /// Add the blocks of b's page that could be members (`candidate`) and have
-        /// counted at least threshold >> warm_shift: most of them would get hot
+        /// counted at least threshold >> warm_shift, the last time in the address
+        /// space loaded now (with address-space contexts, a page's blocks may be
+        /// trusted because other processes ran them): most of them would get hot
         /// later, one at a time, and each would compile the region again to join
         /// it (`findRegion`). Probes every pc of the page (A64: instructions are
         /// 4-byte aligned); runs before the breadth-first search, so a module
@@ -3499,7 +3513,8 @@ pub fn Jit(comptime I: type) type {
             var pc = base;
             while (pc < base + 4096 and rg.n < limit) : (pc += 4) {
                 const i = candidate(cpu, b, pc) orelse continue;
-                if (heatOf(cpu, &cpu.blocks()[i]) >= min) addMember(rg, i);
+                const c = &cpu.blocks()[i];
+                if (c.as_stamp == cpu.priv.as_stamp and heatOf(cpu, c) >= min) addMember(rg, i);
             }
         }
 

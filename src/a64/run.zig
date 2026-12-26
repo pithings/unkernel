@@ -129,6 +129,8 @@ pub fn exportAbi() void {
     @export(&kw_cpu_init, .{ .name = "kw_cpu_init" });
     @export(&kw_run, .{ .name = "kw_run" });
     @export(&kw_set_pgd, .{ .name = "kw_set_pgd" });
+    @export(&kw_set_ctx_area, .{ .name = "kw_set_ctx_area" });
+    @export(&kw_switch_ctx, .{ .name = "kw_switch_ctx" });
     @export(&kw_flush_tlb_all, .{ .name = "kw_flush_tlb_all" });
     @export(&kw_flush_tlb_range, .{ .name = "kw_flush_tlb_range" });
     @export(&kw_clear_reservation, .{ .name = "kw_clear_reservation" });
@@ -175,6 +177,12 @@ fn kw_run(cpu: *Cpu, regs: *Regs) callconv(.c) u32 {
 }
 fn kw_set_pgd(cpu: *Cpu, pgd: u64) callconv(.c) void {
     kwemu.setPgd(cpu, pgd);
+}
+fn kw_set_ctx_area(cpu: *Cpu, area: u64, epochs: u64, nframes: u64) callconv(.c) void {
+    cpu.setCtxArea(area, epochs, nframes);
+}
+fn kw_switch_ctx(cpu: *Cpu, pgd: u64, slot: u32, keep: u32) callconv(.c) void {
+    cpu.switchCtx(pgd, slot, keep != 0);
 }
 fn kw_flush_tlb_all(cpu: *Cpu) callconv(.c) void {
     cpu.flushAll();

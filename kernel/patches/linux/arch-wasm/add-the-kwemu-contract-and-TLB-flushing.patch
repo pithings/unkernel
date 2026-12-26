@@ -20,16 +20,26 @@ On SMP, TLB flushes reach the CPUs in mm_cpumask by IPI and wait for them,
 except a CPU in lazy TLB mode, one yielding to its host or one in a JIT
 compile (kwemu's jit_busy), which flushes before it next runs user code.
 
+With kw.asid=1 each CPU keeps the translations of up to KW_CTX_SLOTS mms
+in kwemu (kw_switch_ctx()). Every flush of an mm counts in
+mm->context.kw_gen before it reaches the CPUs in mm_cpumask, and a switch
+back to an mm restores its slot only if no flush came in between that this
+CPU did not apply; mm ids are never reused. A content epoch per page frame,
+incremented after every write user space may see (frees, page cache
+writes, uaccess, ptrace), lets kwemu share and restore its trust in decoded
+code, and different code at one address stays side by side in kwemu's
+block table.
+
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/include/asm/cacheflush.h  |  22 ++
- arch/wasm/include/asm/kw_emu.h      | 284 ++++++++++++++
+ arch/wasm/include/asm/cacheflush.h  |  33 ++
+ arch/wasm/include/asm/kw_emu.h      | 333 ++++++++++++
  arch/wasm/include/asm/kwcpu.h       |  34 ++
- arch/wasm/include/asm/mmu_context.h |  33 ++
+ arch/wasm/include/asm/mmu_context.h |  36 ++
  arch/wasm/include/asm/tlbflush.h    |  30 ++
- arch/wasm/kernel/kwemu_stub.c       |  52 +++
- arch/wasm/mm/tlb.c                  | 554 ++++++++++++++++++++++++++++
- 7 files changed, 1009 insertions(+)
+ arch/wasm/kernel/kwemu_stub.c       |  60 +++
+ arch/wasm/mm/tlb.c                  | 807 ++++++++++++++++++++++++++++
+ 7 files changed, 1333 insertions(+)
  create mode 100644 arch/wasm/include/asm/cacheflush.h
  create mode 100644 arch/wasm/include/asm/kw_emu.h
  create mode 100644 arch/wasm/include/asm/kwcpu.h
@@ -42,7 +52,7 @@ diff --git a/arch/wasm/include/asm/cacheflush.h b/arch/wasm/include/asm/cacheflu
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/cacheflush.h
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,33 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_CACHEFLUSH_H
@@ -50,6 +60,7 @@ new file mode 100644
 +
 +struct vm_area_struct;
 +struct page;
++struct folio;
 +
 +/*
 + * There are no caches, but kwemu keeps decoded and compiled user code
@@ -62,6 +73,16 @@ new file mode 100644
 +			    unsigned long addr, int len);
 +#define flush_icache_user_page flush_icache_user_page
 +
++/*
++ * The kernel wrote a page that user space may map: kwemu shares and
++ * restores trust in decoded code of a page only while its content epoch
++ * stays (mm/tlb.c).
++ */
++#define ARCH_IMPLEMENTS_FLUSH_DCACHE_PAGE 1
++void flush_dcache_page(struct page *page);
++void flush_dcache_folio(struct folio *folio);
++#define flush_dcache_folio flush_dcache_folio
++
 +#include <asm-generic/cacheflush.h>
 +
 +#endif /* _ASM_WASM_CACHEFLUSH_H */
@@ -69,7 +90,7 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/kw_emu.h
-@@ -0,0 +1,284 @@
+@@ -0,0 +1,333 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
 + * Contract between the wasm Linux kernel (arch side) and the guest CPU
@@ -111,7 +132,8 @@ new file mode 100644
 + * fill they were checked against. Every flush below (kw_flush_tlb_range()
 + * of a page that maps the code, kw_flush_tlb_all(), kw_set_pgd()) makes
 + * each block be checked again (same physical page, same instruction
-+ * words) before it runs; kw_set_isa() and kw_host_reset() drop them all.
++ * words) before it runs, unless address-space contexts (below) share its
++ * generation; kw_set_isa() and kw_host_reset() drop them all.
 + * So:
 + *  - Stores by this CPU's guest code into decoded code are tracked exactly
 + *    and take effect at the next instruction (self-modifying code needs no
@@ -121,6 +143,10 @@ new file mode 100644
 + *    line by any guest on any CPU (+ ISB), as on hardware with
 + *    CTR_EL0.DIC = IDC = 0. A kernel that rewrites code in place must
 + *    therefore flush the page (it already must when it changes a mapping).
++ *    With contexts neither a flush nor a switch does that: a refill or a
++ *    restore keeps the generation while the page's content epoch (below)
++ *    stays, so the kernel's writes are seen through the epoch, and other
++ *    writers' (another CPU, the host) need IC IVAU.
 + *  - Several CPUs: IC IVAU on one CPU is seen by every other CPU at its
 + *    next decoded-block boundary (at most 64 instructions later) or kw_run
 + *    entry, through a code epoch in kwemu's static data; no kernel action
@@ -154,7 +180,7 @@ new file mode 100644
 +extern "C" {
 +#endif
 +
-+#define KW_ABI_VERSION 9
++#define KW_ABI_VERSION 10
 +
 +/*
 + * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
@@ -283,6 +309,50 @@ new file mode 100644
 +/* Switch address space: sets cpu->pgd, drops the TLB and the exclusive monitor. */
 +void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd);
 +
++/*
++ * Address-space contexts, like ASIDs (optional). kw_set_ctx_area() gives
++ * kwemu KW_CTX_AREA_SIZE bytes (8-byte aligned, owned by kwemu from then
++ * on) in which it keeps the translations (exec TLB with the generations
++ * that decoded and compiled code is trusted under, and up to 128 data-TLB
++ * entries) of up to KW_CTX_SLOTS address spaces that are not loaded, and
++ * the content epochs `epochs` (below; required with an area). Call it once
++ * per CPU, after kw_cpu_init and before the first kw_run. With an area
++ * the block table also keeps blocks of one pc with different host pages
++ * (different code at the same address in different address spaces) side
++ * by side instead of replacing one with the other.
++ *
++ * kw_switch_ctx() is kw_set_pgd() for an address space the kernel names by
++ * a slot: kwemu saves the live translations into the slot that is live (if
++ * the last switch was a kw_switch_ctx()), then loads `pgd` as slot `slot`,
++ * with the translations saved in that slot if `keep`, else with none. The
++ * kernel passes `keep` only if no mapping of that address space was
++ * removed or narrowed since the slot was last live: kwemu cannot see
++ * flushes of an address space that is not loaded (kw_flush_tlb_*() act on
++ * the live one). A kw_set_pgd() or a kw_switch_ctx() without `keep`
++ * forgets what the slot held.
++ *
++ * Content epochs: `epochs[pfn]` (pfn = physical address >> 12, `nframes`
++ * entries, shared by all CPUs, writable: kwemu increments them too) is a
++ * counter that only grows (incremented atomically on an SMP kernel, so
++ * that no value repeats, with release order after the write it stands
++ * for), incremented whenever the kernel frees the page frame or writes it
++ * while user space may map it (page cache writes, uaccess, ptrace), and
++ * by kwemu whenever it stops trusting decoded code of the page. Address
++ * spaces that map the same page at the same address share the generation
++ * their blocks are trusted under while the epoch stays, and a restored
++ * entry whose page's epoch changed is checked again. So decoded code stays
++ * trusted across a switch only while kwemu sees every change to it: this
++ * CPU's stores are tracked as before, the kernel's by the epochs, and
++ * other CPUs' need IC IVAU, as on hardware; so do the kernel's writes into
++ * pinned user pages (process_vm_writev(), O_DIRECT reads) and the host's
++ * (kwshm, device buffers), as on arm64 Linux after DMA.
++ */
++#define KW_CTX_SLOTS 8
++#define KW_CTX_AREA_SIZE (KW_CTX_SLOTS * 69896 + 4096 * 40)
++void kw_set_ctx_area(struct kw_cpu *cpu, uint64_t area, volatile uint64_t *epochs,
++		     uint64_t nframes);
++void kw_switch_ctx(struct kw_cpu *cpu, uint64_t pgd, uint32_t slot, uint32_t keep);
++
 +void kw_flush_tlb_all(struct kw_cpu *cpu);
 +void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end);
 +
@@ -397,7 +467,7 @@ diff --git a/arch/wasm/include/asm/mmu_context.h b/arch/wasm/include/asm/mmu_con
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/mmu_context.h
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,36 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_MMU_CONTEXT_H
@@ -421,6 +491,9 @@ new file mode 100644
 +#endif
 +
 +void kw_mm_release(struct mm_struct *mm);
++
++#define init_new_context init_new_context
++int init_new_context(struct task_struct *tsk, struct mm_struct *mm);
 +
 +#define destroy_context destroy_context
 +static inline void destroy_context(struct mm_struct *mm)
@@ -470,7 +543,7 @@ diff --git a/arch/wasm/kernel/kwemu_stub.c b/arch/wasm/kernel/kwemu_stub.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/kwemu_stub.c
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,60 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Placeholder kwemu (include/kw_emu.h) used when building without KWEMU=. */
 +
@@ -493,6 +566,14 @@ new file mode 100644
 +}
 +
 +void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd)
++{
++	cpu->pgd = pgd;
++}
++
++void kw_set_ctx_area(struct kw_cpu *cpu, uint64_t area, volatile uint64_t *epochs,
++		     uint64_t nframes) { }
++
++void kw_switch_ctx(struct kw_cpu *cpu, uint64_t pgd, uint32_t slot, uint32_t keep)
 +{
 +	cpu->pgd = pgd;
 +}
@@ -527,7 +608,7 @@ diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/mm/tlb.c
-@@ -0,0 +1,554 @@
+@@ -0,0 +1,807 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * The kwemu software CPU: one per kernel CPU. Its translation cache plays
@@ -552,6 +633,7 @@ new file mode 100644
 +#include <linux/mm.h>
 +#include <linux/sched.h>
 +#include <linux/smp.h>
++#include <linux/uaccess.h>
 +#include <linux/workqueue.h>
 +#include <asm/cacheflush.h>
 +#include <asm/hwcap.h>
@@ -611,6 +693,224 @@ new file mode 100644
 +	return memblock_alloc_raw(kw_cpu_size, CMA_MIN_ALIGNMENT_BYTES);
 +}
 +
++/*
++ * Address-space contexts (kw.asid=1; kw_emu.h, kw_switch_ctx()): like PCIDs
++ * on x86, each CPU keeps the translations of up to KW_CTX_SLOTS mms in
++ * kwemu, and a switch back to one restores them unless a flush of that mm
++ * happened that this CPU did not apply to them. Every flush of an mm
++ * increments mm->context.kw_gen before it reaches the CPUs in mm_cpumask
++ * (which stays the CPUs that have the mm loaded or lazily held); a slot
++ * records the generation its translations have seen:
++ *   flusher:   gen++ (full barrier);   CPUs in the mask?  IPI : skip
++ *   switch-in: in the mask; smp_mb(); slot gen == gen?    keep : start empty
++ * so either the flusher sees the CPU and it applies the flush, or the CPU
++ * sees the new generation. A flush applied to the live slot moves its
++ * generation only if it was the next one and the last (a range is
++ * enough), else after a full flush. flush_tlb_all() counts in kw_all_gen.
++ * Ids are never reused, so a page table that a new mm reuses starts empty.
++ */
++static bool kw_asid __ro_after_init;
++static atomic64_t kw_next_id = ATOMIC64_INIT(0);
++static atomic64_t kw_all_gen = ATOMIC64_INIT(0);
++static void *kw_ctx_area[NR_CPUS];
++
++/*
++ * Content epoch per page frame (kw_emu.h, kw_set_ctx_area()): a frame that
++ * is freed, or written by the kernel in place while user space may map it,
++ * gets a new one.
++ */
++atomic64_t *kw_page_epoch __ro_after_init;
++
++static void kw_page_written(unsigned long pfn, unsigned long n)
++{
++	if (!kw_page_epoch)
++		return;
++	for (; n; n--, pfn++)
++		if (pfn < max_pfn)
++			atomic64_inc_return_release(&kw_page_epoch[pfn]);
++}
++
++void arch_free_page(struct page *page, int order)
++{
++	/*
++	 * memblock_free_all() hands every frame over before any user code
++	 * runs: epochs left at zero cost a snapshot nothing.
++	 */
++	if (system_state != SYSTEM_BOOTING)
++		kw_page_written(page_to_pfn(page), 1UL << order);
++}
++
++void flush_dcache_folio(struct folio *folio)
++{
++	kw_page_written(folio_pfn(folio), folio_nr_pages(folio));
++}
++EXPORT_SYMBOL(flush_dcache_folio);
++
++/* As arm64: a caller may pass the head page of a large folio. */
++void flush_dcache_page(struct page *page)
++{
++	flush_dcache_folio(page_folio(page));
++}
++EXPORT_SYMBOL(flush_dcache_page);
++
++/* uaccess (fault.c, uaccess.h, futex.h) wrote user memory at kernel address @p. */
++void __kw_user_written(void *p)
++{
++	kw_page_written(__pa(p) >> PAGE_SHIFT, 1);
++}
++
++static int __init kw_asid_param(char *arg)
++{
++	if (!arg || kstrtobool(arg, &kw_asid))
++		pr_warn("kw.asid: ignoring '%s': not 0 or 1\n", arg ?: "");
++	return 0;
++}
++early_param("kw.asid", kw_asid_param);
++
++struct kw_ctx {
++	u64 id, gen, all_gen, used;
++};
++
++static DEFINE_PER_CPU(struct kw_ctx [KW_CTX_SLOTS], kw_ctxs);
++static DEFINE_PER_CPU(int, kw_live_slot) = -1;
++static DEFINE_PER_CPU(u64, kw_ctx_clock);
++
++int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
++{
++	if (kw_asid) {
++		mm->context.kw_id = atomic64_inc_return(&kw_next_id);
++		atomic64_set(&mm->context.kw_gen, 0);
++	}
++	return 0;
++}
++
++/*
++ * The page epochs, from memblock (kw_cpu_alloc_boot()): 8 bytes per page
++ * frame, more than a kmalloc() (VMALLOC_FLAT's vmalloc) can give above
++ * 2 GiB.
++ */
++static void __init kw_epochs_alloc(void)
++{
++	if (!kw_asid)
++		return;
++	kw_page_epoch = memblock_alloc(max_pfn * sizeof(*kw_page_epoch), SMP_CACHE_BYTES);
++	if (!kw_page_epoch)
++		panic("kw.asid: no memory for the page epochs (%lu KiB)",
++		      (max_pfn * sizeof(*kw_page_epoch)) >> 10);
++}
++
++/* Every CPU's area, from CPU 0 at boot (kw_cpu_setup()). */
++static void __init kw_ctx_alloc(void)
++{
++	int cpu;
++
++	if (!kw_asid)
++		return;
++	for_each_possible_cpu(cpu) {
++		kw_ctx_area[cpu] = alloc_pages_exact(KW_CTX_AREA_SIZE, GFP_KERNEL);
++		if (!kw_ctx_area[cpu])
++			panic("kw.asid: no memory for CPU%d's contexts", cpu);
++	}
++	pr_info("kw.asid: %d contexts per CPU (%d KiB), page epochs (%lu KiB)\n",
++		KW_CTX_SLOTS, KW_CTX_AREA_SIZE >> 10, (max_pfn * sizeof(*kw_page_epoch)) >> 10);
++}
++
++static void kw_ctx_start(struct kw_cpu *cpu, int self)
++{
++	if (kw_asid)
++		kw_set_ctx_area(cpu, (u64)(unsigned long)kw_ctx_area[self],
++				(volatile u64 *)kw_page_epoch, max_pfn);
++}
++
++/* Load @next's page table as a context of this CPU's kwemu. */
++static void kw_switch_to(struct mm_struct *next)
++{
++	struct kw_ctx *c = *this_cpu_ptr(&kw_ctxs);
++	u64 id = next->context.kw_id, gen, all;
++	int s, victim = 0;
++	bool keep;
++
++	for (s = 0; s < KW_CTX_SLOTS; s++)
++		if (c[s].id == id)
++			break;
++	gen = atomic64_read_acquire(&next->context.kw_gen);
++	all = atomic64_read_acquire(&kw_all_gen);
++	if (s < KW_CTX_SLOTS) {
++		keep = c[s].gen == gen && c[s].all_gen == all;
++	} else {
++		for (s = 1; s < KW_CTX_SLOTS; s++)
++			if (c[s].used < c[victim].used)
++				victim = s;
++		s = victim;
++		keep = false;
++	}
++	c[s].id = id;
++	c[s].gen = gen;
++	c[s].all_gen = all;
++	c[s].used = this_cpu_inc_return(kw_ctx_clock);
++	kw_switch_ctx(wasm_kw_cpu, __pa(next->pgd), s, keep);
++	this_cpu_write(kw_live_slot, s);
++}
++
++/* kw_set_pgd(): the live translations belong to no context. */
++static void kw_load_pgd(u64 pgd)
++{
++	this_cpu_write(kw_live_slot, -1);
++	kw_set_pgd(wasm_kw_cpu, pgd);
++}
++
++static void kw_load_mm(struct mm_struct *next)
++{
++	if (kw_asid && next != &init_mm)
++		kw_switch_to(next);
++	else
++		kw_load_pgd(__pa(next->pgd));
++}
++
++/* A full flush of the live translations of @mm (NULL: of no mm). */
++static void kw_flush_live_all(struct mm_struct *mm)
++{
++	int s = this_cpu_read(kw_live_slot);
++
++	if (s >= 0 && mm) {
++		struct kw_ctx *c = &(*this_cpu_ptr(&kw_ctxs))[s];
++
++		c->gen = atomic64_read_acquire(&mm->context.kw_gen);
++		c->all_gen = atomic64_read_acquire(&kw_all_gen);
++	}
++	kw_flush_tlb_all(wasm_kw_cpu);
++}
++
++/*
++ * Apply flush @gen (0: not counted) of the live mm @mm: [start, end), or
++ * all if end is 0.
++ */
++static void kw_flush_live(struct mm_struct *mm, u64 gen, unsigned long start,
++			  unsigned long end)
++{
++	int s = this_cpu_read(kw_live_slot);
++	struct kw_ctx *c;
++	u64 now;
++
++	if (s < 0 || !gen) {
++		if (end)
++			kw_flush_tlb_range(wasm_kw_cpu, start, end);
++		else
++			kw_flush_live_all(mm);
++		return;
++	}
++	c = &(*this_cpu_ptr(&kw_ctxs))[s];
++	if (gen <= c->gen)
++		return;	/* a full flush since covered it */
++	now = atomic64_read_acquire(&mm->context.kw_gen);
++	if (end && gen == c->gen + 1 && gen == now) {
++		kw_flush_tlb_range(wasm_kw_cpu, start, end);
++		c->gen = gen;
++	} else {
++		kw_flush_live_all(mm);
++	}
++}
++
 +#ifdef CONFIG_SMP
 +struct kw_cpu *kw_cpus[NR_CPUS];
 +
@@ -630,6 +930,7 @@ new file mode 100644
 +
 +	if (!kw_cpu_size)
 +		kw_cpu_size = kw_cache_default();
++	kw_epochs_alloc();
 +	cpu = kw_cpu_alloc();
 +	if (!cpu)
 +		panic("no memory for kwemu's state (%lu MiB)", kw_cpu_size >> 20);
@@ -727,6 +1028,8 @@ new file mode 100644
 +	kw_isa_init(cpu);
 +	cpu->phys_base = 0;
 +	cpu->irq_pending = &wasm_host_irqs;
++	kw_ctx_alloc();
++	kw_ctx_start(cpu, 0);
 +	kw_set_pgd(cpu, __pa(swapper_pg_dir));
 +	kw_loaded_mm = &init_mm;
 +	return 0;
@@ -744,6 +1047,7 @@ new file mode 100644
 +	kw_set_isa(cpu, kw_isa_enabled());
 +	cpu->phys_base = 0;
 +	cpu->irq_pending = kw_irq_word_of(smp_processor_id());
++	kw_ctx_start(cpu, smp_processor_id());
 +	kw_set_pgd(cpu, __pa(swapper_pg_dir));
 +	kw_loaded_mm = &init_mm;
 +}
@@ -764,7 +1068,8 @@ new file mode 100644
 + * kwemu walks the table only when it runs user code and caches no table
 + * entries, so page tables may be freed without its answer as well (x86
 + * still waits then, for its hardware's speculative walks). Switching to
-+ * another mm drops everything anyway (kw_set_pgd()).
++ * another mm drops everything anyway (kw_set_pgd()), or keeps it in a slot
++ * that the flush's generation keeps from being restored (kw_switch_to()).
 + */
 +static DEFINE_PER_CPU(int, kw_tlb_lazy);
 +static DEFINE_PER_CPU(int, kw_tlb_stale);
@@ -802,15 +1107,24 @@ new file mode 100644
 +		smp_mb();
 +		if (this_cpu_read(kw_tlb_stale)) {
 +			this_cpu_write(kw_tlb_stale, 0);
-+			kw_flush_tlb_all(wasm_kw_cpu);
++			kw_flush_live_all(kw_loaded_mm == &init_mm ? NULL : kw_loaded_mm);
 +		}
 +	}
 +}
 +#endif
 +
++/*
++ * Interrupts are off, also for exec's activate_mm()
++ * (ARCH_WANT_IRQS_OFF_ACTIVATE_MM): on SMP a flush of the previous mm taken
++ * once kw_switch_to() has made the new mm's slot live, but before
++ * kw_loaded_mm is updated, would be applied to that slot (kw_flush_live())
++ * and give it the previous mm's generation, so that later flushes of the
++ * new mm would skip it.
++ */
 +void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 +	       struct task_struct *task)
 +{
++	WARN_ON_ONCE(!irqs_disabled());
 +#ifdef CONFIG_SMP
 +	if (next == kw_loaded_mm) {
 +		if (this_cpu_read(kw_tlb_lazy)) {
@@ -818,7 +1132,7 @@ new file mode 100644
 +			smp_mb();
 +			if (this_cpu_read(kw_tlb_stale)) {
 +				this_cpu_write(kw_tlb_stale, 0);
-+				kw_flush_tlb_all(wasm_kw_cpu);
++				kw_flush_live_all(next);
 +			}
 +		}
 +		return;
@@ -828,19 +1142,22 @@ new file mode 100644
 +	 * either sees both and waits for this CPU, or changed the table before
 +	 * the smp_mb() (which pairs with those of kw_flush_cpus() and
 +	 * kw_flush_later()), so that this CPU's walks see the change;
-+	 * kw_set_pgd() drops everything older. The previous mm is still
-+	 * referenced (lazy TLB refcount), and nothing of it stays cached here.
++	 * kw_set_pgd() drops everything older, and kw_switch_ctx() restores a
++	 * slot only if it saw every flush of the mm (kw_switch_to()). The
++	 * previous mm is still referenced (lazy TLB refcount); with kw.asid=1
++	 * its translations stay in its slot, which a later flush of it keeps
++	 * from being restored.
 +	 */
 +	cpumask_set_cpu(smp_processor_id(), mm_cpumask(next));
 +	this_cpu_write(kw_tlb_lazy, 0);
 +	smp_mb();
 +	this_cpu_write(kw_tlb_stale, 0);
-+	kw_set_pgd(wasm_kw_cpu, __pa(next->pgd));
++	kw_load_mm(next);
 +	cpumask_clear_cpu(smp_processor_id(), mm_cpumask(kw_loaded_mm));
 +#else
 +	if (next == kw_loaded_mm)
 +		return;
-+	kw_set_pgd(wasm_kw_cpu, __pa(next->pgd));
++	kw_load_mm(next);
 +#endif
 +	kw_loaded_mm = next;
 +}
@@ -849,18 +1166,20 @@ new file mode 100644
 +struct kw_flush {
 +	struct mm_struct *mm;	/* NULL: every mm */
 +	unsigned long start, end;	/* end 0: the whole mm */
++	u64 gen;		/* the mm's flush generation of this flush */
 +};
 +
 +static void kw_flush_local(void *info)
 +{
 +	const struct kw_flush *f = info;
 +
-+	if (f->mm && f->mm != kw_loaded_mm)
++	if (!f->mm) {
++		kw_flush_live_all(kw_loaded_mm == &init_mm ? NULL : kw_loaded_mm);
 +		return;
-+	if (f->end)
-+		kw_flush_tlb_range(wasm_kw_cpu, f->start, f->end);
-+	else
-+		kw_flush_tlb_all(wasm_kw_cpu);
++	}
++	if (f->mm != kw_loaded_mm)
++		return;
++	kw_flush_live(f->mm, f->gen, f->start, f->end);
 +}
 +
 +/*
@@ -933,17 +1252,23 @@ new file mode 100644
 +{
 +	struct kw_flush f = { .mm = mm, .start = start, .end = end };
 +
++	if (kw_asid)
++		f.gen = atomic64_inc_return(&mm->context.kw_gen);
 +	kw_flush_cpus(mm_cpumask(mm), &f);
 +}
 +
 +/*
 + * Every CPU. One in lazy TLB mode need not answer either: it flushes when
-+ * it takes its mm again, and another mm drops everything (kw_set_pgd()).
++ * it takes its mm again, and another mm drops everything (kw_set_pgd()) or
++ * keeps it where kw_all_gen keeps it from being restored (kw_switch_to()).
 + */
 +void flush_tlb_all(void)
 +{
 +	struct kw_flush f = { };
 +
++	/* Fully ordered before the flush reaches the CPUs, as kw_flush_mm()'s. */
++	if (kw_asid)
++		atomic64_inc_return(&kw_all_gen);
 +	kw_flush_cpus(NULL, &f);
 +}
 +
@@ -1009,27 +1334,35 @@ new file mode 100644
 +#else
 +void flush_tlb_all(void)
 +{
-+	kw_flush_tlb_all(wasm_kw_cpu);
++	if (kw_asid)
++		atomic64_inc(&kw_all_gen);
++	kw_flush_live_all(kw_loaded_mm == &init_mm ? NULL : kw_loaded_mm);
++}
++
++static void kw_flush_mm_up(struct mm_struct *mm, unsigned long start,
++			   unsigned long end)
++{
++	u64 gen = kw_asid ? atomic64_inc_return(&mm->context.kw_gen) : 0;
++
++	if (mm == kw_loaded_mm)
++		kw_flush_live(mm, gen, start, end);
 +}
 +
 +void flush_tlb_mm(struct mm_struct *mm)
 +{
-+	if (mm == kw_loaded_mm)
-+		kw_flush_tlb_all(wasm_kw_cpu);
++	kw_flush_mm_up(mm, 0, 0);
 +}
 +
 +void flush_tlb_page(struct vm_area_struct *vma, unsigned long addr)
 +{
-+	if (vma->vm_mm == kw_loaded_mm)
-+		kw_flush_tlb_range(wasm_kw_cpu, addr & PAGE_MASK,
-+				   (addr & PAGE_MASK) + PAGE_SIZE);
++	kw_flush_mm_up(vma->vm_mm, addr & PAGE_MASK,
++		       (addr & PAGE_MASK) + PAGE_SIZE);
 +}
 +
 +void flush_tlb_range(struct vm_area_struct *vma, unsigned long start,
 +		     unsigned long end)
 +{
-+	if (vma->vm_mm == kw_loaded_mm)
-+		kw_flush_tlb_range(wasm_kw_cpu, start, end);
++	kw_flush_mm_up(vma->vm_mm, start, end);
 +}
 +
 +void update_mmu_cache_range(struct vm_fault *vmf, struct vm_area_struct *vma,
@@ -1055,6 +1388,7 @@ new file mode 100644
 +void flush_icache_user_page(struct vm_area_struct *vma, struct page *page,
 +			    unsigned long addr, int len)
 +{
++	kw_page_written(page_to_pfn(page), 1);
 +	if (vma->vm_flags & VM_SHARED)
 +		flush_tlb_all();
 +	else if (vma->vm_flags & VM_EXEC)
@@ -1068,7 +1402,7 @@ new file mode 100644
 +	int self = get_cpu();
 +
 +	if (mm == kw_loaded_mm) {
-+		kw_set_pgd(wasm_kw_cpu, __pa(swapper_pg_dir));
++		kw_load_pgd(__pa(swapper_pg_dir));
 +		cpumask_clear_cpu(self, mm_cpumask(mm));
 +		kw_loaded_mm = &init_mm;
 +	}
@@ -1077,7 +1411,7 @@ new file mode 100644
 +	put_cpu();
 +#else
 +	if (mm == kw_loaded_mm) {
-+		kw_set_pgd(wasm_kw_cpu, __pa(swapper_pg_dir));
++		kw_load_pgd(__pa(swapper_pg_dir));
 +		kw_loaded_mm = &init_mm;
 +	}
 +#endif

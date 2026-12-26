@@ -170,6 +170,7 @@ if it was left out) and `distros.json`, which it checks against
 alpine and debian, erofs), and the guest GL renderer the package carries
 (`gl/wasm/build.sh`: emscripten and virglrenderer, pinned). Network is
 needed only for the pinned downloads. Then it runs kwtest with and without the JIT and on 2 CPUs,
+`kwtest asid` with `kw.asid=1` on 1, 2 and 4 CPUs,
 and abitest on the UP kernel and on 2 CPUs (`--initrd base-test`, no
 distro), `pnpm typecheck` and `pnpm typecheck:web`, `pnpm test:kpatch`,
 the tty, http and 9p tests, `pnpm test:distro`, and kwtest and the api

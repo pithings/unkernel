@@ -97,7 +97,7 @@ The monitor is `Hart.resv` (address, `core.no_resv` when closed),
 `Priv.excl_size` (1..8 bytes, 8 for a W pair, 16 for an X pair),
 `Hart.resv_val` (the value read; for a W pair the whole 64-bit word) and
 `Priv.excl_val2` (a pair's second register). kw_clear_reservation (every
-switch and exception return), kw_set_pgd and CLREX close it.
+switch and exception return), kw_set_pgd, kw_switch_ctx and CLREX close it.
 
 - STXR/STXP pass only on exactly the same address and size, and always
   close the monitor; Ws = 0 on success, 1 on failure.

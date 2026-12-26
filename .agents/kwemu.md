@@ -75,13 +75,14 @@ block is shaped is the ISA's (a64/tier.md).
 - **Lookup.** A 4-way table of 32K blocks keyed by virtual pc, set
   `((pc >> 2) ^ (pc >> 15)) & 8191` (`blockSet`; `pc >> 2` because A64
   instructions are 4-byte aligned: `pc >> 1` left half the sets unused).
-  A pc is in at most one way of its set. The fast path compares pc in
+  A pc is in at most one way of its set (with contexts once per host
+  page). The fast path compares pc in
   each way, then `tgen` against the generation of either entry of pc's
   exec-TLB set.
   The exec TLB is 2-way (1024 sets; the sets filled since the last
   `flushAll` are logged, so an address-space switch clears only those:
   a64/performance.md, Exec TLB), and every fill gets a fresh 64-bit
-  generation. Both the 2-way exec TLB and that hash are needed: a 1-way
+  generation (or, with contexts, a shared one: Contexts). Both the 2-way exec TLB and that hash are needed: a 1-way
   exec TLB or a `pc >> 16` hash made an ash loop vary between 3 and 5 s
   (riscv64 guest). Five hot blocks in one set still thrash (Numbers,
   Variance between runs).
@@ -103,10 +104,30 @@ block is shaped is the ISA's (a64/tier.md).
   process that exited would otherwise send every store into it, as a stack or
   data, down the slow path, and from compiled code back to `run`. A nursery
   reset marks only tenured blocks valid under the current fill of their
-  page. A store into a marked chunk retires the page's
+  page, or under a saved or shared one (Contexts). A store into a marked chunk retires the page's
   generations and ends the block, so self-modifying code takes effect at
   the next instruction. Code changed by another CPU:
   a64/tier.md, Coherence.
+- **Contexts** (`kw_switch_ctx`, `kw_set_ctx_area`; kernel.md, The kwemu
+  contract): a switch saves the live exec entries of the logged sets, with
+  their generations, and up to 128 data entries into the slot it leaves,
+  and restores the next slot's if the kernel says `keep`. Saved entries also
+  go into a share table (4096 entries by vpn), and an exec fill of the same
+  vpn and host page whose content epoch did not change takes their
+  generation (`sharedGen`): processes that map the same code at the same
+  address trust the same blocks. It stays exact because a block trusted
+  under a saved or shared generation keeps its page marked through nursery
+  resets (`savedTrust`), kwemu increments a page's epoch where it retires
+  the page's generations (`savedDropPage`: a store into a marked chunk, a
+  mark evicted or stale, IC IVAU), a restored entry whose epoch changed
+  gets a new generation, and IC IVAU on another CPU (`retireAll`) and the
+  cache resets forget everything (`dropSaved`). With contexts a
+  decode does not replace a block of the same pc and another host page
+  (another address space's code), and the fast lookup takes any way whose
+  pc and generation match.
+  A region takes warm blocks of its page (`pageWarm`) only if they counted
+  in the loaded address space (`Block.as_stamp`): shared trust may cover
+  blocks that only other processes ran.
 - **Several CPUs** (an SMP kernel, kernel/smp.md): each CPU has its own
   `struct kw_cpu` on one shared memory, and code tracking is per kw_cpu.
   Built with `-Dkwemu-atomics` (`core.smp`), exclusives and LSE are wasm
@@ -697,8 +718,8 @@ nothing measurable (`compileMs` rises 2.6x because it now holds V8's
 first-call compile). kwstorm + kwmmstress and kwtlb on 4 CPUs with the
 JIT: no errors, and each CPU still collects what it frees.
 
-**Sizes** (2026-11-23; the headroom 2026-12-22). `struct kw_cpu` with the
-JIT leaves 9,528 bytes of `KW_CPU_SIZE` spare, 1,000 in a `-Dkwemu-stats`
+**Sizes** (2026-11-23; the headroom 2026-12-24). `struct kw_cpu` with the
+JIT leaves 9,464 bytes of `KW_CPU_SIZE` spare, 936 in a `-Dkwemu-stats`
 build (`jc.State` and the 1024 pool entries of `KW_CPU_SIZE` were 117,376
 bytes, of them the 32 KiB emit buffer and `members` and `member_op` 64 KiB
 at 16 members, 96 KiB since members are 32-bit block indexes; every block

@@ -39,7 +39,8 @@
  * fill they were checked against. Every flush below (kw_flush_tlb_range()
  * of a page that maps the code, kw_flush_tlb_all(), kw_set_pgd()) makes
  * each block be checked again (same physical page, same instruction
- * words) before it runs; kw_set_isa() and kw_host_reset() drop them all.
+ * words) before it runs, unless address-space contexts (below) share its
+ * generation; kw_set_isa() and kw_host_reset() drop them all.
  * So:
  *  - Stores by this CPU's guest code into decoded code are tracked exactly
  *    and take effect at the next instruction (self-modifying code needs no
@@ -49,6 +50,10 @@
  *    line by any guest on any CPU (+ ISB), as on hardware with
  *    CTR_EL0.DIC = IDC = 0. A kernel that rewrites code in place must
  *    therefore flush the page (it already must when it changes a mapping).
+ *    With contexts neither a flush nor a switch does that: a refill or a
+ *    restore keeps the generation while the page's content epoch (below)
+ *    stays, so the kernel's writes are seen through the epoch, and other
+ *    writers' (another CPU, the host) need IC IVAU.
  *  - Several CPUs: IC IVAU on one CPU is seen by every other CPU at its
  *    next decoded-block boundary (at most 64 instructions later) or kw_run
  *    entry, through a code epoch in kwemu's static data; no kernel action
@@ -82,7 +87,7 @@
 extern "C" {
 #endif
 
-#define KW_ABI_VERSION 9
+#define KW_ABI_VERSION 10
 
 /*
  * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
@@ -210,6 +215,50 @@ uint32_t kw_run(struct kw_cpu *cpu, struct kw_regs *regs);
 
 /* Switch address space: sets cpu->pgd, drops the TLB and the exclusive monitor. */
 void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd);
+
+/*
+ * Address-space contexts, like ASIDs (optional). kw_set_ctx_area() gives
+ * kwemu KW_CTX_AREA_SIZE bytes (8-byte aligned, owned by kwemu from then
+ * on) in which it keeps the translations (exec TLB with the generations
+ * that decoded and compiled code is trusted under, and up to 128 data-TLB
+ * entries) of up to KW_CTX_SLOTS address spaces that are not loaded, and
+ * the content epochs `epochs` (below; required with an area). Call it once
+ * per CPU, after kw_cpu_init and before the first kw_run. With an area
+ * the block table also keeps blocks of one pc with different host pages
+ * (different code at the same address in different address spaces) side
+ * by side instead of replacing one with the other.
+ *
+ * kw_switch_ctx() is kw_set_pgd() for an address space the kernel names by
+ * a slot: kwemu saves the live translations into the slot that is live (if
+ * the last switch was a kw_switch_ctx()), then loads `pgd` as slot `slot`,
+ * with the translations saved in that slot if `keep`, else with none. The
+ * kernel passes `keep` only if no mapping of that address space was
+ * removed or narrowed since the slot was last live: kwemu cannot see
+ * flushes of an address space that is not loaded (kw_flush_tlb_*() act on
+ * the live one). A kw_set_pgd() or a kw_switch_ctx() without `keep`
+ * forgets what the slot held.
+ *
+ * Content epochs: `epochs[pfn]` (pfn = physical address >> 12, `nframes`
+ * entries, shared by all CPUs, writable: kwemu increments them too) is a
+ * counter that only grows (incremented atomically on an SMP kernel, so
+ * that no value repeats, with release order after the write it stands
+ * for), incremented whenever the kernel frees the page frame or writes it
+ * while user space may map it (page cache writes, uaccess, ptrace), and
+ * by kwemu whenever it stops trusting decoded code of the page. Address
+ * spaces that map the same page at the same address share the generation
+ * their blocks are trusted under while the epoch stays, and a restored
+ * entry whose page's epoch changed is checked again. So decoded code stays
+ * trusted across a switch only while kwemu sees every change to it: this
+ * CPU's stores are tracked as before, the kernel's by the epochs, and
+ * other CPUs' need IC IVAU, as on hardware; so do the kernel's writes into
+ * pinned user pages (process_vm_writev(), O_DIRECT reads) and the host's
+ * (kwshm, device buffers), as on arm64 Linux after DMA.
+ */
+#define KW_CTX_SLOTS 8
+#define KW_CTX_AREA_SIZE (KW_CTX_SLOTS * 69896 + 4096 * 40)
+void kw_set_ctx_area(struct kw_cpu *cpu, uint64_t area, volatile uint64_t *epochs,
+		     uint64_t nframes);
+void kw_switch_ctx(struct kw_cpu *cpu, uint64_t pgd, uint32_t slot, uint32_t keep);
 
 void kw_flush_tlb_all(struct kw_cpu *cpu);
 void kw_flush_tlb_range(struct kw_cpu *cpu, uint64_t start, uint64_t end);

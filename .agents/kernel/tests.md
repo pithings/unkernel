@@ -15,6 +15,8 @@ checks; `kwtest smp` (as `rdinit=/usr/bin/kwtest -- smp`) runs only
 every present CPU is in the affinity mask: the kernel brings the other CPUs
 up only once CPU 0 idles or a second after init starts (smp.md), so as
 rdinit kwtest would otherwise run its first SMP checks on one CPU.
+`kwtest asid` (`rdinit=/usr/bin/kwtest -- asid`) runs only `asid:`, for boots
+with `kw.asid=1` (the release workflow: 1, 2 and 4 CPUs).
 
 Built by `guest/base/build.sh` with `zig cc -target aarch64-linux-musl -mcpu=generic
 -static -O2 -s`. It needs kwemu's scalar FP and AdvSIMD arithmetic (Zig's
@@ -144,6 +146,22 @@ What it covers beyond syscalls:
   made non-executable by `mprotect()` (10): CPU 1 must never run an older
   version once a new one is published, never run non-executable code, and
   never crash.
+
+- `asid:` (kernel.md, Address-space contexts; meaningful without
+  `kw.asid=1` too), about 4 s: for 2.5 s (16 rounds at least) two worker
+  processes per CPU (up to 8) run their own code at one address and change
+  it (stores into running code, W^X by `mprotect()`, `munmap()` and a new
+  page, a file rewritten between two mappings, a COW child, a shared page
+  another worker rewrites by stores or `read()`; every call's result must
+  match; a new page the kernel zeroed there must raise SIGILL), a mapped
+  file page that a child truncates while the worker sleeps must read the
+  new contents, and new images of kwtest start at the same addresses by
+  `fork()` and exec; then for 1.5 s new images start from kwtest's own mm
+  (`posix_spawn()`, and `clone(CLONE_VM)` while it sleeps in `waitpid()`)
+  beside threads on the other CPUs that unmap pages (flushes of the old mm
+  that reach the child's CPU during its `switch_mm()`). Each new image
+  maps, writes and unmaps a data page at one address 32 times (a fresh
+  page must read 0) and runs code at the workers' address.
 
 ## abitest (`guest/src/test/abitest.c`)
 

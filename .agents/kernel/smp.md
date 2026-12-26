@@ -283,10 +283,15 @@ times, all resumed in place, and restarted 6 kthreads on 2 CPUs, 21 on 4.
 
 ## MM
 
-- `switch_mm()` adds the CPU to `mm_cpumask(next)` before `kw_set_pgd()` and
+- `switch_mm()` adds the CPU to `mm_cpumask(next)` before `kw_set_pgd()` (with
+  `kw.asid=1` before it reads the mm's flush generation for `kw_switch_ctx()`:
+  kernel.md) and
   removes it from the previous mm (still referenced: lazy TLB refcount). An
   `smp_mb()` after the addition pairs with one between the flusher's PTE
-  change and its read of the mask. `flush_tlb_*()` runs `kw_flush_tlb_*`
+  change and its read of the mask. It runs with interrupts off, exec's
+  `activate_mm()` too (`ARCH_WANT_IRQS_OFF_ACTIVATE_MM`): with `kw.asid=1` a
+  flush IPI between the switch and the update of `kw_loaded_mm` would land
+  in the wrong slot (`tlb.c`). `flush_tlb_*()` runs `kw_flush_tlb_*`
   here and, through `smp_call_function_many()` with wait, on every other CPU
   in the mask that uses the mm.
 - New code: a guest's IC IVAU on one CPU reaches every CPU at its next

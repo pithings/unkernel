@@ -365,6 +365,28 @@ then; the kernel now lends a CPU's reserve to the guest until that CPU
 grows, and 24 MiB is the default maximum (kernel.md, Lending the
 reserve).
 
+**Address-space contexts** (2026-12-24; `kw.asid=1`, kwemu.md, Contexts;
+Core Ultra 9 285K, performance cores, Node 24.24.0, the Debian image on the
+work disk of `test/work-bench.mjs` plus g++ and Node, one boot per bundle
+and round in an order rotated per round; a change is the median of the
+per-round ratios, positive is slower, with the rounds it was faster in).
+Against main on 1 / 4 CPUs (5 / 4 rounds): `posix_spawn()` of `/bin/true`
+-18% / -6%, `/bin/true` from a `sh` loop -23% / -11%, two different static
+binaries at the same addresses passing a byte over pipes -30% / -26%, a
+fork ping-pong over pipes -33% / -29%, two Python processes over a socket
+pair -52% / -52%; zlib's `./configure`, `make -j` of 64 tiny files, `g++
+-O2` and `node -e 0` within ±1.7%. The choices, as variants of one build
+(16 slots then; 3 rounds, 1 / 4 CPUs):
+
+| Variant (chosen) | Measured |
+| --- | --- |
+| no saved data entries (`ctx_dkeep` 128) | Python pair +30% / +29% (0/3), fork ping-pong +5.4% / 0.0% |
+| share table of 1024 entries (`share_n` 4096) | Python pair +3.4% (0/3) / -1.2%, `./configure` +1.8% / +1.7%; spawn -0.8% / -4.5%, `sh` loop +0.7% / -4.3% |
+| share table of 256 entries | `sh` loop +4.7% (0/3) / +0.4%, Python pair +4.3% / -0.2% |
+| 8 slots against 16 (`KW_CTX_SLOTS` 8) | every process row within -1.4% to +1.6%; `test/work-bench.mjs` and the 4-CPU rows of a wider suite within their spreads but `py-compile` +1.8% (spread 1.6%); 706 instead of 1,252 KiB per CPU |
+| page warming with every block the page's fill trusts (only blocks the loaded address space counted, `Block.as_stamp`) | against main a 1-CPU loop that reads FPSR +17.5% and a C loop of calls +3.0% (stamp +0.7%, +0.7%): blocks of the same binary that only earlier processes ran went into the region |
+| no warming of a page whose fill took a shared generation | those two +1.0%, +0.9%, but Perl restarts in `test/work-bench.mjs` +2.2% (`perl-start`) and +4.5% (`perl-k4`) against main (stamp +0.6%, +2.7%; with 5 rounds +0.3%, +0.9%) |
+
 **Sizes**: `kwemu.o` (wasm64, ReleaseFast) 234 KB, 199.6 KB with
 `-Dkwemu-a64-ref`; `kwemu-jit.o` about 600 KB.
 
