@@ -495,6 +495,54 @@ test("TCP retransmits unacknowledged data after the RTO and respects the guest w
 	stack.close();
 });
 
+test("TCP coalesces RX segments up to maxRxSeg and falls back to peer MSS on retransmit or small MSS", async () => {
+	let ev!: NetConnectionEvents;
+	const fake: Partial<NetBackend> = {
+		connect(_, e) {
+			ev = e;
+			queueMicrotask(() => e.onConnect());
+			return { write() {}, end() {}, destroy() {}, pause() {}, resume() {}, buffered: 0 };
+		},
+	};
+	const { stack, out } = mkStack(fake);
+	stack.maxRxSeg = 44 * 1460;
+	const dst = ip4("93.184.215.14");
+	// 1. Standard 1460 MSS + window scaling: 100 KiB coalesces into 64240-byte frames with valid checksums.
+	stack.send(tcp(40010, dst, 80, 1, 0, 2, undefined, [2, 4, 0x05, 0xb4, 1, 3, 3, 4]));
+	await until(() => out.length === 1);
+	const iss = out.shift()!.seq!;
+	stack.send(tcp(40010, dst, 80, 2, iss + 1, 16));
+	const payload = new Uint8Array(100 * 1024).map((_, i) => (i * 29 + 3) & 0xff);
+	for (let o = 0; o < payload.length; o += 16384) ev.onData(payload.subarray(o, Math.min(o + 16384, payload.length)));
+	const first = out.splice(0);
+	assert.ok(first.length <= 8, `expected coalesced frames, got ${first.length}`);
+	assert.ok(first.some((r) => r.payload.length > 1460), "sent segments larger than MSS");
+	for (const r of first) checked(r.f.subarray(14));
+	const reassembled = new Uint8Array(payload.length);
+	let pos = 0;
+	for (const r of first) { reassembled.set(r.payload, pos); pos += r.payload.length; }
+	assert.equal(pos, payload.length);
+	assert.deepEqual(reassembled, payload);
+
+	// 2. Unacknowledged data retransmits after RTO using peer MSS (1460), not coalesced frames.
+	await until(() => out.length > 0, 2500);
+	const retx = out.splice(0);
+	assert.equal(retx[0]!.seq, iss + 1);
+	assert.ok(retx.every((r) => r.payload.length <= 1460), "retransmit falls back to peer MSS");
+	assert.equal(retx.reduce((n, r) => n + r.payload.length, 0), payload.length);
+
+	// 3. Peer with small MSS (< 1460) stays capped at peer MSS even on first transmit.
+	stack.send(tcp(40011, dst, 80, 10, 0, 2, undefined, [2, 4, 0x02, 0x18])); // MSS 536
+	await until(() => out.length === 1);
+	const iss2 = out.shift()!.seq!;
+	stack.send(tcp(40011, dst, 80, 11, iss2 + 1, 16));
+	ev.onData(new Uint8Array(4096).fill(7));
+	const small = out.splice(0);
+	assert.ok(small.every((r) => r.payload.length <= 536), "small peer MSS respected");
+	assert.equal(small.reduce((n, r) => n + r.payload.length, 0), 4096);
+	stack.close();
+});
+
 test("TCP answers an empty segment from before the window (a keepalive or zero window probe), not an ordinary ACK", async () => {
 	const { stack, out } = mkStack({
 		connect(_, e) {

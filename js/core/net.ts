@@ -239,9 +239,14 @@ const seqDiff = (a: number, b: number) => (a - b) | 0;
 /** FIFO of bytes with random-access reads from the front. */
 class ByteQueue {
 	chunks: Uint8Array[] = [];
-	/** Offset into chunks[0]. */
+	/** Index of the first live chunk in chunks[]. */
+	headIdx = 0;
+	/** Offset into chunks[headIdx]. */
 	head = 0;
 	length = 0;
+	/** Cached chunk position for sequential copyTo() scans. */
+	#scanIdx = 0;
+	#scanOff = 0;
 	push(u8: Uint8Array): void {
 		if (!u8.length) return;
 		this.chunks.push(u8);
@@ -249,29 +254,75 @@ class ByteQueue {
 	}
 	drop(n: number): void {
 		this.length -= n;
+		this.#scanIdx = 0;
+		this.#scanOff = 0;
+		if (this.length <= 0) {
+			this.chunks.length = 0;
+			this.headIdx = 0;
+			this.head = 0;
+			this.length = 0;
+			return;
+		}
 		while (n > 0) {
-			const c = this.chunks[0]!;
+			const c = this.chunks[this.headIdx]!;
 			const avail = c.length - this.head;
-			if (n < avail) { this.head += n; return; }
+			if (n < avail) { this.head += n; break; }
 			n -= avail;
-			this.chunks.shift();
+			this.chunks[this.headIdx++] = undefined!;
 			this.head = 0;
 		}
+		if (this.headIdx >= 32 && this.headIdx * 2 >= this.chunks.length) {
+			this.chunks = this.chunks.slice(this.headIdx);
+			this.headIdx = 0;
+		}
+		this.#scanIdx = this.headIdx;
 	}
 	copyTo(dst: Uint8Array, dstOff: number, offset: number, len: number): void {
-		let i = 0, pos = this.head + offset;
-		while (pos >= this.chunks[i]!.length) pos -= this.chunks[i++]!.length;
+		let i: number, pos: number;
+		if (this.#scanIdx >= this.headIdx && offset >= this.#scanOff) {
+			i = this.#scanIdx;
+			pos = (i === this.headIdx ? this.head : 0) + (offset - this.#scanOff);
+		} else {
+			i = this.headIdx;
+			pos = this.head + offset;
+		}
+		let chunkStart = offset - (pos - (i === this.headIdx ? this.head : 0));
+		while (pos >= this.chunks[i]!.length) {
+			const clen = this.chunks[i]!.length;
+			chunkStart += clen - (i === this.headIdx ? this.head : 0);
+			pos -= clen;
+			i++;
+		}
+		this.#scanIdx = i;
+		this.#scanOff = chunkStart;
 		while (len > 0) {
-			const c = this.chunks[i++]!;
+			const c = this.chunks[i]!;
 			const take = Math.min(len, c.length - pos);
-			dst.set(c.subarray(pos, pos + take), dstOff);
+			dst.set(pos === 0 && take === c.length ? c : c.subarray(pos, pos + take), dstOff);
 			dstOff += take;
 			len -= take;
-			pos = 0;
+			pos += take;
+			if (pos === c.length) {
+				chunkStart += c.length - (i === this.headIdx ? this.head : 0);
+				i++;
+				pos = 0;
+			}
+		}
+		if (i < this.chunks.length) {
+			this.#scanIdx = i;
+			this.#scanOff = chunkStart;
 		}
 	}
 }
 
+/**
+ * Largest TCP payload sent to the guest in one frame (GRO-style coalescing):
+ * 44 * 1460 fits in a 16-bit IPv4 total length (64280 <= 65535), in the Wasm
+ * SIMD checksum's 65535-byte scratch (64260), and with Ethernet/skb overhead
+ * inside one 64 KiB Linux page allocation. kwnet accepts any frame length.
+ * Retransmits (retries > 0) and sub-1460 MSS peers fall back to this.mss.
+ */
+const RX_MAX_SEG = 44 * 1460;
 const RCVBUF = 256 * 1024;      // guest -> backend bytes we accept before closing the window
 const SNDBUF_HIGH = 512 * 1024; // backend -> guest bytes queued before pausing the backend
 const RTO_MS = 1000, RTO_MAX_MS = 8000, MAX_RETRIES = 8;
@@ -400,12 +451,14 @@ class TcpConn implements TcpEndpoint {
 	flush(): void {
 		if (this.state !== "established") return;
 		let sent = false;
+		const segMax = this.retries === 0 && this.mss >= 1460 && this.stack.maxRxSeg > this.mss
+			? this.stack.maxRxSeg : this.mss;
 		for (;;) {
 			const off = seqDiff(this.sndNxt, this.sndUna);
 			const unsent = this.sendq.length - off;
 			const room = seqDiff(this.sndWl, this.sndNxt);
 			if (unsent <= 0 || room <= 0) break;
-			const n = Math.min(unsent, room, this.mss);
+			const n = Math.min(unsent, room, segMax);
 			this.send(ACK | PSH, this.sndNxt, n);
 			this.sndNxt = seqAdd(this.sndNxt, n);
 			sent = true;
@@ -629,6 +682,8 @@ export class NetStack implements NetDevice {
 	ipId: number;
 	/** Where frames for the guest go (set by attach()). */
 	output: (frame: Uint8Array) => void;
+	/** Max coalesced TCP payload per frame to the guest (0 = peer MSS; attach() enables kwnet GRO-style RX). */
+	maxRxSeg = 0;
 	stats: NetStats;
 
 	constructor(opts: NetStackOptions) {
@@ -661,6 +716,7 @@ export class NetStack implements NetDevice {
 
 	/** Hook up to a Kernel (core/kernel.ts); called when the guest's driver initialises. */
 	attach(kernel: Kernel): void {
+		this.maxRxSeg = RX_MAX_SEG;
 		this.output = (frame) => kernel.receiveFrame(frame);
 	}
 
@@ -944,14 +1000,36 @@ export class NetStack implements NetDevice {
 	sendTcp(c: TcpEndpoint, flags: number, seq: number, payloadLen: number, opts: Uint8Array | null, wnd: number): void {
 		const olen = opts ? opts.length : 0;
 		const hl = 20 + olen;
-		const [f, dv] = this.ipFrame(c.ip, this.guest, PROTO_TCP, hl + payloadLen);
-		dv.setUint16(34, c.port); dv.setUint16(36, c.gport);
-		dv.setUint32(38, seq); dv.setUint32(42, flags & ACK ? c.rcvNxt : 0);
+		const l4len = hl + payloadLen;
+		const total = 20 + l4len;
+		const f = new Uint8Array(34 + l4len);
+		const dstMac = this.guestMac, gwMac = this.gwMac;
+		f[0] = dstMac[0]!; f[1] = dstMac[1]!; f[2] = dstMac[2]!; f[3] = dstMac[3]!; f[4] = dstMac[4]!; f[5] = dstMac[5]!;
+		f[6] = gwMac[0]!; f[7] = gwMac[1]!; f[8] = gwMac[2]!; f[9] = gwMac[3]!; f[10] = gwMac[4]!; f[11] = gwMac[5]!;
+		f[12] = 0x08; f[13] = 0x00;
+		const ipId = this.ipId = (this.ipId + 1) & 0xffff;
+		const src = c.ip, dst = this.guest;
+		f[14] = 0x45;
+		f[16] = total >>> 8; f[17] = total & 0xff;
+		f[18] = ipId >>> 8; f[19] = ipId & 0xff;
+		f[20] = 0x40;
+		f[22] = 64; f[23] = PROTO_TCP;
+		const ipSum = fold(0x4500 + total + ipId + 0x4000 + ((64 << 8) | PROTO_TCP)
+			+ (src >>> 16) + (src & 0xffff) + (dst >>> 16) + (dst & 0xffff));
+		f[24] = ipSum >>> 8; f[25] = ipSum & 0xff;
+		f[26] = src >>> 24; f[27] = (src >>> 16) & 0xff; f[28] = (src >>> 8) & 0xff; f[29] = src & 0xff;
+		f[30] = dst >>> 24; f[31] = (dst >>> 16) & 0xff; f[32] = (dst >>> 8) & 0xff; f[33] = dst & 0xff;
+		f[34] = c.port >>> 8; f[35] = c.port & 0xff;
+		f[36] = c.gport >>> 8; f[37] = c.gport & 0xff;
+		f[38] = seq >>> 24; f[39] = (seq >>> 16) & 0xff; f[40] = (seq >>> 8) & 0xff; f[41] = seq & 0xff;
+		const ack = flags & ACK ? c.rcvNxt : 0;
+		f[42] = ack >>> 24; f[43] = (ack >>> 16) & 0xff; f[44] = (ack >>> 8) & 0xff; f[45] = ack & 0xff;
 		f[46] = (hl / 4) << 4; f[47] = flags;
-		dv.setUint16(48, wnd);
+		f[48] = wnd >>> 8; f[49] = wnd & 0xff;
 		if (opts) f.set(opts, 54);
 		if (payloadLen) c.sendq!.copyTo(f, 34 + hl, seqDiff(seq, c.sndUna), payloadLen);
-		dv.setUint16(50, this.l4csum(f, c.ip, this.guest, PROTO_TCP, 34, hl + payloadLen));
+		const tcpSum = this.l4csum(f, src, dst, PROTO_TCP, 34, l4len);
+		f[50] = tcpSum >>> 8; f[51] = tcpSum & 0xff;
 		this.emit(f);
 	}
 
