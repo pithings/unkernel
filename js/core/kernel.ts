@@ -606,9 +606,14 @@ export class Kernel {
 		this.irqAddr = undefined;
 	}
 
-	/** Queue an Ethernet frame for the guest's kwnet device. */
-	receiveFrame(frame: Uint8Array): void {
+	/** Queue an Ethernet frame for the guest's kwnet device. Set notify=false when batching, then call notifyNet(). */
+	receiveFrame(frame: Uint8Array, notify = true): void {
 		this.netRx.push(frame);
+		if (notify) this.notifyNet();
+	}
+
+	/** Signal kwnet that one or more queued RX frames are ready. */
+	notifyNet(): void {
 		this.setIrqBits(1 << IRQ_NET);
 		this.wake();
 	}
