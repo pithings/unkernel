@@ -2851,6 +2851,15 @@ console.log(r.stdout + r.stderr);
 			assert.deepEqual(r, { stdout: "", stderr: "", exitCode: 0, signal: null });
 			assert.equal(got.at(-1), "over\n");
 		});
+
+		test("a WASI program", async (t) => {
+			const server = sdk.serveWasiPrograms(k.vm.vsock!);
+			t.after(() => server.close());
+			// A module with a memory and an empty _start.
+			await k.vm.exec("sh", ["-c", "printf '\\0asm\\1\\0\\0\\0\\1\\4\\1\\140\\0\\0\\3\\2\\1\\0\\5\\3\\1\\0\\1\\7\\23\\2\\6memory\\2\\0\\6_start\\0\\0\\12\\4\\1\\2\\0\\13' > /tmp/e.wasm; chmod +x /tmp/e.wasm"]);
+			assert.deepEqual(await parked(1021, () => k.vm.exec("/tmp/e.wasm")), { stdout: "", stderr: "", exitCode: 0, signal: null });
+			assert.equal(server.stats.started, 1);
+		});
 	});
 
 	// A distro root (guest/distro/alpine, the kw layer of guest/base/rootfs on top): what only a full userland has.
