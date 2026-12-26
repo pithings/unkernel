@@ -3939,6 +3939,42 @@ test "x64 jit: generic ops carry their decode exactly" {
     try t.expect(packed_n * 10 >= generic_n * 9);
 }
 
+test "x64 jit: regression for exact and rounded x87 stores in the same block" {
+    for ([_]bool{ false, true }) |wide| {
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, false), try Machine.init(t.allocator, false) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            // fld tbyte [rbx]; fstp dword/qword [rbx+16]; jmp start
+            m.code(0x10000, &.{ 0xdb, 0x2b, if (wide) 0xdd else 0xd9, 0x5b, 16, 0xeb, 0xf9 });
+            m.regs.rip = 0x10000;
+            m.regs.gpr[state.RBX] = 0x20000;
+        }
+        for (0..4) |rm| {
+            // The last two round up to infinity in the single and the double format.
+            const values = [_]struct { u64, u16 }{
+                .{ 0x8000000000000000, 0x3fff }, .{ 0x8000000000000001, 0x3fff }, .{ 0xffffffffffffffff, 0x3fff },
+                .{ 0, 0x8000 },                  .{ 0xffffffffffffffff, 0x407e }, .{ 0xffffffffffffffff, 0x43fe },
+            };
+            for (values) |value| {
+                for (&ms) |*m| {
+                    const data = m.mapPage(0x20000, PTE_R | PTE_W);
+                    std.mem.writeInt(u64, data[0..8], value[0], .little);
+                    std.mem.writeInt(u16, data[8..10], value[1], .little);
+                    m.regs.fpu_cw = 0x37f | (@as(u16, @intCast(rm)) << 10);
+                    m.regs.fpu_sw = 0;
+                }
+                const budget = 3 * 256;
+                const ev = ms[0].run(budget);
+                try expectEqMachines(&ms[0], &ms[1], ev, ms[1].runRef(budget));
+                const a = ms[0].mapPage(0x20000, PTE_R);
+                const b = ms[1].mapPage(0x20000, PTE_R);
+                try t.expectEqualSlices(u8, b[16..24], a[16..24]);
+            }
+        }
+        if (jc.enabled) try t.expect(jitStats(&ms[0]).entries != 0);
+    }
+}
+
 test "x64 jit: x87 generic ops keep lazy flags and registers around the call" {
     // Each case follows a lazy ADD (which also writes RDX, still unspilled)
     // and precedes flag and register consumers, in a three-iteration loop.
@@ -4600,6 +4636,56 @@ test "x64 jit: instructions crossing a page end run compiled and see the next pa
             }
         }
     };
+}
+
+test "x64 jit: regression for near RET with unsigned stack adjustment" {
+    for ([_]bool{ false, true }) |compat| {
+        for ([_]u16{ 0, 4, 0x8000, 0xffff }) |pop| {
+            var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+            defer for (&ms) |*m| m.deinit();
+            for (&ms) |*m| {
+                // mov esp, 0x30000; call callee; jmp start; callee: ret imm16
+                m.code(0x10000, &.{ 0xbc, 0, 0, 3, 0, 0xe8, 2, 0, 0, 0, 0xeb, 0xf4, 0xc2, @truncate(pop), @truncate(pop >> 8) });
+                m.setupStack(0x30000);
+                m.regs.rip = 0x10000;
+            }
+            const budget = 4 * 512 + 3;
+            const ev = ms[0].run(budget);
+            try expectEqMachines(&ms[0], &ms[1], ev, ms[1].runRef(budget));
+            try t.expectEqual(@as(u64, 0x1000a), ms[0].regs.rip);
+            try t.expectEqual(@as(u64, 0x30000) + pop, ms[0].regs.gpr[state.RSP]);
+            const cpu = ms[0].cpu;
+            const blk = try cpu.lookupIn(tier.Blocks, 0x1000c | (@as(u64, @intFromBool(compat)) << 63));
+            const op = cpu.opArena(@import("../ops.zig").Op)[cpu.opIndex(blk.op)];
+            try t.expect(op.h == .ret_op and op.imm == pop);
+
+            // A fault reading the return address must leave SP untouched.
+            for (&ms) |*m| {
+                m.regs.rip = 0x1000c;
+                m.regs.gpr[state.RSP] = 0x50000;
+            }
+            const fault = ms[0].run(1);
+            try expectEqMachines(&ms[0], &ms[1], fault, ms[1].runRef(1));
+            try t.expectEqual(@as(u64, 0x50000), ms[0].regs.gpr[state.RSP]);
+        }
+    }
+}
+
+test "x64 jit: near RET with a stack adjustment wraps ESP in compat mode" {
+    var ms: [2]Machine = .{ try Machine.init(t.allocator, true), try Machine.init(t.allocator, true) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| {
+        // mov esp, 0xfffffff8; call callee; jmp start; callee: ret 0x10
+        m.code(0x10000, &.{ 0xbc, 0xf8, 0xff, 0xff, 0xff, 0xe8, 2, 0, 0, 0, 0xeb, 0xf4, 0xc2, 0x10, 0 });
+        _ = m.mapPage(0xfffff000, PTE_R | PTE_W);
+        m.regs.rip = 0x10000;
+    }
+    const budget = 4 * 512 + 3;
+    const ev = ms[0].run(budget);
+    try expectEqMachines(&ms[0], &ms[1], ev, ms[1].runRef(budget));
+    try t.expectEqual(@as(u64, 0x1000a), ms[0].regs.rip);
+    try t.expectEqual(@as(u64, 8), ms[0].regs.gpr[state.RSP]);
+    if (jc.enabled) try t.expect(jitStats(&ms[0]).entries != 0);
 }
 
 test "x64 jit: returns to call sites and to pushed addresses inside a region" {
@@ -6884,5 +6970,62 @@ test "x64 jit: a generic op runs in the last block of the grown block table, and
         try t.expectEqual(@as(usize, 1 << 16), ms[0].cpu.blocks().len);
         try t.expectEqual(@as(u64, 3000), ms[0].regs.gpr[state.RSI]);
         if (jc.enabled) try t.expect(jitStats(&ms[0]).compiles > 0);
+    }
+}
+
+test "x64 jit: regression for opposite signs in FCOM and FCOMI" {
+    // The compare, how many operands it pops and whether it sets EFLAGS.
+    const forms = [_]struct { []const u8, u8, bool }{
+        .{ &.{ 0xd8, 0xd1 }, 0, false }, // fcom st1
+        .{ &.{ 0xdb, 0xf1 }, 0, true }, // fcomi st0, st1
+        .{ &.{ 0xd8, 0xd9 }, 1, false }, // fcomp st1
+        .{ &.{ 0xde, 0xd9 }, 2, false }, // fcompp
+        .{ &.{ 0xda, 0xe9 }, 2, false }, // fucompp
+        .{ &.{ 0xdf, 0xf1 }, 1, true }, // fcomip st0, st1
+        .{ &.{ 0xdf, 0xe9 }, 1, true }, // fucomip st0, st1
+        .{ &.{ 0xd8, 0x13 }, 0, false }, // fcom dword [ebx]
+        .{ &.{ 0xd8, 0x1b }, 1, false }, // fcomp dword [ebx]
+    };
+    for ([_]bool{ false, true }) |compat| {
+        for (forms) |form| {
+            var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+            defer for (&ms) |*m| m.deinit();
+            // fld [ebx]; fld [ebx+4]; compare; fstp st0 for what is left; jmp start
+            var code: [16]u8 = undefined;
+            var n: usize = 0;
+            for ([_]u8{ 0xd9, 0x03, 0xd9, 0x43, 4 }) |b| {
+                code[n] = b;
+                n += 1;
+            }
+            @memcpy(code[n..][0..form[0].len], form[0]);
+            n += form[0].len;
+            for (form[1]..2) |_| {
+                code[n] = 0xdd;
+                code[n + 1] = 0xd8;
+                n += 2;
+            }
+            code[n] = 0xeb;
+            code[n + 1] = @bitCast(-@as(i8, @intCast(n + 2)));
+            n += 2;
+            for (&ms) |*m| {
+                m.code(0x10000, code[0..n]);
+                m.regs.rip = 0x10000;
+                m.regs.gpr[state.RBX] = 0x20000;
+            }
+            for ([_][2]f32{ .{ 1, -1 }, .{ -1, 1 }, .{ -1, -1 }, .{ 0, -0.0 }, .{ -0.0, 0 } }) |pair| {
+                for (&ms) |*m| {
+                    const data = m.mapPage(0x20000, PTE_R | PTE_W);
+                    std.mem.writeInt(u32, data[0..4], @bitCast(pair[0]), .little);
+                    std.mem.writeInt(u32, data[4..8], @bitCast(pair[1]), .little);
+                }
+                const budget = 6 * 512;
+                const ev = ms[0].run(budget);
+                try expectEqMachines(&ms[0], &ms[1], ev, ms[1].runRef(budget));
+                const flags = if (form[2]) ms[0].regs.rflags else ms[0].regs.fpu_sw >> 8;
+                const expected: u64 = if (pair[1] == pair[0]) 0x40 else if (pair[1] < pair[0]) 1 else 0;
+                try t.expectEqual(expected, flags & 0x45);
+            }
+            if (jc.enabled) try t.expect(jitStats(&ms[0]).entries != 0);
+        }
     }
 }

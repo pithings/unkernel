@@ -82,6 +82,18 @@ inline fn roundInc80(rm: u32, neg: bool, lsb: u64, rem: u64, half: u64) bool {
     };
 }
 
+/// Whether the normalized significand hi:lo (high bit set) rounds up to the
+/// next power of two at `pc` bits. #U is detected after rounding with an
+/// unbounded exponent, so a result one binade below the smallest normal is
+/// tiny unless this holds: rounding it as a denormal, one bit shorter, can
+/// also give the smallest normal, and that result is tiny.
+fn roundsToPowerOfTwo(s: bool, hi: u64, lo: u64, pc: u8, rm: u32) bool {
+    const kept = ~@as(u64, 0) << @intCast(64 - pc);
+    if ((hi & kept) != kept) return false;
+    const rem = if (pc == 64) lo else (hi << @intCast(pc)) | @intFromBool(lo != 0);
+    return roundInc80(rm, s, 1, rem, 0x8000_0000_0000_0000);
+}
+
 fn roundPack80(s: bool, exp_in: i32, sig_hi_in: u64, sig_lo_in: u64, pc: u8, rm: u32, sw: *u16) F80 {
     return roundPack80Controlled(s, exp_in, sig_hi_in, sig_lo_in, pc, rm, sw, 0x3f);
 }
@@ -96,7 +108,8 @@ fn roundPack80Controlled(s: bool, exp_in: i32, sig_hi_in: u64, sig_lo_in: u64, p
         lo <<= 1;
         exp -= 1;
     }
-    if (exp <= 0 and (control & 0x10) == 0) {
+    const tiny = exp < 0 or (exp == 0 and !roundsToPowerOfTwo(s, hi, lo, pc, rm));
+    if (tiny and (control & 0x10) == 0) {
         sw.* |= 0x10;
         exp += 24576;
         if (exp <= 0) {
@@ -197,7 +210,7 @@ fn roundPack80Controlled(s: bool, exp_in: i32, sig_hi_in: u64, sig_lo_in: u64, p
         const finite_sig: u64 = if (pc == 24) 0xffff_ff00_0000_0000 else if (pc == 53) 0xffff_ffff_ffff_f800 else 0xffff_ffff_ffff_ffff;
         return .{ .sig = finite_sig, .exp = mkExp(s, 0x7ffe) };
     }
-    if (exp == 0 and inexact) sw.* |= 0x10;
+    if (tiny and inexact) sw.* |= 0x10;
     if (c1) sw.* |= 0x0200 else sw.* &= ~@as(u16, 0x0200);
     return .{ .sig = hi, .exp = mkExp(s, @intCast(exp)) };
 }
@@ -348,6 +361,25 @@ pub fn div80(a: F80, b: F80, pc: u8, rm: u32, sw: *u16) F80 {
     return div80Controlled(a, b, pc, rm, sw, 0x3f);
 }
 
+// Return one base-2^32 digit of (rem:next) / divisor. Normalization
+// makes the leading half at least 2^31, so its quotient estimate is
+// never low and needs at most two corrections. The true remainder
+// fits in u64. No native 128-bit divide is needed in the Wasm module.
+fn quotientDigit(rem: *u64, next: u32, divisor: u64) u64 {
+    const base = @as(u64, 1) << 32;
+    const high = divisor >> 32;
+    const low = divisor & (base - 1);
+    var digit = rem.* / high;
+    var r = rem.* - digit * high;
+    while (digit >= base or digit * low > (r << 32) | next) {
+        digit -= 1;
+        r += high;
+        if (r >= base) break;
+    }
+    rem.* = ((rem.* << 32) | next) -% digit *% divisor;
+    return digit;
+}
+
 fn div80Controlled(a: F80, b: F80, pc: u8, rm: u32, sw: *u16, control: u16) F80 {
     if (isUnsupported(a) or isUnsupported(b)) {
         sw.* |= 1;
@@ -377,35 +409,15 @@ fn div80Controlled(a: F80, b: F80, pc: u8, rm: u32, sw: *u16, control: u16) F80 
 
     const ua = unpack80(a);
     const ub = unpack80(b);
-    var rem = ua.sig;
-    var exp = ua.e - ub.e + bias80;
-    var q: u64 = 0;
-    var carry = false;
-    if (rem < ub.sig) {
-        exp -= 1;
-        carry = (rem >> 63) != 0;
-        rem <<= 1;
-    }
-    var i: u32 = 0;
-    while (i < 64) : (i += 1) {
-        q <<= 1;
-        if (carry or rem >= ub.sig) {
-            rem -%= ub.sig;
-            q |= 1;
-        }
-        carry = (rem >> 63) != 0;
-        rem <<= 1;
-    }
-    var lo: u64 = 0;
-    if (carry or rem != 0) {
-        const half_bit = carry or (rem >= ub.sig);
-        if (half_bit) {
-            lo |= 0x8000_0000_0000_0000;
-            if (rem != ub.sig or carry) lo |= 1;
-        } else {
-            lo = 1;
-        }
-    }
+    // Normalize the dividend so that the quotient is in [2^63,2^64).
+    const smaller = ua.sig < ub.sig;
+    const exp = ua.e - ub.e + bias80 - @as(i32, @intFromBool(smaller));
+    var rem = if (smaller) ua.sig else ua.sig >> 1;
+    const next: u32 = if (smaller) 0 else @truncate(ua.sig << 31);
+    const high = quotientDigit(&rem, next, ub.sig);
+    const q = (high << 32) | quotientDigit(&rem, 0, ub.sig);
+    const gap = ub.sig - rem;
+    const lo: u64 = if (rem >= gap) 0x8000_0000_0000_0000 | @as(u64, @intFromBool(rem > gap)) else @intFromBool(rem != 0);
     return roundPack80Controlled(s, exp, q, lo, pc, rm, sw, control);
 }
 
@@ -437,20 +449,22 @@ fn sqrt80Controlled(a: F80, pc: u8, rm: u32, sw: *u16, control: u16) F80 {
     // Integer square root of the significand scaled to 128 bits (an even
     // power of two in total), so that the root has its top bit set:
     // q = floor(sqrt(m)), rem = m - q*q <= 2q, which fits in u128.
-    var m: u128 = @as(u128, ua.sig) << (if (odd) 64 else 63);
-    var rem: u128 = 0;
-    var q: u128 = 0;
-    var i: u32 = 0;
-    while (i < 64) : (i += 1) {
-        rem = (rem << 2) | (m >> 126);
-        m <<= 2;
-        q <<= 1;
-        const trial = (q << 1) | 1;
-        if (rem >= trial) {
-            rem -= trial;
-            q |= 1;
-        }
-    }
+    const m: u128 = @as(u128, ua.sig) << (if (odd) 64 else 63);
+    const high: u64 = @truncate(m >> 64);
+    // Use sqrt only as an estimate for the upper 32 bits. At this
+    // magnitude both binary64 roundings together are below one unit.
+    // Check against the exact integer before computing the lower half.
+    var h: u64 = @intFromFloat(@sqrt(@as(f64, @floatFromInt(high))));
+    if (h == 1 << 32 or h * h > high) h -= 1;
+    if (h + 1 < 1 << 32 and (h + 1) * (h + 1) <= high) h += 1;
+
+    // Write the root as h*2^32 + l. Ignoring l*l gives an upper
+    // estimate of l. The error is <1 since 2*h*2^32 >= 2^64.
+    const rest = m - (@as(u128, h * h) << 64);
+    var l = @as(u64, @intCast(rest >> 33)) / h;
+    if (l >= 1 << 32 or (@as(u128, h * l) << 33) + l * l > rest) l -= 1;
+    const q: u64 = (h << 32) | l;
+    const rem = rest - (@as(u128, h * l) << 33) - l * l;
     // (q + 1/2)^2 = q^2 + q + 1/4 is never an integer, so the root is above
     // the halfway point exactly when rem > q, and exact when rem == 0.
     const lo: u64 = if (rem > q) 0x8000_0000_0000_0001 else if (rem != 0) 1 else 0;
@@ -559,11 +573,12 @@ fn toF32(x: F80, rm: u32, sw: *u16, control: u16) u32 {
         const inc = roundInc80(rm, s, m & 1, rem, 0x80_0000_0000);
         if (inc) sw.* |= 0x0200;
         const res_m = m + @intFromBool(inc);
-        if (res_m < 0x800000 and (control & 0x10) == 0) {
+        const tiny = ef < 0 or !roundsToPowerOfTwo(s, ux.sig, 0, 24, rm);
+        if (tiny and (control & 0x10) == 0) {
             sw.* = (sw.* & ~@as(u16, 0x220)) | (old_status & 0x20) | 0x10;
             return 0;
         }
-        if (rem != 0) sw.* |= if (res_m < 0x800000) @as(u16, 0x30) else 0x20;
+        if (rem != 0) sw.* |= if (tiny) @as(u16, 0x30) else 0x20;
         return sb | @as(u32, @truncate(res_m));
     }
     var m: u32 = @truncate((ux.sig >> 40) & 0x7f_ffff);
@@ -631,11 +646,12 @@ fn toF64(x: F80, rm: u32, sw: *u16, control: u16) u64 {
         const inc = roundInc80(rm, s, m & 1, rem, 0x400);
         if (inc) sw.* |= 0x0200;
         const res_m = m + @intFromBool(inc);
-        if (res_m < 0x10_0000_0000_0000 and (control & 0x10) == 0) {
+        const tiny = ef < 0 or !roundsToPowerOfTwo(s, ux.sig, 0, 53, rm);
+        if (tiny and (control & 0x10) == 0) {
             sw.* = (sw.* & ~@as(u16, 0x220)) | (old_status & 0x20) | 0x10;
             return 0;
         }
-        if (rem != 0) sw.* |= if (res_m < 0x10_0000_0000_0000) @as(u16, 0x30) else 0x20;
+        if (rem != 0) sw.* |= if (tiny) @as(u16, 0x30) else 0x20;
         return sb | res_m;
     }
     var m: u64 = (ux.sig >> 11) & 0x000f_ffff_ffff_ffff;
