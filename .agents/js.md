@@ -249,7 +249,9 @@ parts that are easy to get wrong.
   wrote it since the snapshot: not the guest running on, not a later boot,
   not another program. CowDisk with a store saves the generation in the
   same transaction as the blocks (`OverlayStore.save()`'s `meta`;
-  `StoreIndex.gen` and `uid`); its seal takes the dirty blocks
+  `StoreIndex.gen` and `uid`; a store's `nextUid`, after an import with a
+  snapshot's uid, becomes the disk's uid with its first new generation
+  and is saved with it); its seal takes the dirty blocks
   synchronously (no flush can be queued: nothing is in flight) and saves
   them as the next save in the chain, so later guest writes go to later
   saves. OpfsDisk keeps it in its header, written and flushed before the
@@ -2222,7 +2224,8 @@ parts that are easy to get wrong.
   256 KiB chunks, kept in memory; `open()` fetches the first chunk, then
   the `prefetch` below), `CowDisk` (a 4 KiB copy-on-write overlay
   over a base, in memory or in IndexedDB through `IdbStore` in
-  `js/web/disk.ts`), `ZeroBase`, `SparseBase` and `BaseDisk` (a base read
+  `js/web/disk.ts`; `test/idb-disk.test.ts` tests that store over an
+  in-memory IndexedDB, `test/idb-fake.ts`), `ZeroBase`, `SparseBase` and `BaseDisk` (a base read
   directly, read-only). `HttpBase` with `strict` refuses a range whose
   total size or ETag (or Last-Modified) differs from what `open()` saw,
   so a changed image fails reads instead of mixing two images.

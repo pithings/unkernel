@@ -48,7 +48,9 @@
 // (snapshotState): the generation changes before the first write after the
 // disk is opened and after each snapshot, and persistent disks store it
 // with their data. A restore refuses a disk whose identity or generation
-// differs, since the restored kernel's caches would not match it.
+// differs, since the restored kernel's caches would not match it. A store
+// that took a snapshot's uid (an import) takes a new one with its first
+// write generation (StoreIndex.nextUid).
 
 import type { Kernel } from "./kernel.ts";
 import { isZeroBlock, kwsparseHeader, type KwsparseImage } from "./kwsparse.ts";
@@ -536,6 +538,12 @@ export interface StoreIndex {
 	gen?: number;
 	/** A random id the store chose when it was created, seeded or cleared, if it keeps one. */
 	uid?: string;
+	/**
+	 * The id the store takes with its first new write generation (save()'s
+	 * `meta.uid`): a store that took a machine snapshot's uid
+	 * (importDataDisk()) has that disk's identity only until it is written.
+	 */
+	nextUid?: string;
 }
 
 /**
@@ -551,8 +559,8 @@ export interface OverlayStore {
 	open(identity: string, opts?: { onMismatch?: "clear" | "refuse"; write?: boolean }): Promise<StoreIndex>;
 	/** The records of these blocks (absent ones are missing from the map). */
 	getBlocks(blocks: number[]): Promise<Map<number, Uint8Array>>;
-	/** One atomic transaction: put these records, delete those, and record `meta.gen` (the disk's write generation) if given. */
-	save(puts: Array<[number, Uint8Array]>, dels: number[], meta?: { gen: number }): Promise<void>;
+	/** One atomic transaction: put these records, delete those, and record `meta.gen` (the disk's write generation) if given, with `meta.uid` (StoreIndex.nextUid) if given. */
+	save(puts: Array<[number, Uint8Array]>, dels: number[], meta?: { gen: number; uid?: string }): Promise<void>;
 	/** Delete everything. */
 	clear(): Promise<void>;
 	close?(): Promise<void>;
@@ -705,6 +713,9 @@ export class CowDisk implements BlockDevice {
 	/** From the store: its id (StoreIndex.uid) and identity. */
 	storeUid?: string;
 	storeIdentity?: string;
+	/** The id the store has (StoreIndex.uid, then each committed save), and the one the next generation takes (StoreIndex.nextUid). */
+	#storedUid?: string;
+	#nextUid?: string;
 	/** The next write starts a new generation. */
 	#sealed = true;
 
@@ -738,7 +749,8 @@ export class CowDisk implements BlockDevice {
 	adoptStore(st: StoreIndex, identity: string): void {
 		this.stored = st.keys;
 		this.gen = this.storedGen = st.gen ?? 0;
-		this.storeUid = st.uid;
+		this.storeUid = this.#storedUid = st.uid;
+		this.#nextUid = st.nextUid;
 		this.storeIdentity = identity;
 	}
 
@@ -922,11 +934,14 @@ export class CowDisk implements BlockDevice {
 		return r;
 	}
 
-	/** A write is submitted: the first one after open() or a seal starts a new generation. */
+	/** A write is submitted: the first one after open() or a seal starts a new generation (with the store's next id, if it has one). */
 	#touch(): void {
 		if (!this.#sealed) return;
 		this.#sealed = false;
 		this.gen++;
+		if (this.#nextUid === undefined) return;
+		this.storeUid = this.#nextUid;
+		this.#nextUid = undefined;
 	}
 
 	write(off: number, views: Uint8Array[]): MaybePromise<unknown> {
@@ -1063,8 +1078,8 @@ export class CowDisk implements BlockDevice {
 		return p;
 	}
 
-	/** Take the dirty blocks (and the generation they belong to) for one save. */
-	#take(): { entries: Array<[number, Uint8Array]>; gen: number } {
+	/** Take the dirty blocks (and the generation and store id they belong to) for one save. */
+	#take(): { entries: Array<[number, Uint8Array]>; gen: number; uid?: string } {
 		const entries: Array<[number, Uint8Array]> = [];
 		for (const b of this.dirty) {
 			const v = this.mem.get(b)!;
@@ -1072,19 +1087,20 @@ export class CowDisk implements BlockDevice {
 			if (v !== ZERO) this.frozen.add(v);
 		}
 		this.dirty.clear();
-		return { entries, gen: this.gen };
+		return { entries, gen: this.gen, uid: this.storeUid };
 	}
 
 	/** Save taken blocks in one store transaction, with their generation. */
-	async #commit({ entries, gen }: { entries: Array<[number, Uint8Array]>; gen: number }): Promise<void> {
+	async #commit({ entries, gen, uid }: { entries: Array<[number, Uint8Array]>; gen: number; uid?: string }): Promise<void> {
 		if (!this.store || this.saveDisabled || (!entries.length && gen === this.storedGen)) return;
+		const newUid = uid !== this.#storedUid ? uid : undefined;
 		const puts: Array<[number, Uint8Array]> = [], dels: number[] = [];
 		for (const [b, v] of entries) {
 			if (v === ZERO && this.base.zero) dels.push(b); // zeros = no record
 			else puts.push([b, v]);                         // (ZERO on another base: an empty record)
 		}
 		try {
-			await this.store.save(puts, dels, gen !== this.storedGen ? { gen } : undefined);
+			await this.store.save(puts, dels, gen !== this.storedGen ? { gen, ...(newUid !== undefined ? { uid: newUid } : {}) } : undefined);
 		} catch (e) {
 			this.stats.saveErrors++;
 			for (const [b, v] of entries) {
@@ -1097,7 +1113,10 @@ export class CowDisk implements BlockDevice {
 			try { this.onError?.(e); } catch {}
 			throw e;
 		}
-		if (gen > this.storedGen) this.storedGen = gen;
+		if (gen > this.storedGen) {
+			this.storedGen = gen;
+			if (newUid !== undefined) this.#storedUid = newUid;
+		}
 		this.stats.saves++;
 		this.stats.blocksSaved += puts.length;
 		this.stats.blocksDeleted += dels.length;
