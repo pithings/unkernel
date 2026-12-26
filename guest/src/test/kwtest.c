@@ -300,6 +300,65 @@ static int run_code(const uint32_t *w, int n, long a0, long a1, long *ret)
 
 #define MRS(reg) ({ unsigned long _v; __asm__ volatile("mrs %0, " #reg : "=r"(_v)); _v; })
 
+/*
+ * uc_mcontext.fault_address of the signal @what raises, after a page fault
+ * that raises none; fa_sig and fa_addr are its number and si_addr.
+ */
+enum fa_what { FA_SEGV, FA_UDF, FA_LDXR, FA_SP, FA_PC, FA_KILL };
+static volatile int fa_sig;
+static volatile unsigned long fa_addr, fa_fault;
+
+static void on_fault_address(int sig, siginfo_t *si, void *ucv)
+{
+	fa_sig = sig;
+	fa_addr = (unsigned long)si->si_addr;
+	fa_fault = ((ucontext_t *)ucv)->uc_mcontext.fault_address;
+	siglongjmp(trap_jmp, 1);
+}
+
+static unsigned long fault_address(enum fa_what what, char *fresh, unsigned long addr)
+{
+	static const int sigs[] = { SIGSEGV, SIGILL, SIGBUS, SIGUSR1 };
+	struct sigaction sa = { .sa_sigaction = on_fault_address, .sa_flags = SA_SIGINFO | SA_ONSTACK }, old[4];
+	static char alt[32768];
+	stack_t ss = { .ss_sp = alt, .ss_size = sizeof(alt) }, old_ss;
+
+	sigaltstack(&ss, &old_ss); /* FA_SP leaves no stack to use */
+	for (int i = 0; i < 4; i++)
+		sigaction(sigs[i], &sa, &old[i]);
+	fa_sig = 0;
+	fa_addr = fa_fault = ~0UL;
+	if (!sigsetjmp(trap_jmp, 1)) {
+		madvise(fresh, 4096, MADV_DONTNEED);
+		*(volatile char *)fresh = 1;
+		switch (what) {
+		case FA_SEGV:
+			__asm__ volatile("ldr xzr, [%0]" : : "r"(addr) : "memory");
+			break;
+		case FA_UDF:
+			__asm__ volatile(".inst 0" : : : "memory");
+			break;
+		case FA_LDXR:
+			__asm__ volatile("ldxr x9, [%0]" : : "r"(addr) : "x9", "memory");
+			break;
+		case FA_SP:
+			__asm__ volatile("mov x9, sp\n\tmov sp, %0\n\tldr xzr, [sp, #7]!\n\tmov sp, x9"
+					 : : "r"(addr) : "x9", "memory");
+			break;
+		case FA_PC:
+			__asm__ volatile("blr %0" : : "r"(addr) : "x30", "memory");
+			break;
+		case FA_KILL:
+			kill(getpid(), SIGUSR1);
+			break;
+		}
+	}
+	for (int i = 0; i < 4; i++)
+		sigaction(sigs[i], &old[i], NULL);
+	sigaltstack(&old_ss, NULL);
+	return fa_fault;
+}
+
 /* Signal frames (arch/wasm/kernel/signal.c, as arch/arm64). */
 #define FPSIMD_MAGIC_ 0x46508001u
 #define FPCR_RZ (3UL << 22)
@@ -559,6 +618,39 @@ static void isa_checks(void)
 	int sig2 = run_code(brk, 2, 0, 0, &rv);
 	CHECK(sig == SIGILL && code == ILL_ILLOPC && sig2 == SIGTRAP && trap_code == TRAP_BRKPT && a1 == trap_addr,
 	      "UDF: signal %d code %d, BRK: signal %d code %d, both at %#lx", sig, code, sig2, trap_code, a1);
+
+	/*
+	 * fault_address: the address of the last fault that raised a signal,
+	 * 0 after a trap without one; never that of a page fault that raised
+	 * none (each case below takes one first).
+	 */
+	char *fa = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (fa != MAP_FAILED) {
+		unsigned long bad_addr = (unsigned long)fa + 4096 + 8, mis_addr = (unsigned long)fa + 9, f;
+
+		mprotect(fa + 4096, 4096, PROT_NONE);
+		f = fault_address(FA_SEGV, fa, bad_addr);
+		CHECK(fa_sig == SIGSEGV && fa_addr == bad_addr && f == fa_addr,
+		      "fault_address: SIGSEGV %d: %#lx, si_addr %#lx", fa_sig, f, fa_addr);
+		f = fault_address(FA_KILL, fa, 0);
+		CHECK(fa_sig == SIGUSR1 && f == bad_addr, "fault_address: kill() after it: signal %d, %#lx kept", fa_sig, f);
+		f = fault_address(FA_UDF, fa, 0);
+		CHECK(fa_sig == SIGILL && f == 0, "fault_address: UDF: signal %d, %#lx", fa_sig, f);
+		f = fault_address(FA_KILL, fa, 0);
+		CHECK(fa_sig == SIGUSR1 && f == 0, "fault_address: kill() after it: signal %d, %#lx", fa_sig, f);
+		f = fault_address(FA_LDXR, fa, mis_addr);
+		CHECK(fa_sig == SIGBUS && fa_addr == mis_addr && f == fa_addr,
+		      "fault_address: misaligned LDXR: signal %d, %#lx, si_addr %#lx", fa_sig, f, fa_addr);
+		f = fault_address(FA_SP, fa, mis_addr);
+		CHECK(fa_sig == SIGBUS && fa_addr == mis_addr && f == 0,
+		      "fault_address: load through a misaligned SP: signal %d, %#lx, si_addr %#lx", fa_sig, f, fa_addr);
+		f = fault_address(FA_PC, fa, mis_addr);
+		CHECK(fa_sig == SIGBUS && fa_addr == mis_addr && f == 0,
+		      "fault_address: misaligned pc: signal %d, %#lx, si_addr %#lx", fa_sig, f, fa_addr);
+		munmap(fa, 8192);
+	} else {
+		CHECK(0, "fault_address: mmap: %s", strerror(errno));
+	}
 
 	/* Optional features: an instruction of each runs iff it is listed. */
 	int ran = 0, trapped = 0;
@@ -5441,6 +5533,87 @@ static void smp_unpin_self(unsigned long old)
 
 #ifdef __aarch64__
 /*
+ * CLOCK_MONOTONIC across CPUs (more than one online): one thread per CPU
+ * (2 to 4, each pinned to its own, smp_pin_self) reads it for 200 ms and
+ * publishes every reading in a shared maximum; no reading may be below one
+ * that any CPU published before it. Each CPU's host thread serves the
+ * clock itself (js/core/cpu.ts).
+ */
+#define CLK_SMP_NS 200000000LL
+static struct {
+	int64_t latest, worst;
+	uint64_t reads, back;
+	int go;
+} clk_sh;
+
+static int64_t clk_smp_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static void *clk_smp_worker(void *arg)
+{
+	unsigned long aff = smp_pin_self((uintptr_t)arg), cpus = 0;
+	uint64_t reads = 0, back = 0;
+	int64_t worst = 0, end, now, seen;
+	unsigned cpu;
+
+	while (!__atomic_load_n(&clk_sh.go, __ATOMIC_ACQUIRE))
+		;
+	end = clk_smp_now() + CLK_SMP_NS;
+	do {
+		seen = __atomic_load_n(&clk_sh.latest, __ATOMIC_ACQUIRE);
+		now = clk_smp_now();
+		if (!(reads++ & 4095) && !syscall(SYS_getcpu, &cpu, NULL, NULL) && cpu < 64)
+			cpus |= 1UL << cpu;
+		if (now < seen) {
+			back++;
+			if (seen - now > worst)
+				worst = seen - now;
+		}
+		while (seen < now && !__atomic_compare_exchange_n(&clk_sh.latest, &seen, now, 1, __ATOMIC_ACQ_REL,
+								  __ATOMIC_ACQUIRE))
+			;
+	} while (now < end);
+	__atomic_fetch_add(&clk_sh.reads, reads, __ATOMIC_RELAXED);
+	__atomic_fetch_add(&clk_sh.back, back, __ATOMIC_RELAXED);
+	for (seen = __atomic_load_n(&clk_sh.worst, __ATOMIC_RELAXED);
+	     seen < worst && !__atomic_compare_exchange_n(&clk_sh.worst, &seen, worst, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED);)
+		;
+	smp_unpin_self(aff);
+	return (void *)cpus;
+}
+
+static void clock_smp_checks(void)
+{
+	long online = sysconf(_SC_NPROCESSORS_ONLN);
+	int n = online > 4 ? 4 : (int)online, made;
+	unsigned long cpus;
+	pthread_t th[4];
+	void *r;
+
+	if (online < 2) {
+		printf("ok   clock smp: one CPU online (skipped)\n");
+		return;
+	}
+	memset(&clk_sh, 0, sizeof(clk_sh));
+	for (made = 1; made < n; made++)
+		if (pthread_create(&th[made], NULL, clk_smp_worker, (void *)(uintptr_t)made))
+			break;
+	__atomic_store_n(&clk_sh.go, 1, __ATOMIC_RELEASE);
+	cpus = (unsigned long)clk_smp_worker((void *)0);
+	for (int i = 1; i < made; i++)
+		if (!pthread_join(th[i], &r))
+			cpus |= (unsigned long)r;
+	CHECK(made == n && __builtin_popcountl(cpus) >= 2 && !clk_sh.back,
+	      "clock smp: %d threads on CPUs %#lx: %lu CLOCK_MONOTONIC readings, %lu below an earlier one (by up to %lld ns)",
+	      made, cpus, (unsigned long)clk_sh.reads, (unsigned long)clk_sh.back, (long long)clk_sh.worst);
+}
+
+/*
  * LSE atomics on several CPUs (also run on one, where preemption
  * interleaves the threads): one thread per CPU (2 to 4), each pinned to
  * its own (smp_pin_self), hammers shared
@@ -7601,6 +7774,7 @@ int main(int argc, char **argv)
 		uaccess_checks();
 		fb_checks();
 		smp_checks();
+		clock_smp_checks();
 		cpuset_fork_checks();
 		lse_smp_checks();
 		excl_smp_checks();
@@ -7749,6 +7923,7 @@ int main(int argc, char **argv)
 	park_freeze_check();
 	park_vfork_check();
 	smp_checks();
+	clock_smp_checks();
 	cpuset_fork_checks();
 	lse_smp_checks();
 	excl_smp_checks();

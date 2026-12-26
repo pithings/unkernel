@@ -179,6 +179,7 @@ pub const Blocks = struct {
             .end_pc = cur,
             .op = start,
             .n = @intCast(n),
+            .sp_mask = 0,
             .ninsn = @intCast(ninsn),
             .mask = mask,
         };

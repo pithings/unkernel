@@ -172,7 +172,7 @@ parts that are easy to get wrong.
   if the host's wall clock moved more than its monotonic clock over the
   wait (`HOLD_CLOCK_LAG_MS`: a device that slept), `Kernel.advanceClock()`
   moves the guest's monotonic clock on by the difference, on every CPU
-  (`CpuInit.clock`, a shared copy of `epochMs`), so its wall clock stays
+  (`CpuInit.clock`, a shared copy of `monoOffset`), so its wall clock stays
   right. Making the hold invisible to the monotonic clock, as a restore
   does, would leave the wall clock behind by the wait: the kernel reads the
   host's wall clock only at boot and in a restore's kwparkd work. No kernel
@@ -190,7 +190,11 @@ parts that are easy to get wrong.
   before its consistent point rejects. It rejects when a disk cannot be in a
   snapshot, when a task does not park (the error names it), when block,
   net, vsock or shm queues are not empty at that point, or a 9p request
-  is in flight (`VsockDevice.blocker()`), and while a mount or unmount
+  is in flight (`VsockDevice.blocker()`), there and at each of
+  `SNAPSHOT_BUSY_RETRIES` (10) more points, each asked for
+  `SNAPSHOT_BUSY_RETRY_MS` (10 ms) after the kernel next suspends (it
+  resumes every task in between and takes what waits for it; virtio-gpu
+  state that a program holds gets no retry), and while a mount or unmount
   runs (`MountTable.snapshotBlocker()`); mounted host file systems do not
   refuse it, inline or in worker mode (Host file systems below).
   `createKernel({ restore })` checks the CPU count
@@ -208,7 +212,7 @@ parts that are easy to get wrong.
   (`wasm_cpu_start`), and each CPU thread of a restored kernel enters
   `kw_secondary_resume` (`CpuInit.resume`; CPU threads, below).
   `WasiHost.monoOffset` keeps the guest's monotonic clock going from the
-  saved value, on every CPU (`CpuInit.epochMs` is taken from it).
+  saved value, on every CPU (`CpuInit.clock` holds it).
   `encodeSnapshot()`
   leaves out zero 64 KiB chunks (4 KiB pages would save another 6%,
   2026-11-15, so the format stays). Its JSON header has `cpus`; a file
@@ -255,10 +259,15 @@ parts that are easy to get wrong.
   them with its uid and generation (`migrateDataDisk()`) resumes the same
   snapshot. FileDisk keeps it in `<image>.kwsnap` (`{"uid", "gen"}`, created
   by the first snapshot that includes the image, then rewritten and
-  synced before the first write of each generation); the image's size and
-  mtime are the stamp. A CowDisk without a store can be in a snapshot only
-  over a base with an identity (FileBase: path, size, mtime; HttpBase: URL,
-  size, ETag) and while unwritten unless `forkDisks` is set. A disk without these methods (a
+  synced before the first write of each generation, under
+  `<image>.kwsnap.lock`); the image's size and mtime are the stamp. Two
+  machines restored from one snapshot at once both pass the check: the first
+  to write stores the next generation, and the other's writes (EIO in its
+  guest) and snapshots then fail, because the sidecar has a generation it
+  does not know. A CowDisk without a store can be in a snapshot only over a
+  base with an identity (FileBase: path, size, mtime; HttpBase: URL, size,
+  ETag) and while unwritten unless `forkDisks` is set. A disk without these
+  methods (a
   custom BlockDevice) makes `snapshot()` reject. The distro image
   (Disks, below) is the snapshot's first disk; its identity is its
   content (`DistroDisk`), with the underlying disk's stamp, or the
@@ -845,17 +854,19 @@ parts that are easy to get wrong.
   `Platform.spawnCpu`: Node `js/node/cpu.ts`, a `worker_threads` Worker
   on `cpu-entry.ts`, unref'd) with a `CpuInit`: the compiled module, the
   shared memory, the idle task, the CPU count, the address of
-  `__wasm_init_memory_flag` (the module's export) and `epochMs`, so that
-  the CPU's monotonic clock, `performance.timeOrigin +
-  performance.now() - epochMs`, is CPU 0's (one clock across Node's
-  threads: a worker's value never ran ahead of the main thread's,
-  2026-11-16). In worker mode the kernel worker starts the CPU threads
-  itself (`ServeKernelOptions.spawnCpu`). The first `wasm_cpu_start`
-  also starts the threads of the CPUs after it, which instantiate the
-  module and wait on their `CpuInit.go` (a SharedArrayBuffer: the flag,
-  then the idle task) for their turn: the kernel brings its CPUs up one
-  after another, and a thread takes tens of milliseconds to start (about
-  75 ms for a Node worker from source, 2026-12-04). One that fails while
+  `__wasm_init_memory_flag` (the module's export), and CPU 0's
+  `performance.timeOrigin` and monotonic offset, so that the CPU's
+  monotonic clock is CPU 0's: in Node the same sum of `performance.now()`
+  and the offset on every thread, so readings never go back across CPUs
+  (`CpuInit.timeOrigin`). In worker mode the kernel worker starts the CPU threads
+  itself (`ServeKernelOptions.spawnCpu`). `Kernel.boot()` starts the
+  secondary CPU threads (`1..cpus-1`) in standby right before `_start`
+  (or `kw_resume`), except those the command line keeps offline (`nosmp`,
+  `maxcpus=`, `nr_cpus=`). They instantiate the module and wait on their
+  `CpuInit.go` (a SharedArrayBuffer: the flag, then the idle task) for
+  their turn, overlapping their startup with CPU 0's early boot (a
+  thread takes tens of milliseconds to start: about 75 ms for a Node
+  worker from source, 2026-12-04). One that fails while
   it waits (no JSPI in a worker) sets the flag to 2 instead of stopping
   CPU 0; the host drops it and starts that CPU afresh at its turn (the
   kernel may never ask: `maxcpus=`). Exit terminates them, waiting ones
@@ -1055,8 +1066,9 @@ parts that are easy to get wrong.
 - The owner (`wasi-exec.ts`) is wherever `vm.vsock`'s VsockHost runs: the
   kernel's thread inline, the owner's thread in worker mode and with
   several CPUs. It parses START, gets the module (below), checks its
-  imports (WASI preview 1 and 0; for wasi-threads `wasi.thread-spawn` and
-  `env.memory`, nothing else) and gives each running program (each of its
+  imports (WASI preview 1 and 0; the Linux module and the embedder's,
+  below; for wasi-threads `wasi.thread-spawn` and `env.memory`; any other
+  exits 126) and gives each running program (each of its
   threads, below) a worker of its own, started by the owner, not by the
   kernel worker, since the connection is the owner's (one thread boundary
   per request, not two).
@@ -1183,7 +1195,8 @@ parts that are easy to get wrong.
   WAITALL, RECV_DATA_TRUNCATED), sock_send, sock_shutdown, fd_read,
   fd_write, fd_close, poll_oneoff, fd_fdstat_set_flags, and fd_fdstat_get
   (socket_stream or socket_dgram, from SO_TYPE, with socket rights).
-  Preview 1 has no socket, bind, listen or connect; `KWWASI_TCPLISTEN=
+  Preview 1 has no socket, bind, listen or connect (the Linux module has);
+  `KWWASI_TCPLISTEN=
   ADDR:PORT[,...]` makes kwwasi open listening TCP sockets at descriptors 4,
   5, ... (as wasmtime's `--tcplisten`; exit 126 when one of those is already
   open). A write to a socket whose peer went
@@ -1201,13 +1214,74 @@ parts that are easy to get wrong.
   calls, and a program without threads pays nothing for them: thread-spawn
   is a request (R_SPAWN) on the spawning thread's connection, kwwasi's new
   pthread connects with THREAD (the program's token from MODULE), and the
-  owner hands that connection to its `Program`. Threads need
+  owner hands that connection to its `Program`. The new thread's worker
+  gets its "start" only 1 ms or more after the spawning thread's
+  thread-spawn returned the tid ("spawned", then CH_SPAWNED):
+  Zig's `std.Thread.spawn()` stores the tid after thread-spawn returns, over
+  the 0 of a thread that ended before, and its `join()` then never returns.
+  Threads need
   SharedArrayBuffer, so the shared path: on the message path such a module
   (or any with a shared memory) exits 126 at its start. zig 0.16's
   wasi-libc has only a thread stub (no C pthreads); `test/wasi/threads.zig`
   uses std.Thread, with the no_panic handler (the default one does not
   build for threaded wasm32-wasi) and a page-aligned allocator buffer
   (std.Thread aligns relative to its allocation's start).
+- The Linux module (import module `unkernel_linux_v0`; kwwasi.c's top has
+  the design and its reasons, `test/wasi/unkernel-linux.h` the C
+  declarations, `Program`'s `#linuxCalls()` this side): `syscall` (arm64
+  numbers and structs; each argument a number, or an in, out or inout
+  buffer), `sendmsg` and `recvmsg` (a wasm32 msghdr with iovecs), `spawn`
+  (kwwasi's posix_spawn: argv, environment, cwd, file actions, session,
+  process group, uid, gid, groups, signal mask),
+  `sigaction` and `sigtake` (a caught signal is a bit taken, by mask, at a
+  poll point), `sigfd` (a descriptor that is readable while one is not
+  taken), and `start_info` (pid, ppid, uid, euid, gid, egid; new fields go
+  at the end) and `start_cwd`, as they were at START. Errors are negative Linux errnos. The name is not `unkernel`, the module of the
+  kernel's own host imports, and has a version, as preview 1's; `v0` may
+  still change without another name.
+  - kwwasi does the calls of its `rules[]` table only, else ENOSYS: a call
+    is done with real pointers into kwwasi's buffers, so each needs a rule
+    that says what its arguments are and how large. Add a call with a rule
+    there and a check in `test/wasi/linux.c` or `linux-io.c`; one that may
+    block also needs a case in `do_syscall()` that waits in `wait_fds()`. At
+    most 1 MiB of buffers a call, and no pointers inside a struct: sendmsg
+    and recvmsg are imports of their own (ENOSYS in `syscall`), whose msghdr
+    `Program` turns into R_SYSCALL's name, data and control buffers, the
+    iovecs gathered into one (no sendmmsg or recvmmsg). Control
+    messages are copied by type (`cmsg_ok()`), and a descriptor of kwwasi's
+    in SCM_RIGHTS is EBADF.
+  - A wait for a file lock tries again every 20 ms at most (no poll()
+    reports a free lock), and F_SETLKW reports no deadlock.
+  - A spawned process's groups, gid and uid are set in posix_spawn's child
+    right before the exec, through musl's private `__fn` of the attribute
+    (`exec_as()`): check it when the libc kwwasi is built with changes.
+  - Descriptors are WASI's, number for number; kwwasi's own are EBADF.
+    `KWWASI_CWD` does not apply: descriptor 3 is "/" and paths on it are from
+    "/"; the program makes relative ones absolute (`chdir()` in wasi-libc to
+    start_cwd's first), or uses AT_FDCWD (-100), the process's cwd.
+  - Signals: kwwasi sends EV_SIGNAL when a caught one comes, also between
+    requests, so the owner reads such a program's connection ahead
+    (`Link.watch()`) and sets CH_SIGNAL in the channel, where `sigtake` sees
+    it without a request; on the message path, in threads, and in a program
+    that imports `sigfd` (readable before CH_SIGNAL is set), `sigtake` is a
+    request each time. One that is not taken ends one call that would
+    wait with EINTR (`sig_new`), `fd_read` and `poll_oneoff` too, not every
+    one: libraries that call again after EINTR would spin; a `poll_oneoff` with clocks
+    alone is therefore a request in such a program, not a wait in the worker.
+    Only the program's own thread is interrupted.
+  - Both paths work, the message path in a page without cross-origin
+    isolation too.
+- `serveWasiPrograms(vsock, { imports: { NAME: URL } })`: import modules of
+  the embedder's own. The URL is of an ES module whose default export
+  (`WasiImportFactory`) gets the program's name, tid and memory and returns
+  the functions; the program's worker imports it, because an import is
+  called synchronously there, on the program's memory, which the owner does
+  not have. It runs with the host's rights for any guest program that
+  imports it. The host's own modules cannot be replaced (a TypeError); a
+  function that is missing, or a module that does not load, is exit 126.
+- Workers (`js/node/exec-argv.ts`): a Node worker inherits the process's
+  options, and none starts from a URL under `--input-type`; a process run
+  with it gives its workers none.
 - Ending: "exit" (proc_exit, return, trap 134, failed instantiation 126,
   from any thread) becomes kwwasi's EXIT; that worker is idle and is kept
   for the next program (`idleWorkers`, default 2; a worker is reused only
@@ -1236,7 +1310,9 @@ parts that are easy to get wrong.
   header kept in front of the payload), buffers kept between requests and
   no copies of the program's data (kwwasi.c's top).
 - `test/wasi-binfmt.ts` (`--messages` forces the fallback; state and
-  numbers in status.md).
+  numbers in status.md). `test/wasi-bench.ts` times the Linux module's calls
+  beside the nearest WASI ones, and with `--against DIR` this checkout by
+  turns with another.
 
 ## vsock (`js/core/vsock.ts`)
 
@@ -1545,7 +1621,7 @@ parts that are easy to get wrong.
   `getattr`, `readdir`, `open(path, flags)` returning an `FsFile` (`read`,
   optional `write`, `getattr`, `setattr`, `fsync`, `close`), used for that
   fid's I/O until it is clunked, so it must keep working after the path is
-  renamed or removed (MemoryFs holds the node, nodeFs the FileHandle).
+  renamed or removed (MemoryFs holds the node, nodeFs the fd).
   Optional `create` (returns the file open), `mkdir`, `symlink`,
   `readlink`, `remove`, `rename`, `link` (a hard link: a second name for a
   regular file), `setattr` (by path: chmod, utimes, truncate by name),
@@ -1574,7 +1650,9 @@ parts that are easy to get wrong.
   one that waits gets the error after up to about three deadlines, because
   netfs retries a failed read-ahead with two synchronous reads (2026-11-15,
   `requestTimeout: 1000`: about 3 s). Poweroff completes with such a
-  reader left.
+  reader left. The deadline does not cover nodeFs's synchronous calls: on a
+  slow or hung host mount (NFS, sshfs, FUSE) they block the Node thread that
+  serves the mount, its timers included, until the host answers.
 - Names: names and link targets from the guest are decoded as strict
   UTF-8, and one that is not is answered EILSEQ (lookup, create, rename,
   unlink, symlink), never decoded lossily, so two byte names cannot alias
@@ -1610,10 +1688,12 @@ parts that are easy to get wrong.
   evaluates it for the size. Computed files are read-only (EACCES) and
   have version 0, so the guest reads them uncached: its cached size can be
   up to 1 s old (metatimeout).
-- nodeFs(dir) (Node only): `node:fs/promises`; lstat, never follows
-  symlinks (they are listed and read as links; the guest resolves them in
-  its own tree), opens with O_NOFOLLOW and O_NONBLOCK and only regular
-  files, one FileHandle per open fid, owners shown as uid and gid 1000
+- nodeFs(dir) (Node only): synchronous `node:fs` on the hot path
+  (lstat, readdir, open/create, positional fd read/write/fstat/close) with
+  async `fsync` and `node:fs/promises` behind SwapLock (link, rename, remove,
+  symlink); never follows symlinks (they are listed and read as links; the
+  guest resolves them in its own tree), opens with O_NOFOLLOW and O_NONBLOCK
+  and only regular files, one fd per open fid, owners shown as uid and gid 1000
   (`FS_DEFAULT_OWNER`, the server's answer for a backend that reports
   none, MemoryFs's too until chowned: the distro images' user may then
   write; root may anyway) and chown

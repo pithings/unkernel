@@ -500,6 +500,26 @@ export interface DiskBase {
 	/** Block indices with content, ascending (SparseBase; used by exportParts). */
 	keys?(): number[];
 	read(off: number, len: number): MaybePromise<Uint8Array>;
+	/**
+	 * Optional direct read into caller-provided views (avoids intermediate allocations and copies).
+	 * It must give the same bytes as read(). Not used on a subclass that overrides only read().
+	 */
+	readInto?(off: number, views: Uint8Array[]): MaybePromise<void>;
+}
+
+/**
+ * Read a base into views, with its readInto() unless a read() that overrides
+ * it is nearer on the prototype chain (a subclass that changes only read()).
+ */
+function readBase(base: DiskBase, off: number, len: number, views: Uint8Array[]): MaybePromise<void> {
+	if (base.readInto) {
+		for (let o: object | null = base; o; o = Object.getPrototypeOf(o)) {
+			if (Object.hasOwn(o, "readInto")) return base.readInto(off, views);
+			if (Object.hasOwn(o, "read")) break;
+		}
+	}
+	const r = base.read(off, len);
+	return r instanceof Promise ? r.then((buf) => scatter(views, buf)) : scatter(views, r);
 }
 
 /** What OverlayStore.open() found. */
@@ -550,6 +570,10 @@ export class ZeroBase implements DiskBase {
 
 	read(_off: number, len: number): Uint8Array {
 		return new Uint8Array(len);
+	}
+
+	readInto(_off: number, views: Uint8Array[]): void {
+		for (const v of views) v.fill(0);
 	}
 }
 
@@ -748,8 +772,20 @@ export class CowDisk implements BlockDevice {
 	// --- reads ---------------------------------------------------------------
 
 	read(off: number, views: Uint8Array[]): MaybePromise<void> {
-		const len = views.reduce((n, v) => n + v.length, 0);
+		let len = 0;
+		for (const v of views) len += v.length;
+		if (!len) return;
 		const b0 = Math.floor(off / BLOCK), b1 = Math.floor((off + len - 1) / BLOCK);
+		let allBase = true;
+		if (this.mem.size || this.ahead.size || this.stored.size) {
+			for (let b = b0; b <= b1; b++) {
+				if (this.mem.has(b) || this.ahead.has(b) || this.stored.has(b)) {
+					allBase = false;
+					break;
+				}
+			}
+		}
+		if (allBase) return readBase(this.base, off, len, views);
 		const out = new Uint8Array(len);
 		const fromStore: number[] = [], fromBase: number[] = [];
 		// Blocks in memory are copied now: by the time a store or base read
@@ -1843,6 +1879,59 @@ export class HttpBase implements DiskBase {
 	}
 }
 
+/** A read-only HTTP image split into fixed-size files, with a possibly shorter last file. */
+export class HttpPartsBase implements DiskBase {
+	readonly size: number;
+	readonly identity: string;
+	readonly parts: readonly HttpBase[];
+	readonly partSize: number;
+
+	private constructor(parts: HttpBase[], partSize: number) {
+		this.parts = parts;
+		this.partSize = partSize;
+		this.size = (parts.length - 1) * partSize + parts.at(-1)!.size;
+		this.identity = JSON.stringify(["http-parts", partSize, parts.map((p) => p.identity)]);
+	}
+
+	/** Probe each part once, retaining its first chunk and checking its own validator on later reads. */
+	static async open(urls: readonly string[], partSize: number, opts: HttpBaseOptions = {}): Promise<HttpPartsBase> {
+		if (!urls.length || urls.some((u) => typeof u !== "string" || !u.length))
+			throw new Error("HTTP disk parts must be a non-empty list of URLs");
+		if (!Number.isSafeInteger(partSize) || partSize <= 0 || !Number.isSafeInteger(urls.length * partSize))
+			throw new Error("HTTP disk partSize must be a positive safe integer, with a safe total size");
+		// A distro header describes the whole image, not any one part. Do not
+		// interpret its prefetch/background hints against a part's local size.
+		const opened = await Promise.allSettled(urls.map((url) => HttpBase.open(url, { ...opts, strict: true, prefetch: false, background: false })));
+		const parts = opened.map((r) => { if (r.status === "rejected") throw r.reason; return r.value; });
+		for (let i = 0; i < parts.length; i++) {
+			const size = parts[i]!.size;
+			if (size <= 0 || size > partSize || (i < parts.length - 1 && size !== partSize))
+				throw new Error(`HTTP disk part ${i} has ${size} bytes; expected ${i === parts.length - 1 ? `1..${partSize}` : partSize}`);
+		}
+		return new HttpPartsBase(parts, partSize);
+	}
+
+	get stats(): HttpBaseStats {
+		const sum = (key: "requests" | "bytes" | "lazyRequests" | "aheadRequests" | "aheadBytes") => this.parts.reduce((n, p) => n + p.stats[key], 0);
+		return { requests: sum("requests"), bytes: sum("bytes"), lazyRequests: sum("lazyRequests"),
+			prefetch: 0, prefetchBytes: 0, prefetchState: "none", background: 0, backgroundBytes: 0, backgroundState: "none",
+			aheadRequests: sum("aheadRequests"), aheadBytes: sum("aheadBytes") };
+	}
+
+	async read(off: number, len: number): Promise<Uint8Array> {
+		if (!Number.isSafeInteger(off) || !Number.isSafeInteger(len) || off < 0 || len < 0 || off > this.size - len)
+			throw new Error("HTTP disk parts: read outside the image");
+		const out = new Uint8Array(len);
+		for (let done = 0; done < len;) {
+			const at = off + done, index = Math.floor(at / this.partSize), local = at % this.partSize;
+			const n = Math.min(len - done, this.parts[index]!.size - local);
+			out.set(await this.parts[index]!.read(local, n), done);
+			done += n;
+		}
+		return out;
+	}
+}
+
 // ---------------------------------------------------------------------------
 // A read-only disk straight from a base (no overlay): a distro image.
 
@@ -1868,9 +1957,7 @@ export class BaseDisk implements BlockDevice {
 	}
 
 	read(off: number, views: Uint8Array[]): MaybePromise<void> {
-		const len = views.reduce((n, v) => n + v.length, 0);
-		const r = this.base.read(off, len);
-		return r instanceof Promise ? r.then((buf) => scatter(views, buf)) : scatter(views, r);
+		return readBase(this.base, off, views.reduce((n, v) => n + v.length, 0), views);
 	}
 
 	write(): never {

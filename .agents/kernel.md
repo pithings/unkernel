@@ -29,7 +29,9 @@ patches (the arch panic hook, modpost on Wasm) are his as they were, and
 the `arch/wasm:` patches, which keep about a quarter of their lines from
 his port, name him in a `Co-developed-by` trailer where they have such
 lines (keep it when rewording them). The BPF arena patch is Greg Bell's (from unLAB), the FUSE readdir patch
-is minchenlee's, a patch from another contributor keeps its author too
+is minchenlee's, the sched/deadline fix for a CPU brought up after boot
+is Hui Su's as posted to LKML (drop it once the base has it), a patch
+from another contributor keeps its author too
 (its `From:` line), and every other patch
 is Pooya Parsa's (set `user.name` and `user.email` in the kernel tree,
 so new commits are too).
@@ -479,7 +481,11 @@ MTE, PAC, BTI, GCS or POE.
   AT_HWCAP3 0, AT_MINSIGSTKSZ 4720 (arm64 without SVE), no
   AT_SYSINFO_EHDR.
 - Signals (signal.c): arm64's rt_sigframe (siginfo, ucontext with x0..x30,
-  sp, pc, pstate = NZCV and EL0t, fault_address = the last user fault)
+  sp, pc, pstate = NZCV and EL0t, and fault_address as arm64's
+  `thread.fault_address`: the address of the last page fault or data
+  alignment fault that raised a signal, set to 0 by an undefined
+  instruction or a misaligned pc or SP, and left as it is by handled page
+  faults, BRK, single-step and signals that no fault raised)
   with an fpsimd_context record (FPSR, FPCR, V0..V31) and the null
   terminator in `__reserved`, and a frame record {x29, x30} above it that
   x29 points to; no ESR record. x30 is `sa_restorer` when SA_RESTORER is

@@ -150,7 +150,8 @@ export interface CreateKernelOptions {
 	 * path or file: URL (Node), an http(s) URL served with Range support,
 	 * read lazily and never cached across sessions (browsers: relative to
 	 * the page), a disk spec (made read-only: { kind: "file", path } on
-	 * Node, { kind: "http", url }), or a BlockDevice (inline only; wrapped
+	 * Node, { kind: "http", url }, or { kind: "http", parts, partSize } for
+	 * an image split into files), or a BlockDevice (inline only; wrapped
 	 * read-only). The guest never writes it. In a snapshot it is the first
 	 * disk, identified by its content (DistroDisk). Needs an initramfs: the
 	 * bundled one by default, or `initrd`, unless `cmdline` is given. On
@@ -162,7 +163,8 @@ export interface CreateKernelOptions {
 	/**
 	 * Network: a NetBackend (wrapped in a NetStack), a NetStack, any
 	 * NetDevice, or a spec ({ kind: "net", backend: { kind: "direct" } } on
-	 * Node, or { kind: "wisp", servers }). Default: none (the guest has no
+	 * Node, or { kind: "wisp", servers }, or { kind: "offline" }: a device that
+	 * reaches nothing, e.g. to restore a snapshot taken with a network). Default: none (the guest has no
 	 * eth0). The instance closes it (and its backend) when the kernel exits.
 	 * Worker mode takes a spec only. A spec's `tailscale` joins a tailnet
 	 * (Tailscale's code loads only then; its events go to onTailscale).
@@ -371,7 +373,7 @@ export interface CreateKernelOptions {
 	/**
 	 * Guest Vulkan (vk.ts, vk/PROTOCOL.md): the guest's ICD
 	 * (/usr/lib/kw/libvulkan_kw.so, found by the Vulkan loader through
-	 * /usr/share/vulkan/icd.d/kw_icd.json) sends Vulkan over vsock port 1021
+	 * /usr/share/vulkan/icd.d/kw_icd.json) sends Vulkan over vsock port 1018
 	 * to a renderer on this thread's WebGPU device; SPIR-V is translated to
 	 * WGSL by kwvk-naga.wasm (next to the web entry). The device, the
 	 * renderer and the translator load only on the guest's first Vulkan
@@ -1114,11 +1116,12 @@ export class KernelInstance implements KernelHandle {
 	 * sessions survive in the guest and are listed in `ttys` for attach(). Host file systems are:
 	 * each mount's 9p session and the guest's open files on it (not the
 	 * files themselves; restore with the same `mounts`). Rejects while a
-	 * mount or unmount runs, or when a 9p request is in flight at the
-	 * snapshot point. `commit` stores the snapshot while the kernel waits
-	 * at that point, and the kernel stops only once it succeeded (with
-	 * `hold`, or waits on there until told to stop or go on); if it fails
-	 * the guest goes on (SnapshotOptions, SnapshotCommitError).
+	 * mount or unmount runs, or when a 9p request is still in flight at the
+	 * snapshot point after a few tries (Kernel.snapshot()). `commit` stores
+	 * the snapshot while the kernel waits at that point, and the kernel
+	 * stops only once it succeeded (with `hold`, or waits on there until
+	 * told to stop or go on); if it fails the guest goes on
+	 * (SnapshotOptions, SnapshotCommitError).
 	 */
 	snapshot(opts: SnapshotOptions = {}): Promise<KernelSnapshot> {
 		const why = this.#mounts.snapshotBlocker();

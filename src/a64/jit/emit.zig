@@ -198,6 +198,8 @@ pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bo
         reload(e);
         e.x.stale = false;
     }
+    if (e.x.fp_checked and !e.x.stale) vec.segBefore(e, at);
+    defer vec.segAfter(e, at);
     switch (family(o.h)) {
         .alu => alu.emit(e, o, at),
         .bits => bits.emit(e, o, at),
@@ -228,6 +230,7 @@ fn xzrLoad(o: Op) ?Op {
 /// generic.zig translates; UDF and unallocated space) are handed back
 /// without the call.
 fn generic(e: *Emit, o: Op, at: At) void {
+    std.debug.assert(!e.x.vec.seg.on); // (`vec.segClass`: a segment runs no op that cannot be run again)
     if (alwaysTraps(o.aux())) return e.handBack(at.k, at.pc);
     const u = e.use.?.*;
     if (!e.x.stale) spill(e, u);
@@ -252,7 +255,8 @@ fn generic(e: *Emit, o: Op, at: At) void {
     e.handBack(at.k, at.pc); // sync reloads on the way out
     e.close();
     e.forgetChecks();
-    if (e.rg) |rg| e.regionSide(rg, at.pc +% 4, at.k, at.b) else {
+    // (one that may leave SP misaligned: the block's `goto` tests it)
+    if (O.spUse(o.aux()).breaks) e.handBack(at.k + 1, at.pc +% 4) else if (e.rg) |rg| e.regionSide(rg, at.pc +% 4, at.k, at.b) else {
         e.exit(at.pc +% 4, jc.code_side + at.k);
         e.brExit();
     }
@@ -303,6 +307,10 @@ pub fn slots(b: *const Block) u32 {
 }
 
 pub const nextPc = O.nextPc;
+
+/// The core's hook in `Emit.handBack`: from inside an FP check segment the
+/// segment's first op is handed back.
+pub const handBackStart = vec.segHandBack;
 
 pub fn blockUse(o: []const Op) Use {
     var u: Use = .{};

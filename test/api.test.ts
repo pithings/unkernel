@@ -32,10 +32,11 @@ import { promisify } from "node:util";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
+import type { KernelHandle, PipeOptions, Subprocess } from "../js/node.ts";
 
 const spec = process.env.UNKERNEL_DIST ? "unkernel" : "../js/node.ts";
 const sdk: typeof import("../js/node.ts") = await import(spec);
-const { createKernel, ConsoleRouter, NetStack, directBackend, wispBackend, FileDisk, bundledBoot, bundledKernelUrl, createImageFromKwsparse, MemoryFs, nodeFs } = sdk;
+const { createKernel, ConsoleRouter, NetStack, directBackend, wispBackend, FileDisk, bundledBoot, bundledKernelUrl, createImageFromKwsparse, MemoryFs, nodeFs, readGuestFile, writeGuestFile } = sdk;
 type Instance = Awaited<ReturnType<typeof createKernel>>;
 type CameraPixelFormat = import("../js/node.ts").CameraPixelFormat;
 type CameraFormat = import("../js/node.ts").CameraFormat;
@@ -170,6 +171,51 @@ const ownerThreadTests: Array<() => void> = [];
 const ownerThread = (onThread: boolean, register: () => void) => (onThread ? void ownerThreadTests.push(register) : register());
 
 describe("api", { concurrency: CONCURRENCY }, () => {
+	for (const { worker, shared, name } of TRANSPORTS) test(`multipart HTTP disk specs reach the guest read-only (${name})`, async (t) => {
+		const partSize = 32768;
+		const image = Uint8Array.from({ length: 81920 }, (_, i) => (i * 7 + (i >> 9)) & 255);
+		const server = createServer((req, res) => {
+			const index = Number(req.url?.slice(1));
+			const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "");
+			if (!Number.isInteger(index) || index < 0 || index > 2 || !m) { res.writeHead(404); res.end(); return; }
+			const part = image.subarray(index * partSize, (index + 1) * partSize);
+			const start = Number(m[1]), end = Math.min(Number(m[2]), part.length - 1);
+			res.writeHead(206, { "content-range": `bytes ${start}-${end}/${part.length}`, "content-length": end - start + 1, etag: `"part-${index}"` });
+			res.end(part.subarray(start, end + 1));
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		t.after(() => { server.closeAllConnections(); server.close(); });
+		const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+		const vm = await boot(t, { worker, shared, memoryMiB: 512, log: () => {}, disks: [{ kind: "http", parts: [0, 1, 2].map((i) => `${base}/${i}`), partSize, chunkSize: 1024 }] });
+		const result = await vm.exec("sh", ["-c", "sha256sum /dev/wda; cat /sys/block/wda/ro"]);
+		assert.equal(result.exitCode, 0, result.stderr);
+		assert.deepEqual(result.stdout.trim().split(/\s+/), [createHash("sha256").update(image).digest("hex"), "/dev/wda", "1"]);
+	});
+
+	test("multipart HTTP disk specs resolve each relative URL before crossing to a worker", { skip: !!process.env.UNKERNEL_DIST && "a platform from the sources" }, async (t) => {
+		const image = new Uint8Array(4096).fill(0x5a);
+		const server = createServer((req, res) => {
+			const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "")!;
+			const start = Number(m[1]), end = Math.min(Number(m[2]), image.length - 1);
+			res.writeHead(206, { "content-range": `bytes ${start}-${end}/${image.length}`, etag: '"part"' });
+			res.end(image.subarray(start, end + 1));
+		});
+		await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+		t.after(() => { server.closeAllConnections(); server.close(); });
+		const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+		const [{ nodePlatform }, { createKernelOn }] = await Promise.all([import("../js/node/platform.ts"), import("../js/core/create-kernel.ts")]);
+		const resolved: string[] = [], parts = ["image.0", "image.1"];
+		const vm = await createKernelOn({ ...nodePlatform(pathToFileURL(kernelFile)), absoluteUrl: (src) => { resolved.push(src); return new URL(src, base).href; } }, {
+			worker: true, kernel: kernelModule, memoryMiB: 512, log: () => {}, disks: [{ kind: "http", parts, partSize: image.length }, { kind: "http", url: "plain", parts: undefined }],
+		});
+		t.after(() => vm.stop({ reason: "test cleanup" }));
+		const result = await vm.exec("sh", ["-c", "sha256sum /dev/wda"]);
+		assert.equal(result.exitCode, 0, result.stderr);
+		assert.equal(result.stdout.trim().split(/\s+/)[0], createHash("sha256").update(image).update(image).digest("hex"));
+		assert.deepEqual(resolved, [...parts, "plain"], "`parts: undefined` is a plain url");
+		assert.deepEqual(parts, ["image.0", "image.1"], "the caller's spec is not changed");
+	});
+
 	// Powering off with exit code 0 is checked by the display, data disk, jit and device tests.
 	for (const { worker, shared, name, transport } of TRANSPORTS) describe(`createKernel() with no devices, one kernel (${spec}, ${name})`, { concurrency: 1 }, () => {
 		const stages: string[] = [], kernelLines: string[] = [];
@@ -369,8 +415,8 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 
 	// Workers inherit the flag, so the dist's inlined workers must not depend on Node detecting
 	// ES module syntax (each is a data:text/javascript URL; build.config.ts). The child runs a
-	// script file, not -e with --input-type=module: workers inherit that flag too, which would
-	// hide the failure. From source the workers are .ts files of a "type": "module" package.
+	// script file, not -e with --input-type=module: with that flag the workers get none of the
+	// process's (js/node/exec-argv.ts), which would hide the failure. From source the workers are .ts files of a "type": "module" package.
 	test("worker mode under node --no-experimental-detect-module: the kernel worker and its CPU workers start", async (t) => {
 		const cpus = testCpus ?? (hasSmpPatch ? 2 : 1);
 		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-detect-"));
@@ -387,6 +433,36 @@ console.log(stdout.trim());
 			timeout: 120_000, env: { ...process.env, KERNEL: testKernel ?? "" },
 		});
 		assert.equal(stdout.trim(), String(cpus));
+	});
+
+	// Workers inherit --input-type too, and Node refuses to load one from a URL under it (js/node/exec-argv.ts).
+	test("under node --input-type=module -e: the kernel worker, its CPU workers and a WASI program's worker start",
+		{ skip: !kernelHasVsock && "the kernel under test has no vsock" }, async () => {
+		const cpus = testCpus ?? (hasSmpPatch ? 2 : 1);
+		// A module with a memory and an empty _start.
+		const wasm = "\\0asm\\1\\0\\0\\0\\1\\4\\1\\140\\0\\0\\3\\2\\1\\0\\5\\3\\1\\0\\1\\7\\23\\2\\6memory\\2\\0\\6_start\\0\\0\\12\\4\\1\\2\\0\\13";
+		const script = `const { createKernel, serveWasiPrograms } = await import(${JSON.stringify(import.meta.resolve(spec))});
+const vm = await createKernel({ worker: true, kernel: process.env.KERNEL || undefined, cpus: ${cpus}, log: () => {} });
+serveWasiPrograms(vm.vsock);
+const r = await vm.exec("sh", ["-c", ${JSON.stringify(`nproc; printf '${wasm}' > /tmp/e.wasm; chmod +x /tmp/e.wasm; /tmp/e.wasm; echo "wasi $?"`)}], { user: "root" });
+await vm.stop();
+console.log(r.stdout + r.stderr);
+`;
+		const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], {
+			timeout: 120_000, env: { ...process.env, KERNEL: testKernel ?? "" },
+		});
+		assert.equal(stdout.trim(), `${cpus}\nwasi 0`);
+	});
+
+	test("CLI: a kernel worker that fails while the SMP kernel is still made from the bundle is a failed boot",
+		{ skip: !hasSmpPatch && "the kernel under test carries no SMP kernel" }, async () => {
+		const cli = fileURLToPath(new URL(process.env.UNKERNEL_DIST ? "../dist/cli.mjs" : "../js/cli.ts", import.meta.url));
+		const fail = `import { isMainThread } from "node:worker_threads"; if (!isMainThread) throw new Error("no worker today");`;
+		const r = await promisify(execFile)(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(fail)}`, cli,
+			"--distro", "none", "--cpus", "2", "--timeout", "60", ...(testKernel ? ["--kernel", testKernel] : [])], { timeout: 90_000 })
+			.then(() => ({ code: 0, stderr: "" }), (e: { code?: number; stderr?: string }) => ({ code: e.code, stderr: e.stderr ?? "" }));
+		assert.equal(r.code, 1, r.stderr);
+		assert.match(r.stderr, /\[host\] boot failed: [^\n]*no worker today/, r.stderr);
 	});
 
 	// The CLI's {suspend=FILE} stops the machine only once FILE is written, and replaces FILE
@@ -1249,8 +1325,10 @@ console.log(stdout.trim());
 		host.attach({ __indirect_function_table: table });
 		// available, 32-bit memory, env.table, SIMD, fused multiply-adds, tail calls, module format v2 (KW_JIT_V2=1), chaining (KW_JIT_CHAIN=0: off), wide multiply
 		const simd = sdk.jitSimd(), tail = sdk.jitTail();
+		const v2 = process.env.KW_JIT_V2 === "1";
+		const loop = !v2 && process.env.KW_JIT_TAIL === "loop";
 		assert.equal(host.caps(), 3 | 16 | (simd ? 32 : 0) | (simd && sdk.jitFma() ? 64 : 0) | (tail ? 128 : 0) |
-			(process.env.KW_JIT_V2 === "1" ? 256 : 0) | (tail && process.env.KW_JIT_CHAIN !== "0" ? 512 : 0) | (sdk.jitWideMul() ? 1024 : 0));
+			(v2 ? 256 : 0) | ((tail || loop) && process.env.KW_JIT_CHAIN !== "0" ? 512 : 0) | (sdk.jitWideMul() ? 1024 : 0));
 		// Finalizers never run inside one synchronous loop, so nothing is collected here.
 		const results: number[] = [];
 		for (let i = 0; i < 6; i++) {
@@ -2066,6 +2144,14 @@ console.log(stdout.trim());
 		assert.equal((await vm.exec("cat", ["/good/g.txt"])).stdout, "good");
 	});
 
+	for (const { worker, name } of MODES) test(`mounts: ones inside another are reachable, in any order (${name})`,
+		{ skip: (!kernelHasVsock && "the kernel under test has no kwvsock") || (!kernelHas9p && "the kernel under test has no 9p") }, async (t) => {
+		const vm = await boot(t, { worker, log: () => {}, mounts: { "/a/b/c": { "c.txt": "c" }, "/a": { "a.txt": "a" }, "/a/b": { "b.txt": "b" } } });
+		const r = await vm.exec("cat", ["/a/a.txt", "/a/b/b.txt", "/a/b/c/c.txt"]);
+		assert.deepEqual([r.stdout, r.stderr], ["abc", ""]);
+		assert.equal(vm.mounts.size, 3);
+	});
+
 	/** Collects a terminal session's output and lets a test wait for a pattern in it. */
 	const termScreen = (sess: import("../js/node.ts").Pty) => {
 		const dec = new TextDecoder();
@@ -2420,6 +2506,191 @@ console.log(stdout.trim());
 		});
 	});
 
+	// Guest file transfers (js/core/guest-files.ts): readGuestFile() and writeGuestFile() across all three transports.
+	for (const { worker, shared, name } of TRANSPORTS) describe(`guest file transfers (readGuestFile / writeGuestFile), one kernel (${name})`,
+		{ concurrency: 1, skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, () => {
+		const k = sharedKernel(() => ({ worker, shared, log: () => {} }));
+		const sh = async (script: string) => {
+			const r = await k.vm.exec("sh", ["-c", script]);
+			assert.equal(r.exitCode, 0, r.stderr);
+			return r.stdout;
+		};
+		const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+
+		before(async () => {
+			await sh("mkdir /tmp/gf-dir && ln -s /tmp/gf-dir /tmp/gf-link && mkfifo /tmp/gf-dir/pipe && ln -s /tmp/gf-dir/nope /tmp/gf-dir/dangling");
+		});
+
+		test("empty and binary payloads, unusual filenames, symlink reads and permission-preserving replacement", async () => {
+			// Empty file round trip.
+			const emptyPath = "/tmp/gf-dir/empty.bin";
+			await writeGuestFile(k.vm, emptyPath, new Uint8Array(0));
+			const emptyOut = await readGuestFile(k.vm, emptyPath);
+			assert.equal(emptyOut.byteLength, 0);
+			assert.equal((await sh(`stat -c '%s %a' -- '${emptyPath}'`)).trim(), "0 644");
+
+			// Multi-chunk binary payload with NUL, invalid UTF-8 and control bytes, under an unusual name through a directory symlink.
+			const payload = new Uint8Array(128 * 1024 + 17);
+			payload.set([0x00, 0x01, 0x0d, 0x0a, 0x7f, 0x80, 0xc0, 0xaf, 0xfe, 0xff], 0);
+			for (let i = 10; i < payload.length; i++) payload[i] = (i * 37 + (i >> 7)) & 0xff;
+			const weird = "/tmp/gf-link/-a café's.bin";
+			await writeGuestFile(k.vm, weird, payload);
+
+			const got = await readGuestFile(k.vm, weird);
+			assert.equal(got.byteLength, payload.byteLength);
+			assert.ok(Buffer.from(got).equals(Buffer.from(payload)), "binary payload matches byte for byte");
+			const guestHash = (await k.vm.exec("sh", ["-c", 'sha256sum < "$1" | cut -d" " -f1', "sh", weird])).stdout.trim();
+			assert.equal(guestHash, sha256(payload), "guest sha256 matches host sha256");
+			assert.equal((await sh("find /tmp/gf-dir -name '.unkernel-write.*'")).trim(), "");
+
+			// Symlink to regular file: readable, not writable.
+			const link = "/tmp/gf-dir/file-link";
+			assert.equal((await k.vm.exec("ln", ["-s", "--", weird, link])).exitCode, 0);
+			const viaLink = await readGuestFile(k.vm, link);
+			assert.ok(Buffer.from(viaLink).equals(Buffer.from(payload)), "readGuestFile follows symlink to regular file");
+
+			// Keep the executable and access bits on replacement, leaving special bits on the old inode.
+			const chmod = await k.vm.exec("chmod", ["--", "4751", weird]);
+			assert.equal(chmod.exitCode, 0, chmod.stderr);
+			const replacement = Uint8Array.of(0xff, 0x00, 0xfe, 0x42, 0x80);
+			await writeGuestFile(k.vm, weird, replacement);
+			const replaced = await readGuestFile(k.vm, weird);
+			assert.ok(Buffer.from(replaced).equals(Buffer.from(replacement)), "replacement bytes match");
+			const mode = await k.vm.exec("stat", ["-c", "%a", "--", weird]);
+			assert.equal(mode.exitCode, 0, mode.stderr);
+			assert.equal(mode.stdout.trim(), "751");
+			assert.equal((await sh("find /tmp/gf-dir -name '.unkernel-write.*'")).trim(), "");
+		});
+
+		test("missing paths, non-regular files, final symlinks, small maxBuffer and pre-aborted calls", async () => {
+			const target = "/tmp/gf-dir/target.bin";
+			const before = Uint8Array.of(1, 2, 3);
+			await writeGuestFile(k.vm, target, before);
+			await sh("ln -s /tmp/gf-dir/target.bin /tmp/gf-dir/target-link");
+
+			await assert.rejects(readGuestFile(k.vm, "/tmp/gf-dir/missing"), /readGuestFile \/tmp\/gf-dir\/missing:/);
+			await assert.rejects(readGuestFile(k.vm, "/tmp/gf-dir/dangling"), /readGuestFile \/tmp\/gf-dir\/dangling:/);
+			await assert.rejects(readGuestFile(k.vm, "/tmp/gf-dir"), /readGuestFile \/tmp\/gf-dir: not a regular file/);
+			await assert.rejects(readGuestFile(k.vm, "/tmp/gf-dir/pipe"), /readGuestFile \/tmp\/gf-dir\/pipe: not a regular file/);
+
+			await assert.rejects(writeGuestFile(k.vm, "/tmp/gf-dir", Uint8Array.of(1)), /writeGuestFile \/tmp\/gf-dir: destination is not a regular file/);
+			await assert.rejects(writeGuestFile(k.vm, "/tmp/gf-dir/pipe", Uint8Array.of(1)), /writeGuestFile \/tmp\/gf-dir\/pipe: destination is not a regular file/);
+			await assert.rejects(writeGuestFile(k.vm, "/tmp/gf-dir/target-link", Uint8Array.of(9, 9, 9)), /writeGuestFile \/tmp\/gf-dir\/target-link: destination is not a regular file/);
+			await assert.rejects(writeGuestFile(k.vm, "/tmp/gf-dir/dangling", Uint8Array.of(1)), /writeGuestFile \/tmp\/gf-dir\/dangling: destination is not a regular file/);
+			await assert.rejects(writeGuestFile(k.vm, "/tmp/gf-no-such-parent/file.bin", Uint8Array.of(1)), /writeGuestFile \/tmp\/gf-no-such-parent\/file\.bin: .*\/tmp\/gf-no-such-parent.*No such file or directory/);
+			assert.ok(Buffer.from(await readGuestFile(k.vm, target)).equals(Buffer.from(before)), "rejected symlink write left target untouched");
+
+			// Small maxBuffer cap rejects with PtyError ENOBUFS.
+			const bigger = new Uint8Array(64).fill(0x55);
+			await writeGuestFile(k.vm, "/tmp/gf-dir/capped.bin", bigger);
+			await assert.rejects(
+				readGuestFile(k.vm, "/tmp/gf-dir/capped.bin", { maxBuffer: 16 }),
+				(e: unknown) => e instanceof sdk.PtyError && e.code === "ENOBUFS",
+			);
+
+			// Pre-aborted signal rejects with PtyError ABORTED and leaves existing target intact.
+			const ac = new AbortController();
+			ac.abort();
+			const isAborted = (e: unknown) => e instanceof sdk.PtyError && e.code === "ABORTED";
+			await assert.rejects(readGuestFile(k.vm, "/tmp/gf-dir/capped.bin", { signal: ac.signal }), isAborted);
+			await assert.rejects(writeGuestFile(k.vm, "/tmp/gf-dir/capped.bin", Uint8Array.of(1, 2, 3), { signal: ac.signal }), isAborted);
+			assert.ok(Buffer.from(await readGuestFile(k.vm, "/tmp/gf-dir/capped.bin")).equals(Buffer.from(bigger)));
+		});
+
+		test("failed write (ENOSPC), deterministic in-flight cancellation and concurrent writes preserve whole targets and clean up temporaries", async () => {
+			// Failed guest publication (ENOSPC on a tiny tmpfs): preserves existing target and cleans up temp file.
+			await sh("mkdir -p /tmp/gf-small && mount -t tmpfs -o size=64k tmpfs /tmp/gf-small");
+			try {
+				const keep = new TextEncoder().encode("preserve-enospc");
+				await writeGuestFile(k.vm, "/tmp/gf-small/target.bin", keep);
+				await assert.rejects(
+					writeGuestFile(k.vm, "/tmp/gf-small/target.bin", new Uint8Array(128 * 1024).fill(0xaa)),
+					/writeGuestFile \/tmp\/gf-small\/target\.bin:/,
+				);
+				assert.ok(Buffer.from(await readGuestFile(k.vm, "/tmp/gf-small/target.bin")).equals(Buffer.from(keep)));
+				assert.equal((await sh("find /tmp/gf-small -name '.unkernel-write.*'")).trim(), "");
+			} finally {
+				await k.vm.exec("umount", ["/tmp/gf-small"]);
+			}
+
+			// Deterministic in-flight cancellation against the real guest: pause after chunk 1 once the guest's
+			// sibling temp file has bytes on disk, then abort before chunk 2 or EOF.
+			await sh("rm -rf /tmp/gf-cancel && mkdir /tmp/gf-cancel");
+			const keepCancel = new TextEncoder().encode("preserve-cancel");
+			await writeGuestFile(k.vm, "/tmp/gf-cancel/target.bin", keepCancel);
+			const ac = new AbortController();
+			let stdinClosed = false, stdinAborted = false;
+			const wrappedVm = {
+				exec: k.vm.exec.bind(k.vm),
+				spawn: async (file: string | undefined, args: readonly string[] | undefined, opts: PipeOptions) => {
+					const real = await k.vm.spawn(file, args, opts);
+					const realWriter = real.stdin.getWriter();
+					let writes = 0;
+					const stdin = new WritableStream<Uint8Array | string>({
+						async write(chunk) {
+							writes++;
+							await realWriter.write(chunk);
+							if (writes === 1) {
+								const deadline = Date.now() + 10000;
+								for (;;) {
+									const st = await k.vm.exec("sh", ["-c", "stat -c %s /tmp/gf-cancel/.unkernel-write.* 2>/dev/null || :"]);
+									if (Number(st.stdout.trim()) > 0) break;
+									assert.ok(Date.now() < deadline, "guest did not receive partial write before cancel");
+									await new Promise((r) => setTimeout(r, 25));
+								}
+								ac.abort();
+							}
+						},
+						close: () => {
+							stdinClosed = true;
+							return realWriter.close();
+						},
+						abort: (reason) => {
+							stdinAborted = true;
+							return realWriter.abort(reason);
+						},
+					});
+					const proc: Subprocess = {
+						pid: real.pid,
+						get exitCode() { return real.exitCode; },
+						version: real.version,
+						features: real.features,
+						stdin,
+						stdout: real.stdout,
+						stderr: real.stderr,
+						ended: real.ended,
+						kill: (sig?: string) => real.kill(sig),
+						close: () => real.close(),
+						[Symbol.asyncDispose]: () => real[Symbol.asyncDispose](),
+					};
+					return proc;
+				},
+			} as unknown as KernelHandle;
+			await assert.rejects(
+				writeGuestFile(wrappedVm, "/tmp/gf-cancel/target.bin", new Uint8Array(128 * 1024).fill(0xbb), { signal: ac.signal }),
+				(e: unknown) => e instanceof sdk.PtyError && e.code === "ABORTED",
+			);
+			assert.equal(stdinClosed, false, "stdin was not closed on cancel");
+			assert.equal(stdinAborted, false, "stdin was not aborted on cancel");
+			assert.ok(Buffer.from(await readGuestFile(k.vm, "/tmp/gf-cancel/target.bin")).equals(Buffer.from(keepCancel)), "existing target preserved after cancel");
+			assert.equal((await sh("find /tmp/gf-cancel -name '.unkernel-write.*'")).trim(), "", "sibling temporary file removed on cancel");
+
+			// Concurrent writes to the same destination: final file matches one complete payload with no leftover temp files.
+			const a = new Uint8Array(96 * 1024).fill(0x41);
+			const b = new Uint8Array(96 * 1024).fill(0x42);
+			await Promise.all([
+				writeGuestFile(k.vm, "/tmp/gf-dir/race.bin", a),
+				writeGuestFile(k.vm, "/tmp/gf-dir/race.bin", b),
+			]);
+			const finalBytes = await readGuestFile(k.vm, "/tmp/gf-dir/race.bin");
+			assert.ok(
+				Buffer.from(finalBytes).equals(Buffer.from(a)) || Buffer.from(finalBytes).equals(Buffer.from(b)),
+				"concurrent write left one whole payload",
+			);
+			assert.equal((await sh("find /tmp/gf-dir -name '.unkernel-write.*'")).trim(), "");
+		});
+	});
+
 	// Host commands (js/core/commands.ts; guest/src/kwcmd.c): guest processes that run functions of the host.
 	for (const { worker, name } of MODES) describe(`host commands (kwcmd), one kernel (${name})`,
 		{ concurrency: 1, skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, () => {
@@ -2587,11 +2858,75 @@ console.log(stdout.trim());
 		assert.match(warnings()[0]!, /run programs as root; pass user: "root"/);
 	});
 
+	test("guest file transfers on Alpine with a persistent data disk: permissions, user-writable /data, overlay home persistence across clean reboot",
+		{ skip: noAlpine || (!kernelHasVsock && "the kernel under test has no kwvsock") }, async (t) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-gf-data-"));
+		try {
+			const tpl = bundledBoot(kernelModule).datadisk;
+			assert.ok(tpl, "the bundle carries the data disk template (kernel/build.sh datadisk)");
+			const file = path.join(dir, "data.img");
+			await createImageFromKwsparse(file, tpl);
+			const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+			const homePayload = new Uint8Array(65536 + 13);
+			for (let i = 0; i < homePayload.length; i++) homePayload[i] = (i * 29 + 7) & 0xff;
+			const dataPayload = new Uint8Array(4096 + 9);
+			for (let i = 0; i < dataPayload.length; i++) dataPayload[i] = (i * 53 + 11) & 0xff;
+			const rootPayload = Uint8Array.of(0x00, 0xde, 0xad, 0xbe, 0xef, 0xff);
+
+			// Boot 1 (inline): verify default user cannot write directly under /data, write as root and as default user, then poweroff cleanly.
+			const disks = [{ kind: "file" as const, path: file }];
+			let vm = await boot(t, { distro: alpine!, disks, log: () => {} });
+			await assert.rejects(
+				writeGuestFile(vm, "/data/denied.bin", dataPayload),
+				/writeGuestFile \/data\/denied\.bin:.*Permission denied/i,
+			);
+			const mk = await vm.exec("sh", ["-c", "mkdir /data/user-files && chown 1000:1000 /data/user-files && touch /data/root-only.bin && chmod 600 /data/root-only.bin"], { user: "root" });
+			assert.equal(mk.exitCode, 0, mk.stderr);
+			await writeGuestFile(vm, "/data/root-only.bin", rootPayload, { user: "root" });
+
+			const dataFile = "/data/user-files/a b's.bin";
+			const homeFile = "/home/user/persist.bin";
+			await writeGuestFile(vm, dataFile, dataPayload);
+			await writeGuestFile(vm, homeFile, homePayload);
+
+			const meta = await vm.exec("sh", ["-c", 'stat -c "%u:%g %a" -- /data/root-only.bin "$1" "$2"', "sh", dataFile, homeFile], { user: "root" });
+			assert.equal(meta.exitCode, 0, meta.stderr);
+			assert.equal(meta.stdout, "0:0 600\n1000:1000 644\n1000:1000 644\n");
+
+			vm.write("\npoweroff\n");
+			assert.equal((await vm.exited).code, 0);
+
+			// Boot 2 (worker mode, same data disk): verify persistence and permissions across modes.
+			vm = await boot(t, { worker: true, distro: alpine!, disks, log: () => {} });
+			const gotHome = await readGuestFile(vm, homeFile);
+			const gotData = await readGuestFile(vm, dataFile);
+			assert.ok(Buffer.from(gotHome).equals(Buffer.from(homePayload)), "merged overlay home file survived reboot");
+			assert.ok(Buffer.from(gotData).equals(Buffer.from(dataPayload)), "/data user file survived reboot");
+
+			// Root-owned 0600 file is unreadable by default user, readable with user: "root".
+			await assert.rejects(readGuestFile(vm, "/data/root-only.bin"), /readGuestFile \/data\/root-only\.bin:.*Permission denied/i);
+			const gotRoot = await readGuestFile(vm, "/data/root-only.bin", { user: "root" });
+			assert.ok(Buffer.from(gotRoot).equals(Buffer.from(rootPayload)), "root-owned /data file survived reboot");
+
+			// Independent guest sha256 verification against host hashes.
+			const sums = await vm.exec("sh", ["-c", 'sha256sum < "$1" | cut -d" " -f1; sha256sum < "$2" | cut -d" " -f1', "sh", homeFile, dataFile]);
+			assert.equal(sums.exitCode, 0, sums.stderr);
+			assert.equal(sums.stdout, `${sha256(homePayload)}\n${sha256(dataPayload)}\n`);
+
+			vm.write("\npoweroff\n");
+			assert.equal((await vm.exited).code, 0);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("connect() and fetch() on an instance created with vsock: false: ENODEV", async (t) => {
 		const vm = await boot(t, { vsock: false, log: () => {}, cmdline: "console=hvc0 rdinit=/bin/true" });
 		const isNoDev = (e: Error & { code?: string }) => e.name === "PtyError" && e.code === "ENODEV";
 		await assert.rejects(vm.connect(80), isNoDev);
 		await assert.rejects(vm.fetch("http://guest/"), isNoDev);
+		await assert.rejects(readGuestFile(vm, "/etc/hostname"), isNoDev);
+		await assert.rejects(writeGuestFile(vm, "/tmp/x", new Uint8Array()), isNoDev);
 		await vm.exited;
 	});
 
@@ -2672,6 +3007,30 @@ console.log(stdout.trim());
 		// The snapshot may come after the shell printed its prompt, and the restore then prints none: its answer shows it boots on.
 		vm2.write("echo restored-$((6*7))\n");
 		await b.waitFor(/restored-42/);
+	});
+
+	test("snapshot() asks again for a snapshot point that host queues keep busy: refused 3 times, it resolves; refused every time, it rejects and the guest goes on", async (t) => {
+		const vm = await boot(t, { vsock: false, log: () => {} });
+		assert.ok(vm instanceof sdk.KernelInstance);
+		const a = screen(vm);
+		await a.waitFor(PROMPT);
+		// Only the snapshot point asks the vsock device; it answers as with packets waiting for the guest.
+		const dev = vm.kernel.vsock;
+		const blocker = dev.blocker.bind(dev);
+		let asked = 0, busyFor = 3;
+		dev.blocker = () => (++asked <= busyFor ? "vsock packets" : blocker());
+		t.after(() => { dev.blocker = blocker; });
+		const snap = await vm.snapshot();
+		assert.equal(asked, 4, "three busy snapshot points, then the one taken");
+		assert.equal(snap.memory.byteLength, 2048 * 1048576);
+		vm.write("echo ran-$((6*7))\n");
+		await a.waitFor(/ran-42/);
+		asked = 0;
+		busyFor = Infinity;
+		await assert.rejects(vm.snapshot(), /^Error: snapshot: vsock packets in flight$/);
+		assert.equal(asked, 11, "the first snapshot point and SNAPSHOT_BUSY_RETRIES (10) more");
+		vm.write("echo still-$((6*7))\n");
+		await a.waitFor(/still-42/);
 	});
 
 	test("snapshot() leaves out the free pages: after a memory-heavy workload the file stays small, and tmpfs and a running process survive", async (t) => {
@@ -4027,6 +4386,30 @@ console.log(stdout.trim());
 		assert.deepEqual(vm.stats().cpuLimit, { requested: 2, reason: hasSmpPatch ? "module-not-smp" : "kernel-not-smp" });
 		assert.equal((await vm.exec("nproc")).stdout.trim(), "1");
 		assert.ok(logs.some((l) => /this kernel is not SMP: 2 CPUs asked, it runs on one/.test(l)), logs.join("\n"));
+	});
+
+	test("SMP: boot() starts the other CPUs' threads before the kernel asks for them, but not those the command line keeps offline",
+		{ skip: (!hasSmpPatch && "the kernel under test carries no SMP kernel") || (!!process.env.UNKERNEL_DIST && "a platform from the sources") }, async (t) => {
+		const [{ createKernelOn }, { nodePlatform }] = await Promise.all([import("../js/core/create-kernel.ts"), import("../js/node/platform.ts")]);
+		const smp = smpTestKernel ?? await sdk.loadKernelModule(readFileSync(kernelFile), { smp: true });
+		const platform = nodePlatform(new URL(`file://${kernelFile}`));
+		const ahead = (n: number) => Array.from({ length: n }, (_, i) => ({ cpu: i + 1, waits: true }));
+		await Promise.all([
+			{ args: "", nproc: 3 }, { args: " nosmp", nproc: 1 }, { args: " maxcpus=1", nproc: 1 },
+			{ args: " maxcpus=2", nproc: 2 }, { args: " nr_cpus=2", nproc: 2 }, { args: " -- nosmp", nproc: 3 },
+		].map(async ({ args, nproc }) => {
+			const started: Array<{ cpu: number; waits: boolean }> = [];
+			const vm = await createKernelOn({ ...platform, spawnCpu: (init) => {
+				started.push({ cpu: init.cpu, waits: !!init.go });
+				return platform.spawnCpu!(init);
+			} }, { kernel: smp, cpus: 3, memoryMiB: 512, vsock: false, cmdline: bundledBoot(kernelModule).cmdline + args, log: () => {} });
+			t.after(() => vm.stop({ reason: "test cleanup" }));
+			assert.deepEqual(started, ahead(nproc - 1), `started by boot():${args}`);
+			const a = screen(vm as Instance);
+			await a.waitFor(PROMPT);
+			assert.equal((await shell(vm as Instance, a)(nprocAt(nproc), 30000)).trim(), String(nproc), args);
+			assert.deepEqual(started, ahead(nproc - 1), `started later:${args}`);
+		}));
 	});
 
 	for (const { worker, name } of MODES) test(`stats().cpus is what the guest runs on (${name}): 2 as asked; more than MAX_CPUS gives MAX_CPUS (nproc), with stats().cpuLimit${worker ? "" : ", and a snapshot records and restores that many"}`,
