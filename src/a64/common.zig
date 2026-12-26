@@ -426,11 +426,12 @@ pub fn store128(s: St, va: u64, v: u128) Error!void {
     try s.m.store(u64, va +% 8, h[1]);
 }
 /// Fault now, before anything is written, unless all of [va, va + len) is
-/// writable (len in 1..4096).
+/// writable (len in 1..4096). The fault address is the first byte of the
+/// range in the page that faults: va, or the start of the second page.
 pub fn probeWrite(s: St, va: u64, len: u64) Error!void {
     try s.m.probe(va, .write);
     const last = va +% (len - 1);
-    if (last >> 12 != va >> 12) try s.m.probe(last, .write);
+    if (last >> 12 != va >> 12) try s.m.probe(last & ~@as(u64, 0xfff), .write);
 }
 /// Whether va is a multiple of `size` (a power of two); if not, records an
 /// alignment fault (the caller returns .trap).
