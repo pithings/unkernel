@@ -14,7 +14,8 @@
 #      the same addresses in every run, so kwemu reuses the code an earlier
 #      process of it compiled, and its speed no longer depends on where a
 #      run's layout puts its hot pages in kwemu's direct-mapped data TLB;
-#      with kw.zram=, swap on zram (zram_swap below);
+#      with kw.zram=, swap on zram (zram_swap below). For kw.root=image,
+#      exec the host-supplied /kw/image-init here instead of steps 2-5;
 #   2. /data: the data disk (ext4 labelled kwdata), if the host attached one,
 #      its file system grown to the device (kwbox growfs); with
 #      kw.swapfile=, swap on /data/swapfile (swap_file below);
@@ -85,8 +86,8 @@ for a in $(cat /proc/cmdline); do
 	esac
 done
 case $mode in
-'' | initramfs | base) ;;
-*) say "kw-overlay: ignoring kw.root=$mode (known: initramfs, base)"; mode= ;;
+'' | initramfs | base | image) ;;
+*) say "kw-overlay: ignoring kw.root=$mode (known: initramfs, base, image)"; mode= ;;
 esac
 case $aslr in
 0) ;;
@@ -114,6 +115,14 @@ zram_swap() {
 		say "kw-zram: cannot swap on /dev/zram0 (kw.zram=$1)"
 }
 [ -z "$zram" ] || zram_swap "$zram"
+
+if [ "$mode" = image ]; then
+	[ ! -s "$msg" ] || cat "$msg" >&2
+	if [ -x /kw/image-init ]; then exec /kw/image-init; fi
+	echo "unkernel image: cannot execute /kw/image-init" >&2
+	halt -f
+	exit 1
+fi
 
 # kw.swapfile=SIZE: swap on /data/swapfile (the data disk), SIZE MiB or
 # SIZE% of the memory, made again when its size differs (fallocate: the
