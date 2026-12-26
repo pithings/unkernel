@@ -837,8 +837,83 @@ test "a64 tier: a fault in the middle of a block is precise" {
     m.regs.pc = 0x11000;
     try expectEv(&m, mach.EV_FAULT, m.run(1000));
     try t.expectEqual(@as(u64, 0x11000), m.regs.pc);
-    try t.expectEqual(@as(u64, 0x41007), m.cpu.ev.addr); // the last byte, as c.probeWrite
+    try t.expectEqual(@as(u64, 0x41000), m.cpu.ev.addr); // the first byte that faults
     try t.expectEqual(@as(u64, 0), std.mem.readInt(u64, m.at(0x40ff8)[0..8], .little));
+}
+
+test "a64 tier: a store across a page end faults at its first byte in the faulting page" {
+    const Case = struct { word: u32, size: u64 };
+    const cases = [_]Case{
+        .{ .word = 0x2881_0c02, .size = 8 }, // stp w2, w3, [x0], #8
+        .{ .word = 0xa900_0c02, .size = 16 }, // stp x2, x3, [x0]
+        .{ .word = 0xa881_0c02, .size = 16 }, // stp x2, x3, [x0], #16
+        .{ .word = 0x6c81_1404, .size = 16 }, // stp d4, d5, [x0], #16
+        .{ .word = 0xac81_1404, .size = 32 }, // stp q4, q5, [x0], #32
+        .{ .word = 0x3d80_0005, .size = 16 }, // str q5, [x0]
+        .{ .word = 0x3c81_0405, .size = 16 }, // str q5, [x0], #16
+        .{ .word = 0x4c00_2004, .size = 64 }, // st1 {v4.16b-v7.16b}, [x0]
+        .{ .word = 0x4c9f_2004, .size = 64 }, // st1 {v4.16b-v7.16b}, [x0], #64
+        .{ .word = 0x4c9f_8004, .size = 32 }, // st2 {v4.16b, v5.16b}, [x0], #32
+        .{ .word = 0x4c9f_4004, .size = 48 }, // st3 {v4.16b-v6.16b}, [x0], #48
+        .{ .word = 0x4c9f_0004, .size = 64 }, // st4 {v4.16b-v7.16b}, [x0], #64
+        .{ .word = 0x4dbf_a404, .size = 32 }, // st4 {v4.d-v7.d}[1], [x0], #32
+    };
+    const Engine = enum { reference, tier, jit };
+    const page0 = 0x40000;
+    const page1 = 0x41000;
+    for ([_]Engine{ .reference, .tier, .jit }) |engine| {
+        if (engine == .jit and !jc.enabled) continue;
+        for (cases) |case| {
+            var m = try Machine.init(t.allocator);
+            defer m.deinit();
+            if (jc.enabled) m.cpu.priv.jit.threshold = if (engine == .jit) 1 else jc.never;
+            const pa0 = m.frame();
+            const pa1 = m.frame();
+            m.code(0x10000, &.{ A.addi(1, 1, 1), case.word, A.svc });
+            m.map(page0, pa0, R | W);
+            for (2..4) |i| m.regs.x[i] = 0x1111_1111_1111_1111 * @as(u64, i);
+            for (4..8) |i| m.regs.v[i] = @as(u128, 0x1111_1111_1111_1111_1111_1111_1111_1111) * i;
+            const go = struct {
+                fn go(mm: *Machine, e: Engine, va: u64) u32 {
+                    mm.regs.pc = 0x10000;
+                    mm.regs.x[0] = va;
+                    return if (e == .reference) mm.runRef(100) else mm.run(100);
+                }
+            }.go;
+            // Within a page the store completes (and its block is compiled).
+            for (0..2) |_| try expectEv(&m, mach.EV_SYSCALL, go(&m, engine, page0));
+            try t.expect(!std.mem.allEqual(u8, m.bytes(pa0)[0..@intCast(case.size)], 0));
+            if (jc.enabled and engine == .jit) try t.expect(m.cpu.priv.jit.compiles >= 1);
+
+            // The protection of each page (0: unmapped), and whether the
+            // first one faults.
+            const Pages = struct { p0: u64, p1: u64, first: bool };
+            for ([_]Pages{
+                .{ .p0 = R | W, .p1 = 0, .first = false },
+                .{ .p0 = R | W, .p1 = R, .first = false },
+                .{ .p0 = R, .p1 = R | W, .first = true },
+                .{ .p0 = 0, .p1 = R | W, .first = true },
+                .{ .p0 = R, .p1 = 0, .first = true },
+            }) |pages| {
+                if (pages.p0 != 0) m.map(page0, pa0, pages.p0) else m.unmap(page0);
+                if (pages.p1 != 0) m.map(page1, pa1, pages.p1) else m.unmap(page1);
+                for ([_]u64{ 1, case.size / 2, case.size - 1 }) |before| {
+                    @memset(m.bytes(pa0), 0xa5);
+                    @memset(m.bytes(pa1), 0xa5);
+                    const va = page1 - before;
+                    // A warm TLB for the page the store starts in.
+                    if (!pages.first) try m.cpu.probe(va, .write);
+                    try expectEv(&m, mach.EV_FAULT, go(&m, engine, va));
+                    try t.expectEqual(if (pages.first) va else page1, m.cpu.ev.addr);
+                    try t.expectEqual(@as(u32, 1), m.cpu.ev.access);
+                    try t.expectEqual(@as(u64, 0x10004), m.regs.pc);
+                    try t.expectEqual(va, m.regs.x[0]); // no writeback
+                    try t.expect(std.mem.allEqual(u8, m.bytes(pa0), 0xa5));
+                    try t.expect(std.mem.allEqual(u8, m.bytes(pa1), 0xa5));
+                }
+            }
+        }
+    }
 }
 
 test "a64 tier: budgets that end inside a block, and the interrupt poll at block ends" {
