@@ -1391,7 +1391,8 @@ parts that are easy to get wrong.
   with `--no-liftoff`. The stress test runs kwtest at 16.
 - Compiled modules are kept as kwwasi's are (WASI programs above,
   Modules), in a `ModuleCache` of its own: the kernel gives the same
-  identity (`wasm_prog_lookup`).
+  identity (`wasm_prog_lookup`). A file whose module was refused for its
+  imports is remembered too: the first chunk of its next LOAD is the last.
 - What differs from a worker: a bad pointer is EFAULT (there the program
   ends, 134) and more than 1024 buffers EINVAL; clocks are the guest's at
   any moment (`date -s` shows); the engine's stack holds fewer frames;

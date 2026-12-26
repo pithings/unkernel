@@ -321,6 +321,8 @@ export class ProgHost {
 	#cache = new ModuleCache(16, 512 << 20, this.#counts, compileProgram);
 	/** The key in #cache for a file's identity (as ModuleCache.acquire(), but lookup() must answer at once). */
 	#known = new Map<string, string>();
+	/** Files (identities) whose module imports what is not here, or is no command (#unfit()): refused at the first chunk, not sent at each start. */
+	#refused = new Set<string>();
 	#received = 0;
 
 	constructor(opts: ProgHostOptions) {
@@ -403,6 +405,7 @@ export class ProgHost {
 		if (!this.enabled) return ENOEXEC; // a snapshot of a guest that was offered the device
 		const p = this.#program(id);
 		if (p.sent) return EINVAL;
+		if (p.identity !== undefined && this.#refused.has(p.identity)) return ENOEXEC;
 		p.chunks.push(new Uint8Array(this.#opts.memory().buffer, ptr, len).slice());
 		if (more === MORE) return 0;
 		p.sent = true;
@@ -413,7 +416,11 @@ export class ProgHost {
 			const { key, module } = await this.#cache.compile(new Uint8Array(await new Blob(chunks).arrayBuffer()));
 			const compiled = await module;
 			const unfit = this.#unfit(compiled);
-			if (unfit) throw new Error(unfit);
+			if (unfit) {
+				if (more === LAST_SAME && p.identity !== undefined) this.#refused.add(p.identity);
+				if (this.#refused.size > ModuleCache.ID_LIMIT) this.#refused.delete(this.#refused.values().next().value!);
+				throw new Error(unfit);
+			}
 			p.compiled = compiled;
 			p.status = 0;
 			if (more !== LAST_SAME || p.identity === undefined) return;

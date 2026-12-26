@@ -922,6 +922,18 @@ async function moduleChecks() {
 		failed++;
 		console.log(`FAIL a copy compiled again: ${cached} modules kept before, ${await kept()} after`);
 	}
+	if (direct) {
+		// Refused for its imports, a file is not taken from the guest again.
+		const run = "/root/work/linux.wasm info";
+		await sh(run);
+		const before = (await progStats()).received;
+		const r = await sh(`${run} && ${run}`), again = (await progStats()).received - before;
+		if (r.exitCode === 0 && !again) console.log("ok   a module that cannot run on its task's stack is refused by its file the next time");
+		else {
+			failed++;
+			console.log(`FAIL a refused module: exit ${r.exitCode}, received ${again} more`);
+		}
+	}
 	// A host file system: the host's edits show once the mount's attribute cache (1 s) expires.
 	const hv = path.join(dir, "v9.wasm"), g = "/mnt/kw/v9.wasm";
 	copyFileSync(path.join(dir, "verA.wasm"), hv);
