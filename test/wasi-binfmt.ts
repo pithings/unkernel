@@ -748,7 +748,8 @@ async function linuxChecks() {
 	await reserve({ test_host: url("missing.mjs") });
 	await check("... one that does not load", "/root/work/extra.wasm", { stdout: "", stderr: /missing\.mjs/, code: 126 });
 	await reserve();
-	assert.throws(() => serve(vm, { imports: { wasi_snapshot_preview1: url("host.mjs") } }), /the host's own/);
+	// (In a browser it is the page that serves, a message away.)
+	if (!browser) assert.throws(() => serve(vm, { imports: { wasi_snapshot_preview1: url("host.mjs") } }), /the host's own/);
 	await kwwasiLinuxChecks();
 }
 

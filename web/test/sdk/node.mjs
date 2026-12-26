@@ -12,6 +12,8 @@ const page = await launch();
 const vms = [], servers = [];
 /** The last close() of a listener or a server. */
 let closing = Promise.resolve();
+/** The last serveWasiPrograms() or listen(), which a program run after it needs. */
+let serving = Promise.resolve();
 const b64 = (b) => Buffer.from(b).toString("base64");
 const unb64 = (s) => new Uint8Array(Buffer.from(s, "base64"));
 
@@ -53,7 +55,9 @@ class Vm {
 		this.vsock = {
 			vm: this,
 			listen: (port) => {
-				const l = call("listen", i, port);
+				// Once what had the port has closed; a program run after it needs it.
+				const l = closing.catch(() => {}).then(() => call("listen", i, port));
+				serving = l;
 				return {
 					close: () => void (closing = l.then((n) => call("closeThing", n))),
 					accept: async () => {
@@ -87,6 +91,7 @@ class Vm {
 	}
 	async exec(file, args, { input, ...opts } = {}) {
 		await this.sync();
+		await serving;
 		return call("exec", this.i, file, args, { ...opts, ...(input === undefined ? {} : { input: b64(Buffer.from(input)) }) });
 	}
 	async spawn(file, args, opts) {
@@ -112,6 +117,7 @@ export function serveWasiPrograms({ vm }, { log, ...opts } = {}) {
 	};
 	// The port is free once what listened there has closed.
 	const n = closing.catch(() => {}).then(() => call("serve", vm.i, opts));
+	serving = n;
 	servers.push(s);
 	return s;
 }

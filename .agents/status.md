@@ -215,15 +215,14 @@ per-module choice. The rest was measured on the riscv64 guest
   thread asleep in Atomics.wait takes tens of µs to wake; spinning avoids
   that.
 Open:
-- Browsers: `test/wasi-binfmt.ts` passes in Chromium, Firefox and WebKit
-  (web.md, Browser tests; 2026-12-25, before it had the Linux module's
-  checks), shared and by messages, threads
+- Browsers: `test/wasi-binfmt.ts` passes in Chromium (2026-12-26, the Linux
+  module's checks included), and in Firefox and WebKit (web.md, Browser
+  tests; 2026-12-25, before it had those), shared and by messages, threads
   included, but for its limit on the time of small requests beside a busy
   guest, which a loaded machine breaks in Node too, and over plain http two
-  checks of the clocks, whose steps are 0.1-1 ms there. The Linux module ran
-  in headless Chromium 159 by hand (`test/wasi/linux.c`, 2026-12-25). A small
-  request takes 15-24 µs there on the shared path, 25-36 µs as messages. Not
-  tried: Safari, phones.
+  checks of the clocks, whose steps are 0.1-1 ms there. A small
+  request takes 15-24 µs in headless Chromium 159 on the shared path,
+  25-36 µs as messages (2026-12-25). Not tried: Safari, phones.
 - The Linux module (js.md, WASI programs): no sendmmsg, recvmmsg or
   epoll_pwait2; a wait for a file lock polls; no real program has been
   built on it.
