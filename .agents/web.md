@@ -42,14 +42,14 @@ their top):
   decided without a DOM), `display.ts` (the guest display's window, the
   mode offered, keyboard routing), `stats.ts` (the resource sampler),
   `ports.ts` (the guest's listening TCP servers, from the sampler's read),
-  `preview.ts` and `preview-ws.ts` (the guest preview's page side),
+  `preview.ts` (the guest preview: the SDK's `servePreview()` on the page's
+  kernel, and the Browser window),
   `open.ts` (the guest's `open` and `xdg-open`, host commands: a URL on the
   guest's own address in the preview, any other http(s) URL in a new tab,
   each only after the user confirms), `serial.ts` (Web Serial devices on the
   guest's `/dev/ttyACM0..3`), `bluetooth.ts` (the adapter behind the guest's
   hci0: Web Bluetooth's devices through an emulated LE controller), `wayland.ts` and `wayland/` (the guest's Wayland apps: wland
-  on vsock and kwshm), `sw.ts` (the service worker's registration and the
-  update check), `profile.ts` (`/profile.html`).
+  on vsock and kwshm), `sw.ts` (the service worker's update check and the legacy scope), `profile.ts` (`/profile.html`).
 - Desktop themes (`themes/`, `types.ts` tells what one is): the page's
   own look (`unkernel`), `gnome/` and `kde/`, each a stylesheet under
   `:root[data-desktop="<id>"]` and React parts that take the place of the
@@ -109,7 +109,7 @@ their top):
 which `vite.config.ts` defines: the Linux release read from the committed
 kernel's banner, the kernel's release tag and the page's commit (empty
 where git is missing or the clone is too shallow). `web/public/vm-sw.js` is the page's
-service worker (the preview's relay), `web/public/vm-ws.js` the preview's WebSocket shim, `web/server/vm.ts` the preview's server fallback,
+service worker (it imports the SDK's preview relay, `/preview-sw.js`), `web/public/vm-ws.js` the WebSocket shim that workers from before the SDK's put into previews (kept until none is left), `web/server/vm.ts` the preview's server fallback,
 `web/server/distros.ts` the built Node server's `/distros/` handler and
 `web/server/range.ts` the Range logic it shares with the dev server,
 `web/scripts/kernel.ts` what the page runs (below).
@@ -2411,9 +2411,12 @@ deletes it: the fresh boot changes the disk; autosuspend.ts
 
 ## Service worker and updates
 
-The page's one service worker (`public/vm-sw.js`, registered by `sw.ts`)
-has scope `/vm/`, in dev and in a build alike, and serves only the guest
-preview (below). It does not control the page: `/`, `/assets/` (the
+The page's one service worker (`public/vm-sw.js`, registered by the SDK's
+`servePreview()` from `preview.ts`) has scope `/vm/`, in dev and in a build
+alike, and serves only the guest preview (below): outside the legacy scope
+it is `importScripts("/preview-sw.js")`, the SDK's `js/web/preview-sw.js`,
+which the plugin `unkernel:preview-sw` in `vite.config.ts` serves in dev and
+emits into a build. It does not control the page: `/`, `/assets/` (the
 kernel among them) and everything else the page loads go to the network
 and the HTTP cache, so a reload always runs the newest deploy. There is no
 offline copy: a cache-first page stays old whenever caching a new build
@@ -2421,23 +2424,23 @@ fails.
 
 - Its own updates: `register()` with an unchanged script URL does not
   look for a new one, and loads of `/` are outside the scope, so the
-  browser's own check on navigation never runs. `sw.ts` therefore calls
-  `registration.update()` on every load (the first `serviceWorker()` call,
-  when the preview attaches) and again when the tab is shown after an
-  hour. `/vm-sw.js` is `no-cache` and registered with
-  `updateViaCache: "none"`. A new script activates at once (`skipWaiting`,
-  `clients.claim`), so the relay's messages must stay compatible.
+  browser's own check on navigation never runs. `servePreview()` calls
+  `registration.update()` once per load, before the Browser loads a
+  preview, and `sw.ts` `watchUpdates()` again when the tab is shown after
+  an hour. `/vm-sw.js` and `/preview-sw.js` are `no-cache`, and the worker
+  is registered with `updateViaCache: "none"`. A new script activates at
+  once (`skipWaiting`, `clients.claim`), so the relay's messages must stay
+  compatible.
 - Legacy scope `/`: earlier builds registered the same script at `/` and
   answered `/` and `/assets/` from the Cache API `kw-app-v1`. The browser
   checks that registration's script on each navigation to `/`, so it gets
-  the new `vm-sw.js`, which then answers nothing outside `/vm/` (as at
-  any scope), deletes `kw-app-*` caches on
-  activation, and (`LEGACY` in the worker) answers the old page's
-  `{t: "kw-check"}` with `update`,
-  so that page's status line offers a reload. The load that brought the
-  new script still ran the old cached page; the next one comes from the
-  network, and its `boot.ts` calls `dropLegacyScope()`, which unregisters
-  `/`. Activation never deletes other caches (`kw-apk-index-v1` is apk.ts's).
+  the new `vm-sw.js`, which there (`LEGACY`) imports nothing and answers
+  nothing, deletes `kw-app-*` caches on activation (at any scope), and
+  answers the old page's `{t: "kw-check"}` with `update`, so that page's
+  status line offers a reload. The load that brought the new script still
+  ran the old cached page; the next one comes from the network, and its
+  `boot.ts` calls `dropLegacyScope()`, which unregisters `/`. Activation
+  never deletes other caches (`kw-apk-index-v1` is apk.ts's).
 
 ## Guest preview
 
@@ -2445,8 +2448,8 @@ A web server running in the guest (say on port 8000) shows in the Browser
 window (`preview.ts`; its content `Preview.tsx`: reload, the address as
 `localhost:PORT/path`, which takes a port, a port and path or a path, a
 link that opens the same URL in a new tab, over an iframe), or in a tab of
-its own, at `/vm/<vmId>/<port>/<path>`. The vmId is random per booted
-kernel. Ways to open it: Ctrl-A p (on the last port, localStorage
+its own, at `/vm/<vmId>/<port>/<path>`. The vmId is random per page load
+(`servePreview()`'s id). Ways to open it: Ctrl-A p (on the last port, localStorage
 `kw.previewPort`, else 8000; pressed again it brings the window to the
 front, or minimizes it when it is in front), an app's `ports` once the
 first answers, the preview in Settings' Network section (`#preview-open`),
@@ -2461,98 +2464,24 @@ page sees no keys, so the Ctrl-A prefix needs a click on the toolbar or
 the title bar first. It is no URL parameter, so it has no Settings
 option.
 
-- Relay: `public/vm-sw.js`, a plain script served at `/vm-sw.js`, outside
-  the TypeScript build: the page's one service worker (scope `/vm/`;
-  Service worker and updates). The relay is stateless, because
-  browsers stop idle service workers. For each request it posts
-  `{t: "kw-vm-fetch", vmId, port, method, path, headers, body}` (path
-  includes the query, body is an ArrayBuffer or null) with a
-  MessagePort of its own to every window client that is not under `/vm/`
-  (`clients.matchAll({type: "window", includeUncontrolled: true})`). The
-  page whose vmId matches answers `accept` at once, and other tabs
-  ignore the message. Then come `head` (status, statusText,
-  headers), `chunk` messages (transferred ArrayBuffers), and then `end`, or
-  `error` (an HTTP status before `head`). The worker sends `more` when its
-  body stream pulls and `cancel` when the stream is cancelled. The page
-  may send 4 chunks ahead of `more`. Transferable streams are not used,
-  because Safari lacks them. With no `accept` within 5 s the worker
-  answers 502 with a short text. If the guest sends no head within 60 s
-  after the accept, it answers 504. `/vm/<id>/<port>` without the slash
-  gets a 308 to the slash.
-- Page side (`preview.ts`): boot.ts calls `attachPreview(vm)` once the
-  kernel runs, and `attachPreview(null)` at exit; requests then get 503. The
-  first call registers the worker (`sw.ts`), only where `navigator.serviceWorker`
-  exists (secure contexts). The window waits until the worker is
-  active. It does not use `navigator.serviceWorker.ready`, which never
-  resolves, because the scope `/vm/` does not control the page. Requests go
-  to `vm.fetch("http://localhost:<port><path>", {method, headers, body,
-  redirect: "manual", signal})` (the SDK's, js.md, which follows no
-  redirects and does not decode bodies). preview.ts needs only its
-  `GuestFetcher` interface. At most 8 relayed requests run at once and the rest queue,
-  because each guest connection forks a server process. Request headers
-  lose hop-by-hop ones and `host`/`content-length`. `accept-encoding` is
-  `identity`, because the browser does not decode a synthesized response.
-  `origin` becomes `http://localhost:<port>`, so CSRF checks see the guest's
-  own origin.
-- Response headers: the worker drops hop-by-hop headers, the guest's own
-  COOP/COEP/CORP, and Set-Cookie (a synthesized response cannot set
-  cookies). It adds `Cross-Origin-Embedder-Policy: require-corp` and
-  `Cross-Origin-Resource-Policy: same-origin`. A document in the
-  isolated page's iframe needs a COEP. `credentialless` would also
-  let a guest page's CDN assets load in Chrome and Firefox, but Safari
-  does not implement it and would block the iframe. With require-corp a
-  guest page's cross-origin subresources load only if they send CORP or
-  CORS. A redirect to `/x` or to `http://localhost:<port>/x` is rewritten
-  under the prefix.
-- Root-relative URLs: a preview document's own requests outside `/vm/`
-  (`/style.css`, Vite's `/@vite/client`) reach the worker too, since it
-  controls that document. It relays them to the document's port
-  (`clients.get(clientId)` names it), except `/vm-ws.js`. Navigations
-  outside `/vm/` (a link to `/about`) are outside the scope: they reach
-  the server, which sends the page, and `main.tsx` sends them back under the
-  prefix (`previewEscape()`: the iframe's `data-kw-preview`, or in a tab the
-  referrer) instead of booting a second kernel.
-- WebSockets never reach a service worker. The worker puts
-  `<script src="/vm-ws.js" data-kw-vm data-kw-port>` into each relayed
-  navigation answered with HTML (2xx, not 206, no `content-encoding`), right
-  after the doctype (else at the start, after a BOM), drops its
-  `content-length`, and copies a `'nonce-…'` from the guest's CSP header
-  onto the tag. That shim (`public/vm-ws.js`, plain script, `no-cache`)
-  replaces `window.WebSocket`. URLs reaching the guest are
-  `ws://localhost:<port>` (or 127.0.0.1), this origin's
-  `/vm/<vmId>/<port>/…`, and other same-origin paths, which go to the
-  document's port. Other URLs get the browser's own WebSocket (`instanceof`
-  holds for both). The shim talks to the page over the BroadcastChannel
-  `kw-vm-<vmId>` (message format at the top of `vm-ws.js`); the page side
-  is `preview-ws.ts`. Each socket is `websocketOver()` (`js/core/ws.ts`,
-  RFC 6455 over `vm.connect()`, no extensions) with `origin` set to
-  `http://localhost:<port>`. At most 32 sockets are open at once, apart
-  from the 8 relayed requests. The guest's messages go out 16 ahead of the
-  document's acks, so a slow document holds the guest back. Web Locks
-  tell each side when the other is gone: the document holds `kw-ws-<id>`
-  while a socket lives, the page holds `kw-vm-<vmId>`. A page that does not
-  take a socket within 5 s (none runs that kernel, or an older build) fails
-  it: `error`, then `close` 1006. `attachPreview(null)` ends every socket.
+- Relay, WebSockets, headers and limits: the SDK's guest preview (js.md,
+  Guest preview). boot.ts calls `attachPreview(vm)` once the kernel runs,
+  only where service workers exist (secure contexts); requests get 503
+  once it exits. The Browser waits for `previewReady()`.
+- Navigations out of `/vm/<id>/<port>/` (a link to `/about`) reach the
+  server, which sends the page, and `main.tsx` sends them back under the
+  prefix (`previewEscape()`, the SDK's, from the iframe's
+  `data-kw-preview`, or in a tab the referrer) instead of booting a second
+  kernel.
 - Server: `/vm/**` reaching the server (a shift-reload bypasses the worker,
   or the worker is not installed) gets a 503 page from `server/vm.ts` that
   says the preview needs the page open, not the app. Its link to `/` is
-  `rel="noreferrer"`, so `previewEscape()` does not send it back.
-  `/vm-sw.js` is `no-cache`, and the worker registers with
-  `updateViaCache: "none"`. In `pnpm dev`, Vite serves `public/` and Nitro
-  the handler; both carry COOP/COEP.
-- Limits: same-origin and trusted content only, since the guest's pages can
-  script the unkernel page (`parent.KW`). A sandbox without
-  `allow-same-origin` would take the iframe out of the worker's control. A client-side
-  router sees the `/vm/<id>/<port>` prefix in `location`. WebSockets opened
-  in workers, `about:blank` or `srcdoc` frames, or pages whose CSP (a
-  `<meta>` one, or a header without a nonce or `'self'`) blocks the shim
-  do not reach the guest. Cookies are not set. A tab on the URL works only while the page that
-  owns the vmId stays open, and a reload gives a new vmId. There is no
-  back-pressure beyond the 4 chunks ahead plus one per pull. A long
-  stream may be cut when the browser stops a worker whose event runs for
-  minutes. Checked by hand only, plus a Node harness of the
-  relay against a fake `vm.fetch`, and `pnpm test:ws` for the WebSocket
-  client. No browser test.
+  `rel="noreferrer"`, so `previewEscape()` does not send it back. In
+  `pnpm dev`, Vite serves `public/` and Nitro the handler; both carry
+  COOP/COEP.
+- The guest's pages can script the unkernel page (`parent.KW`): trusted
+  content only. A tab on the URL works only while the page that owns the
+  vmId stays open, and a reload gives a new vmId.
 - Trying it by hand: the image's busybox has no httpd. In a terminal
   window, run `sudo apk add busybox-extras`, then `mkdir -p /tmp/www && echo hi >
   /tmp/www/index.html && httpd -f -p 8000 -h /tmp/www`. Or run `sudo apk add

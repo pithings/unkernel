@@ -2078,7 +2078,7 @@ export function start(): void {
 			row();
 			ui$().subscribe(row);
 		}
-		// The guest preview (preview.ts) relays /vm/<id>/<port>/ to vm.fetch().
+		// The guest preview (preview.ts) relays /vm/<id>/<port>/ to vm.fetch(); 503 once the kernel exits.
 		attachPreview(vm);
 		// Serial devices (serial.ts): the Web Serial ports allowed before, and Connect in Settings.
 		attachSerial(vm, (l) => ui.hostLog(l));
@@ -2166,7 +2166,6 @@ export function start(): void {
 		const res = await vm.exited;
 		clearInterval(quiet);
 		unquiet(); // it ended before the screen was restored
-		attachPreview(null); // previews now get 503
 		stopWayland?.();
 		stopTerminals(`the kernel stopped (${res.kind})`);
 		if (holdState) {

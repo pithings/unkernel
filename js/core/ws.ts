@@ -3,7 +3,7 @@
 // WebSocket (RFC 6455) into the guest: websocketOver(connect, url, opts)
 // opens one client connection over a byte stream to a server on the
 // guest's 127.0.0.1:<port>, the same transport as fetchOver() (http.ts).
-// The guest preview's WebSocket relay (web/src/preview.ts) runs on it.
+// The guest preview's WebSocket relay (js/web/preview.ts) runs on it.
 //
 // No extensions (permessage-deflate is not offered), no TLS. Messages are
 // read only as the consumer pulls them, so vsock credit follows the reader;

@@ -5,7 +5,7 @@
 // as localhost:PORT/path, where a port, a port and path, or a path on the
 // current port sends it elsewhere; open the same URL in a new tab, which
 // works while this page stays open) over an iframe on /vm/<vmId>/<port>/
-// (the service worker public/vm-sw.js and preview.ts relay it to the guest's
+// (the SDK's servePreview(), attached in preview.ts, relays it to the guest's
 // server). Every id is derived from the window id, so the first window keeps
 // #preview, #preview-reload, #preview-port, #preview-tab, #preview-frame.
 // - The address follows the page: read from the iframe's location on each

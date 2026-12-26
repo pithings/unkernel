@@ -25,6 +25,8 @@ export { createCamera } from "../../js/web/camera.ts";
 export type { CameraColour } from "../../js/web/camera-encoder.ts";
 export { webCpuBlocker } from "../../js/web/cpu.ts";
 export { serveWasiPrograms } from "../../js/web/wasi.ts";
+export { previewBlocker, previewEscape, servePreview } from "../../js/web/preview.ts";
+export type { GuestPreview, PreviewGuest } from "../../js/web/preview.ts";
 export { WebSerialBackend, serialPortLabel, webSerial, webSerialBackend, webSerialBlocker } from "../../js/web/serial.ts";
 export type { WebSerialPort } from "../../js/web/serial.ts";
 export { WEB_BLUETOOTH_BLOCKLIST, WebBluetoothCentral, webBluetooth, webBluetoothAvailable, webBluetoothBlocker } from "../../js/web/bluetooth.ts";

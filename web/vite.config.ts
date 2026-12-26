@@ -8,7 +8,8 @@
 // read-only distro image read by URL, both from virtual:unkernel-kernel
 // (scripts/kernel-plugin.ts, which also answers their files on the dev
 // server), which scripts/kernel.ts pageSource() picks before anything else. The
-// page's service worker (the guest preview's relay) is public/vm-sw.js, the
+// page's service worker (the guest preview's relay) is public/vm-sw.js, which
+// imports the SDK's js/web/preview-sw.js (served as /preview-sw.js), the
 // preview's server fallback server/vm.ts.
 //
 // Build settings (environment variables, scripts/kernel.ts): KW_KERNEL and
@@ -85,6 +86,8 @@ async function buildInfo(dev: boolean) {
 
 /** Where Vite lists the client's bundled packages (build.license), replaced by licenses.md. */
 const BUNDLED_LICENSES = ".vite/license.json";
+/** The SDK's preview service worker, served as /preview-sw.js (unkernel:preview-sw). */
+const PREVIEW_SW = path.join(import.meta.dirname, "../js/web/preview-sw.js");
 
 /** A package in Vite's build.license list. */
 type BundledPackage = { name: string; version: string; identifier?: string; text?: string };
@@ -229,6 +232,25 @@ export default defineConfig({
 			},
 		},
 		{
+			// /preview-sw.js, the SDK's preview service worker (js/web/preview-sw.js),
+			// which public/vm-sw.js imports: the dev server's, and a build's.
+			name: "unkernel:preview-sw",
+			configureServer(server) {
+				server.middlewares.use((req, res, next) => {
+					if ((req.url ?? "").split("?")[0] !== "/preview-sw.js") return next();
+					readFile(PREVIEW_SW, "utf8").then((js) => {
+						res.setHeader("content-type", "text/javascript; charset=utf-8");
+						res.setHeader("cache-control", "no-cache");
+						res.end(js);
+					}, next);
+				});
+			},
+			async generateBundle() {
+				if (this.environment.name !== "client") return;
+				this.emitFile({ type: "asset", fileName: "preview-sw.js", source: await readFile(PREVIEW_SW, "utf8") });
+			},
+		},
+		{
 			// /licenses.md (licenses() below): the dev server's, and a build's
 			// in place of Vite's JSON list of the client's bundled packages.
 			name: "unkernel:licenses",
@@ -284,9 +306,11 @@ export default defineConfig({
 						"cross-origin-embedder-policy": "require-corp",
 					},
 				},
-				// Checked for updates on every load (src/sw.ts); not cached by the CDN.
+				// Checked for updates on every load (servePreview()) and hourly (src/sw.ts); not cached by the CDN.
 				"/vm-sw.js": { headers: { "cache-control": "no-cache" } },
-				// The preview's WebSocket shim, which vm-sw.js puts into guest pages: in step with the worker.
+				// The SDK's preview worker, which vm-sw.js imports: in step with it.
+				"/preview-sw.js": { headers: { "cache-control": "no-cache" } },
+				// The WebSocket shim of workers from before the SDK's (public/vm-ws.js says until when).
 				"/vm-ws.js": { headers: { "cache-control": "no-cache" } },
 				// The images, loadable by the cross-origin-isolated page. Their
 				// Cache-Control comes from server/range.ts on Node, and on Vercel from

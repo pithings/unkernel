@@ -49,7 +49,9 @@ parts that are easy to get wrong.
   instead of a failure where it is missing; the web entry finds it with
   `new URL("./kwvk-naga.wasm", import.meta.url)` and imports the renderer
   (`vk-host.ts`, `vk-shader.ts`) dynamically, so they are chunks of their
-  own that only `createKernel({ vk })` loads.
+  own that only `createKernel({ vk })` loads. The guest preview's service
+  worker, `js/web/preview-sw.js`, goes along as `dist/preview-sw.js`
+  (export `unkernel/preview-sw.js`; Guest preview, below).
 - The build checks that `dist/web.mjs` reaches no Node built-in, that
   each entry (not a shared chunk) computes
   `new URL("./unkernel.wasm", import.meta.url)`, and that `dist/node.mjs`
@@ -2430,6 +2432,112 @@ parts that are easy to get wrong.
   sent as given and the Response's `headers` is replaced by a plain
   `Headers`. A Request passed as `input` has already lost them, and a
   `clone()` of the Response loses `Set-Cookie`. `res.url` is empty.
+
+## Guest preview (`js/web/preview.ts`, `preview-sw.js`)
+
+`servePreview(vm, { serviceWorker, scope })` shows the guest's web servers
+in the embedder's page, in iframes or tabs, at
+`<scope><id>/<port>/<path>`; the page (web.md, Guest preview) is one
+embedder. `preview-sw.js` is a plain script outside the TypeScript build
+(`dist/preview-sw.js`, export `unkernel/preview-sw.js`) that the embedder
+serves from its own origin: service workers cannot come from blob: or
+data: URLs. `scope` defaults to `vm/` next to the script (a given one
+resolves against the page, as `register()` does) and must not contain the
+page; the worker takes its prefix from its registration's scope, and
+another worker may `importScripts()` it (the page's `vm-sw.js` does): a
+function around its code keeps its names out of that worker's. The
+update check compares imported scripts byte for byte too (Service Workers,
+Update algorithm; `updateViaCache: "none"` fetches them past the HTTP
+cache), so a new `preview-sw.js` alone updates the importing worker. The id
+is random per call, so several kernels and tabs coexist.
+`test/preview.test.ts` (`pnpm test:preview`) runs the worker, the page side
+and the shim in Node against a local server; `node test/preview-check.mjs`
+does the same in headless Chromium.
+
+- Relay: stateless, because browsers stop idle service workers. For each
+  request the worker posts `{t: "kw-vm-fetch", vmId, port, method, path,
+  headers, body}` (path includes the query, body is an ArrayBuffer or null)
+  with a MessagePort of its own to every window client that is not under
+  the scope (`clients.matchAll({type: "window", includeUncontrolled:
+  true})`). The page whose id matches answers `accept` at once, and others
+  ignore the message. Then come `head` (status, statusText, headers),
+  `chunk` messages (transferred ArrayBuffers), and then `end`, or `error`
+  (an HTTP status before `head`). The worker sends `more` when its body
+  stream pulls and `cancel` when the stream is cancelled. The page may send
+  4 chunks ahead of `more`. Transferable streams are not used, because
+  Safari lacks them. With no `accept` within 5 s the worker answers 502
+  with a short text. If the guest sends no head within 60 s after the
+  accept, it answers 504. `<scope><id>/<port>` without the slash gets a 308
+  to the slash.
+- Page side: `servePreview()` registers the worker, looks for a new script
+  (`update()`, so that no older worker answers a preview) and resolves
+  `ready()` once a worker of that script is active (not
+  `navigator.serviceWorker.ready`, which never resolves: the scope does not
+  control the page). Requests go to
+  `vm.fetch("http://localhost:<port><path>", {method, headers, body,
+  redirect: "manual", signal})` (HTTP into the guest, above). It needs only
+  `fetch()` and `connect()` (`PreviewGuest`), plus `exited` if there is
+  one: once it resolves, requests get 503 and the sockets end. At most 8
+  relayed requests run at once per preview and the rest queue, because each
+  guest connection forks a server process. Request headers lose hop-by-hop
+  ones and `host`/`content-length`. `accept-encoding` is `identity`,
+  because the browser does not decode a synthesized response. An
+  `Origin` becomes `http://localhost:<port>`, so CSRF checks see the guest's
+  own origin; Chromium shows the worker one on a form POST's navigation, not
+  on a subresource `fetch()`. `close()` stops answering, ends the relayed
+  responses (an error to the worker) and the sockets, closes the channel and
+  releases the page's lock.
+- Response headers: the worker drops hop-by-hop headers, the guest's own
+  COOP/COEP/CORP, and Set-Cookie (a synthesized response cannot set
+  cookies). It adds `Cross-Origin-Embedder-Policy: require-corp` and
+  `Cross-Origin-Resource-Policy: same-origin`. A document in a
+  cross-origin isolated page's iframe needs a COEP. `credentialless` would
+  also let a guest page's CDN assets load in Chrome and Firefox, but Safari
+  does not implement it and would block the iframe. With require-corp a
+  guest page's cross-origin subresources load only if they send CORP or
+  CORS. A redirect to `/x` or to `http://localhost:<port>/x` is rewritten
+  under the prefix.
+- Root-relative URLs: a preview document's own requests outside the scope
+  (`/style.css`, Vite's `/@vite/client`) reach the worker too, since it
+  controls that document. It relays them to the document's port
+  (`clients.get(clientId)` names it). Navigations outside the scope (a
+  link to `/about`) do not reach it: they go to the server, and
+  `previewEscape(scope)` (an absolute path: relative to the escaped page
+  it would mean another one) gives the embedder the way back under the prefix
+  (from the iframe's `data-kw-preview`, else the referrer).
+- WebSockets never reach a service worker. The worker puts `<script
+  src="<its script URL>?unkernel-ws=<id>/<port>">` into each relayed
+  navigation answered with HTML (2xx, not 206, no `content-encoding`), right
+  after the doctype (else at the start, after a BOM), drops its
+  `content-length`, and copies a `'nonce-…'` from the guest's CSP header
+  (its `script-src-elem`, else `script-src`, else `default-src`) onto the
+  tag. It answers that URL itself with `previewShim()`, a function
+  in the same file that never runs in the worker (it must not use anything
+  outside itself), so the shim is always the worker's version. It replaces
+  `window.WebSocket`. URLs reaching the guest are `ws://localhost:<port>`
+  (or 127.0.0.1), this origin's `<scope><id>/<port>/…`, and other
+  same-origin paths, which go to the document's port. Other URLs get the
+  browser's own WebSocket (`instanceof` holds for both). The shim talks to
+  the page over the BroadcastChannel `kw-vm-<id>` (message format above
+  `previewShim()`). Each socket is `websocketOver()` (`js/core/ws.ts`, RFC
+  6455 over `vm.connect()`, no extensions) with `origin` set to
+  `http://localhost:<port>`. At most 32 sockets are open at once per
+  preview, apart from the 8 relayed requests. The guest's messages go out
+  16 ahead of the document's acks, so a slow document holds the guest back.
+  Web Locks tell each side when the other is gone: the document holds
+  `kw-ws-<id>` while a socket lives, the page holds `kw-vm-<id>` until
+  `close()`. A page that does not take a socket within 5 s fails it:
+  `error`, then `close` 1006.
+- Limits: same-origin and trusted content only, since the guest's pages can
+  script the embedding page. A sandbox without `allow-same-origin` would
+  take the iframe out of the worker's control. A client-side router sees
+  the `<scope><id>/<port>` prefix in `location`. WebSockets opened in
+  workers, `about:blank` or `srcdoc` frames, or pages whose CSP (a `<meta>`
+  one, or a header without a nonce or `'self'`) blocks the shim do not
+  reach the guest. Cookies are not set. A tab on a preview URL works only
+  while the page that owns the id stays open. There is no back-pressure
+  beyond the 4 chunks ahead plus one per pull. A long stream may be cut
+  when the browser stops a worker whose event runs for minutes.
 
 ## Network (`js/core/net.ts`, `net-wisp.ts`, `js/node/net.ts`)
 
