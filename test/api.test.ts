@@ -2833,6 +2833,12 @@ console.log(r.stdout + r.stderr);
 			assert.deepEqual(await parked(1020, () => k.vm.exec("hello")), { stdout: "hi\n", stderr: "", exitCode: 0, signal: null });
 			assert.equal(calls, 1);
 		});
+
+		test("mount()", async () => {
+			const m = await parked(564, () => k.vm.mount("/mnt/m", new MemoryFs({ "m.txt": "memory\n" })));
+			assert.equal((await k.vm.exec("cat", ["/mnt/m/m.txt"])).stdout, "memory\n");
+			await m.unmount();
+		});
 	});
 
 	// A distro root (guest/distro/alpine, the kw layer of guest/base/rootfs on top): what only a full userland has.
