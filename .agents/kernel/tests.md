@@ -96,7 +96,8 @@ What it covers beyond syscalls:
   and `getcpu` (put_user) on words another CPU stores to must never see or
   leave a torn value, and both fault an untouched page in, fail with EFAULT
   on a page they may not access, and `getcpu` writes a word across two
-  pages.
+  pages. `read()` of `/dev/mem` (the nofault accessors) must reach the last
+  byte of RAM.
 - `config:` checks options (config.md); `input handlers` that no input
   handler besides evdev and sysrq is registered.
 - `smp:` (more than one CPU): three threads count to 900000 through atomic

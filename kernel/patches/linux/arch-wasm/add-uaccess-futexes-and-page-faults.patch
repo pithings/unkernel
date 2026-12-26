@@ -12,13 +12,16 @@ store, single-copy atomic on a shared memory as memcpy's memory.copy is
 not. Futex operations are atomic instructions on the user word where the
 build has them.
 
+The nofault kernel accessors check against the size of the linear memory
+first: an access past its end would trap the whole instance.
+
 Co-developed-by: Joel Severin <joel.severin@icemanor.se>
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
  arch/wasm/include/asm/futex.h   |  70 ++++++
- arch/wasm/include/asm/uaccess.h | 108 +++++++++
+ arch/wasm/include/asm/uaccess.h | 118 ++++++++++
  arch/wasm/mm/fault.c            | 394 ++++++++++++++++++++++++++++++++
- 3 files changed, 572 insertions(+)
+ 3 files changed, 582 insertions(+)
  create mode 100644 arch/wasm/include/asm/futex.h
  create mode 100644 arch/wasm/include/asm/uaccess.h
  create mode 100644 arch/wasm/mm/fault.c
@@ -102,7 +105,7 @@ diff --git a/arch/wasm/include/asm/uaccess.h b/arch/wasm/include/asm/uaccess.h
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/include/asm/uaccess.h
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,118 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _ASM_WASM_UACCESS_H
@@ -194,18 +197,28 @@ new file mode 100644
 +}
 +#define __put_user_fn(sz, u, k)	__put_user_fn(sz, u, k)
 +
++/*
++ * An access past the end of the linear memory traps the whole instance, so
++ * these check for it and fail where another architecture's would fault. There
++ * is no lower bound: low addresses do not trap, and the kernel's data may
++ * start in the first page.
++ */
++#define __kernel_nofault_ok(p, size)					\
++	((unsigned long)(p) <=						\
++	 __builtin_wasm_memory_size(0) * 65536UL - (size))
++
 +#define __get_kernel_nofault(dst, src, type, err_label)			\
 +do {									\
-+	*((type *)dst) = get_unaligned((type *)(src));			\
-+	if (0) /* make sure the label looks used to the compiler */	\
++	if (!__kernel_nofault_ok(src, sizeof(type)))			\
 +		goto err_label;						\
++	*((type *)dst) = get_unaligned((type *)(src));			\
 +} while (0)
 +
 +#define __put_kernel_nofault(dst, src, type, err_label)			\
 +do {									\
-+	put_unaligned(*((type *)src), (type *)(dst));			\
-+	if (0) /* make sure the label looks used to the compiler */	\
++	if (!__kernel_nofault_ok(dst, sizeof(type)))			\
 +		goto err_label;						\
++	put_unaligned(*((type *)src), (type *)(dst));			\
 +} while (0)
 +
 +#include <asm-generic/uaccess.h>

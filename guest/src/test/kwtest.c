@@ -4273,6 +4273,39 @@ static const char *chrdev_node(const char *dev, const char *tmp, unsigned int ma
 }
 
 /*
+ * The kernel's nofault accessors (__get_kernel_nofault(), asm/uaccess.h)
+ * refuse an access past the end of the linear memory, where RAM ends too.
+ * read() of /dev/mem goes through them: the last page of RAM must still be
+ * readable to its last byte. No read() gets past the end (mem.c checks the
+ * range first), so this covers the limit from below only.
+ */
+static void nofault_checks(void)
+{
+	static char pg[4096];
+	int made, fd;
+	const char *node = chrdev_node("/dev/mem", "/tmp/.kwtest-mem", 1, 1, &made);
+	unsigned long lo = 0, hi = 1UL << 20;	/* pages: RAM is below 4 GiB */
+	ssize_t n = -1;
+
+	fd = node ? open(node, O_RDONLY) : -1;
+	if (made)
+		unlink(node);
+	while (fd >= 0 && lo < hi) {	/* lo: the pages that read() takes */
+		unsigned long mid = (lo + hi) / 2;
+
+		if (pread(fd, pg, 1, mid * 4096) == 1)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	if (fd >= 0 && lo)
+		n = pread(fd, pg, 4096, (lo - 1) * 4096);
+	CHECK(n == 4096, "uaccess: nofault read of the last page of RAM (/dev/mem, %lu pages): %zd", lo, n);
+	if (fd >= 0)
+		close(fd);
+}
+
+/*
  * The ALSA timer device (SND_PCM_TIMER, which selects SND_TIMER), with or
  * without a sound card: /dev/snd/timer (116:33; chrdev_node) answers its
  * protocol version. alsa-lib's dmix waits on the PCM timer of the card it
@@ -8114,6 +8147,7 @@ int main(int argc, char **argv)
 	ptrace_checks();
 	net_config_checks();
 	uaccess_checks();
+	nofault_checks();
 	vaspace_checks();
 	input_handler_checks();
 	sound_timer_checks();
