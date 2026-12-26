@@ -137,4 +137,15 @@ package its JavaScript and CSS bundle, with the package's license text:
 among them [wland](https://github.com/pithings/wland) (MPL-2.0 AND MIT;
 source in that repository and its npm package),
 [wterm](https://wterm.dev/) (Apache-2.0), React (MIT) and the Geist fonts
-(SIL Open Font License 1.1).
+(SIL Open Font License 1.1). The terminals' emulation core,
+`@wterm/ghostty` (Apache-2.0), bundles a WebAssembly module
+(`ghostty-vt.wasm`) built from:
+
+- **libghostty-vt**, the terminal emulation of
+  [Ghostty](https://github.com/ghostty-org/ghostty) 1.3.1, MIT: Copyright
+  (c) 2024 Mitchell Hashimoto, Ghostty contributors. Under the MIT notice
+  in [the guest GL renderer](THIRD-PARTY.md#the-guest-gl-renderer-virglmjs-virglwasm)'s
+  section.
+- **Wuffs** (its PNG decoder, for terminal images), Apache-2.0: Copyright
+  2017 The Wuffs Authors (<https://github.com/google/wuffs>; the license's
+  text: <https://www.apache.org/licenses/LICENSE-2.0>).
