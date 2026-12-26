@@ -2798,6 +2798,43 @@ console.log(r.stdout + r.stderr);
 			(e: Error) => e instanceof sdk.CommandError && e.code === "ENODEV");
 	});
 
+	// Every snapshot parks the guest's tasks, which ends a vsock connect() with EINTR (guest/src/kwconnect.h).
+	describe("a guest tool parked while it connects to the host connects again, one kernel", { concurrency: 1, skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, () => {
+		let calls = 0;
+		const k = sharedKernel(() => ({ log: () => {}, commands: { hello: () => { calls++; return "hi\n"; } } }));
+		/**
+		 * run() with the guest parked every 20 ms. The first REQUEST to `port` is held until the guest, interrupted, sends
+		 * another; then the host gets both, first the one the guest gave up.
+		 */
+		const parked = async <T>(port: number, run: () => Promise<T>): Promise<T> => {
+			assert.ok(k.vm instanceof sdk.KernelInstance);
+			const dev = k.vm.kernel.vsock, onPacket = dev.onPacket!;
+			const held: Uint8Array[] = [];
+			dev.onPacket = (pkt) => {
+				const h = sdk.decodeVsockHeader(pkt);
+				if (h.op !== 1 /* REQUEST */ || h.dstPort !== port) return onPacket(pkt);
+				if (held.push(pkt) < 2) return;
+				dev.onPacket = onPacket;
+				for (const p of held) onPacket(p);
+			};
+			const parks = k.vm.exec("sh", ["-c", "rm -f /tmp/enough; while [ ! -e /tmp/enough ]; do echo 1 > /proc/kwpark; usleep 20000; done"]);
+			try {
+				const r = await run();
+				assert.equal(held.length, 2, "interrupted, then asked again");
+				return r;
+			} finally {
+				dev.onPacket = onPacket;
+				await k.vm.exec("touch", ["/tmp/enough"]);
+				await parks;
+			}
+		};
+
+		test("a host command: it runs, and once", async () => {
+			assert.deepEqual(await parked(1020, () => k.vm.exec("hello")), { stdout: "hi\n", stderr: "", exitCode: 0, signal: null });
+			assert.equal(calls, 1);
+		});
+	});
+
 	// A distro root (guest/distro/alpine, the kw layer of guest/base/rootfs on top): what only a full userland has.
 	describe("Alpine, one kernel", { concurrency: 1, skip: noAlpine || (!kernelHasVsock && "the kernel under test has no kwvsock") }, () => {
 		const alpLog: string[] = [];
