@@ -237,14 +237,6 @@ export class WasiHost {
 		return this.u8Cache!;
 	}
 
-	/** [ptr, len] pairs of an iovec array. */
-	iovecs(iovs: number, n: number): Array<[number, number]> {
-		const dv = this.dv();
-		const out: Array<[number, number]> = [];
-		for (let i = 0; i < n; i++) out.push([dv.getUint32(iovs + 8 * i, true), dv.getUint32(iovs + 8 * i + 4, true)]);
-		return out;
-	}
-
 	/** Bytes of console input queued in the kernel object. */
 	stdinQueued(): number {
 		const k = this.k;
