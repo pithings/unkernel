@@ -287,10 +287,11 @@ that the engine lays them out of the hot path: V8 reads the section from
 `--experimental-wasm-branch-hinting`), and an engine that does not know it
 skips it. A module within about 2% of the emit buffer has no room for the
 section and goes without.
-A shared TLB hit establishes translation,
-not ISA-specific address validity: the optional `memoryNeedsCheck` hook
-can require handback even on a hit. x86 uses it to validate high addresses
-that an A64 task could have cached without x86's canonical-address rules.
+A shared TLB hit establishes translation, not ISA-specific address
+validity: A64 code may use addresses from 2^47 on, which are not canonical
+on x86. A data-TLB fill of one is noted (`high_fill`), and an x86 run
+begins by flushing such TLBs and fills no such address (`beginLowRun`), so
+x86 code compiled for a hit does not check the address again.
 A self-loop becomes a wasm `loop` that
 polls `*irqp` and checks `jl` at each back edge. The result is `(jl_left
 << 8) | code`: 0..63 = handed back before op k, 64..127 = done

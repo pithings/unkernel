@@ -120,7 +120,7 @@ const decoder = new TextDecoder();
 /**
  * The number of hints in a module's `metadata.code.branch_hint` section (0 without one). kwemu hints the data-TLB miss
  * arms of function 0 as unlikely: the one section must lie before the code section, and every hint must be an `if`
- * behind an `i64.ne` (x86: behind the `i32.or` that adds its address check) in that function's code, in ascending
+ * behind an `i64.ne` in that function's code, in ascending
  * order. An engine drops a malformed section silently, so this throws instead.
  */
 export function branchHints(bytes) {
@@ -160,8 +160,8 @@ export function branchHints(bytes) {
       }
       let last = at - body - 1;
       for (const offset of hints ?? []) {
-        if (offset <= last || offset >= bodySize || bytes[body + offset] !== 0x04 || (bytes[body + offset - 1] !== 0x52 && bytes[body + offset - 1] !== 0x72))
-          throw new Error(`the branch hint at ${offset} is out of order or not at an if behind an i64.ne or i32.or`);
+        if (offset <= last || offset >= bodySize || bytes[body + offset] !== 0x04 || bytes[body + offset - 1] !== 0x52)
+          throw new Error(`the branch hint at ${offset} is out of order or not at an if behind an i64.ne`);
         last = offset;
       }
     }

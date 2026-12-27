@@ -536,7 +536,14 @@ const Priv = extern struct {
     xs: XShared,
     /// IA32_TSC_AUX (kw_x64_set_tsc_aux): what RDTSCP returns in ECX. After
     /// the fields compiled code reaches, so it moves none of them.
-    tsc_aux: u64,
+    tsc_aux: u32,
+    /// The data TLBs may hold a translation at or above 2^47: A64's user
+    /// addresses have 48 bits, x86's lower half 47. x86 code compiled for a
+    /// TLB hit does not look at the address again, so an x86 run starts
+    /// without any (`beginLowRun`) and fills none (`low_only`).
+    high_fill: bool,
+    /// Set while an x86 run has the CPU.
+    low_only: bool,
     /// The JIT's emission state while it emits a module (-Dkwemu-jit; empty
     /// otherwise): off the kernel stack. Stays the last field.
     emit: jc.EmitArea,
@@ -716,7 +723,20 @@ pub const Cpu = extern struct {
 
     // ---- TLB ------------------------------------------------------------------
 
+    /// An x86 run begins: from here to `endLowRun` a data-TLB hit implies an
+    /// address below 2^47. An address space belongs to one ISA and
+    /// `kw_set_pgd` flushes, so this flush is for a host that mixes them.
+    pub fn beginLowRun(self: *Cpu) void {
+        if (self.priv.high_fill) self.flushAll();
+        self.priv.low_only = true;
+    }
+
+    pub fn endLowRun(self: *Cpu) void {
+        self.priv.low_only = false;
+    }
+
     pub fn flushAll(self: *Cpu) void {
+        self.priv.high_fill = false;
         if (x64_multi_cpu) self.xsFlushAll();
         const d = &self.priv.dlog;
         if (d.n <= dlog_len) {
@@ -909,7 +929,10 @@ pub const Cpu = extern struct {
         }
         // User addresses are the whole 48 bits the four levels index (as
         // arm64's TTBR0 with 48-bit VAs): no sign-extended upper half.
-        if (va >> 48 != 0) return self.fault(va, access);
+        if (va >> 47 != 0) {
+            if (va >> 48 != 0 or self.priv.low_only) return self.fault(va, access);
+            self.priv.high_fill = true;
+        }
         var table = self.pgd;
         var level: u6 = 3;
         const pte: u64 = while (true) : (level -= 1) {
@@ -1325,7 +1348,7 @@ pub const Cpu = extern struct {
         self.priv.tsc_aux = v;
     }
     pub inline fn x64TscAux(self: *const Cpu) u32 {
-        return @truncate(self.priv.tsc_aux);
+        return self.priv.tsc_aux;
     }
 
     /// A write-TLB fill of host address `host` while x86 code is valid on

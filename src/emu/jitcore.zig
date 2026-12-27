@@ -2100,16 +2100,6 @@ pub fn Jit(comptime I: type) type {
                 e.tlbHost(tlb_off);
             }
 
-            /// After the tag comparison: an ISA whose addresses need more than a
-            /// TLB hit to be valid (another ISA may have filled the entry) adds
-            /// its own reason to miss (`I.memoryNeedsCheck`, an i32).
-            fn isaMiss(e: *Emit) void {
-                if (@hasDecl(I, "memoryNeedsCheck")) {
-                    I.memoryNeedsCheck(e);
-                    e.op(W.i32_or);
-                }
-            }
-
             /// Opens the `if` of `tlbCheck`'s miss.
             fn tlbMiss(e: *Emit, tlb_off: u64, size: u64) void {
                 e.tlbTag(tlb_off);
@@ -2121,7 +2111,6 @@ pub fn Jit(comptime I: type) type {
                 e.k64(12);
                 e.op(W.i64_shr_u);
                 e.op(W.i64_ne);
-                isaMiss(e);
                 e.hintUnlikely();
                 e.open(W.@"if", W.void_t);
             }
@@ -2165,7 +2154,6 @@ pub fn Jit(comptime I: type) type {
                 e.k64(12);
                 e.op(W.i64_shr_u);
                 e.op(W.i64_ne);
-                isaMiss(e);
                 e.hintUnlikely();
                 e.open(W.@"if", if (e.mem32) W.i32_t else W.i64_t);
                 e.get(l_x);
@@ -2199,7 +2187,6 @@ pub fn Jit(comptime I: type) type {
                 e.k64(12);
                 e.op(W.i64_shr_u);
                 e.op(W.i64_ne);
-                isaMiss(e);
             }
 
             /// Self-loop back edge: stop (pc = block start, done) when `I.poll`

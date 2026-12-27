@@ -30,17 +30,6 @@ pub const Emit = C.Emit;
 /// The block cache's x86 sets (kwemu.zig `blockSetFor`).
 pub const x86_blocks = true;
 
-/// A shared MMU TLB hit may have been filled by A64 for an address that
-/// x86 cannot use. Require x86 validation above the low canonical half.
-/// The MMU currently maps only the low 48 bits; canonical negative x86
-/// addresses also hand back and retain their normal page-fault behavior.
-pub fn memoryNeedsCheck(e: *Emit) void {
-    e.get(cm.l_va);
-    e.k64(47);
-    e.op(W.i64_shr_u);
-    e.op(W.i32_wrap);
-}
-
 pub const Use = struct {
     read: u16 = 0,
     write: u16 = 0,
