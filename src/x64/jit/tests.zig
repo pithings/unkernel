@@ -7030,7 +7030,7 @@ test "x64 jit: regression for opposite signs in FCOM and FCOMI" {
     }
 }
 
-test "x64: an access into a faulting page reports its first byte there" {
+test "x64 jit: an access into a faulting page reports its first byte there" {
     // Physical CPU oracle: a user program's si_addr on a Ryzen 9 9950X3D, 2026-12-26.
     const forms = [_]struct { []const u8, u64 }{
         .{ &.{ 0x0f, 0x11, 0x03 }, 16 }, // movups [rbx], xmm0
@@ -7060,4 +7060,59 @@ test "x64: an access into a faulting page reports its first byte there" {
             }
         }
     }
+}
+
+test "x64 jit: PUSHA and POPA fault as eight accesses" {
+    // Physical CPU oracle: an i386 program's si_addr, registers and memory on
+    // a Ryzen 9 9950X3D, 2026-12-27 (fault-audit32.c has the same cases).
+    const boundary: u64 = 0x21000;
+    const Case = struct { bytes: []const u8, step: u64, push: bool };
+    for ([_]Case{
+        .{ .bytes = &.{0x60}, .step = 4, .push = true }, // pushad
+        .{ .bytes = &.{ 0x66, 0x60 }, .step = 2, .push = true }, // pushaw
+        .{ .bytes = &.{0x61}, .step = 4, .push = false }, // popad
+        .{ .bytes = &.{ 0x66, 0x61 }, .step = 2, .push = false }, // popaw
+    }) |case| for ([_]bool{ false, true }) |high| for (1..8 * case.step) |below| {
+        const frame = boundary - below;
+        // The slot that faults first, and the first byte of it in the bad page.
+        var slot: u64 = if (case.push) 7 else 0;
+        while (if (high) frame + (slot + 1) * case.step <= boundary else frame + slot * case.step >= boundary) {
+            if (case.push) slot -= 1 else slot += 1;
+        }
+        const at = frame + slot * case.step;
+        const want = if (high) @max(at, boundary) else at;
+        const sp = if (case.push) frame + 8 * case.step else frame;
+
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, true), try Machine.init(t.allocator, true) };
+        defer for (&ms) |*m| m.deinit();
+        var before: Regs = undefined;
+        for (&ms) |*m| {
+            m.code(0x10000, case.bytes);
+            m.regs.rip = 0x10000;
+            for (0..8) |i| m.regs.gpr[i] = 0x01010101 * (i + 1);
+            m.regs.gpr[state.RSP] = sp;
+            before = m.regs;
+            const bad: u64 = if (case.push) PTE_R else 0;
+            @memset(m.mapPage(0x20000, if (high) PTE_R | PTE_W else bad), 0xa5);
+            @memset(m.mapPage(boundary, if (high) bad else PTE_R | PTE_W), 0xa5);
+        }
+        try expectEqMachines(&ms[0], &ms[1], ms[0].run(100), ms[1].runRef(100));
+        for (&ms) |*m| {
+            try t.expectEqual(@as(u32, kw.KW_EV_FAULT), m.cpu.ev.kind);
+            try t.expectEqual(want, m.cpu.ev.addr);
+            try t.expectEqual(@as(u64, 0x10000), m.regs.rip);
+            var gpr = before.gpr;
+            if (!case.push) for (0..slot) |i| if (i != 3) {
+                const mask: u64 = (@as(u64, 1) << @intCast(8 * case.step)) - 1;
+                gpr[7 - i] = (gpr[7 - i] & ~mask) | (0xa5a5a5a5 & mask);
+            };
+            try t.expectEqualSlices(u64, &gpr, &m.regs.gpr);
+            for ([_]u64{ 0x20000, boundary }) |page| for (m.mapPage(page, 0), page..) |b, va| {
+                const pushed = case.push and va >= at + case.step and va < sp;
+                const reg = 7 -% (va -% frame) / case.step;
+                const v = if (pushed) before.gpr[@intCast(reg)] >> @intCast(8 * ((va - frame) % case.step)) else 0xa5;
+                try t.expectEqual(@as(u8, @truncate(v)), b);
+            };
+        }
+    };
 }

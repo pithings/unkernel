@@ -64,7 +64,7 @@ Two encoding inventories (test/x64-tools/README.md):
   JIT unit tests, including no state, memory or retirement change on #UD.
 
 Kernel side: `node test/x64-kernel-audit.mjs` boots kwtest-x86_64,
-abitest-x86_64, fault-audit, rng-audit, an SMP atomic audit (`x86-atomic.c`)
+abitest-x86_64, fault-audit, fault-audit32 (i386), rng-audit, an SMP atomic audit (`x86-atomic.c`)
 and mixed arm64/x86-64 exec (`x86-mixed.c`) on UP (memory32 and memory64,
 JIT on and off) and SMP (2 and 4 CPUs) kernels, plus each ISA's kwtest SMP
 subset 5 times on 2 and 4 CPUs (`KWEMU_KERNEL_REPEATS`), comparing the
@@ -127,7 +127,9 @@ the expected output.
   32-bit code, x87 pointers without a pending exception), and so does
   `fault-audit` in `x64-kernel-audit.mjs` (#AC for misaligned
   unaligned-form SSE and AVX accesses, SYSEXIT in long mode, UD0 without
-  a ModRM byte).
+  a ModRM byte) and `fault-audit32` (SYSCALL, SYSRET and SYSEXIT).
+- PUSHA and POPA fault as the measured AMD CPU does: the slots before the
+  faulting one stay pushed or loaded, ESP unchanged. Not checked on Intel's.
 - The checks run on an x86 host: x86's TSO on an arm64 host (with the SMP
   kernel) and all unaligned atomic interactions are not established.
 - Browsers: only `test/i386/browser.mjs` (Chromium, i386 checks); no

@@ -1408,8 +1408,9 @@ pub fn execPushaPopa(s: c.St, insn: d.Insn) c.Error!c.Exit {
     if (insn.op == 0x60) {
         const start = c.segmentAddress(s, 3, c.maskVa(s.r, sp -% 8 * step));
         try c.checkSegmentAccess(s, start, 8 * step, true);
-        try s.m.probe(start, .write);
-        try s.m.probe(c.maskVa(s.r, start +% (8 * step - 1)), .write);
+        // Eight pushes, EAX's first at the highest address. As on hardware,
+        // a page fault in one leaves the earlier ones in memory, and ESP as
+        // it was.
         const orig_sp = sp;
         for (0..8) |i| {
             sp -%= step;
@@ -1418,14 +1419,12 @@ pub fn execPushaPopa(s: c.St, insn: d.Insn) c.Error!c.Exit {
         }
         c.setGpr(s.r, c.RSP, 32, false, sp);
     } else {
-        var vals: [8]u64 = undefined;
+        // Eight pops, EDI's first: a page fault leaves the registers before
+        // it loaded, and ESP as it was.
         for (0..8) |idx| {
-            const r_i = 7 - idx;
-            vals[r_i] = if (sz == 16) try c.readMem(s, u16, c.segmentAddress(s, 3, sp)) else try c.readMem(s, u32, c.segmentAddress(s, 3, sp));
+            const v: u64 = if (sz == 16) try c.readMem(s, u16, c.segmentAddress(s, 3, sp)) else try c.readMem(s, u32, c.segmentAddress(s, 3, sp));
+            if (idx != 3) c.setGpr(s.r, @intCast(7 - idx), sz, false, v);
             sp +%= step;
-        }
-        for (0..8) |i| {
-            if (i != 4) c.setGpr(s.r, @intCast(i), sz, false, vals[i]);
         }
         c.setGpr(s.r, c.RSP, 32, false, sp);
     }

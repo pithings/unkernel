@@ -6,11 +6,13 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <ucontext.h>
+#include <string.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 static sigjmp_buf restart;
 static volatile int signo,code;
-static volatile uint32_t pc,vector,error,addr;
+static volatile uint32_t pc,vector,error,addr,gprs[8];
 static const int32_t bounds[2]={-2,2};
 static uint16_t test_selector;
 static uint8_t segment_data[512];
@@ -20,6 +22,7 @@ static void handler(int sig,siginfo_t *si,void *ctx) {
     __asm__ volatile("xorl %%eax,%%eax; movw %%ax,%%fs" : : : "eax");
     const ucontext_t *uc=ctx;signo=sig;code=si->si_code;addr=(uintptr_t)si->si_addr;
     pc=uc->uc_mcontext.gregs[REG_EIP];vector=uc->uc_mcontext.gregs[REG_TRAPNO];error=uc->uc_mcontext.gregs[REG_ERR];
+    for(int i=0;i<8;i++)gprs[i]=uc->uc_mcontext.gregs[REG_EDI+i];
     siglongjmp(restart,1);
 }
 #define OP(name,asmcode) __attribute__((noinline)) static void name(void){__asm__ volatile(asmcode : : "m"(bounds) : "eax","cc","memory");}
@@ -38,7 +41,43 @@ SEG(segment_expand_ok,256,"movl %%fs:(%%eax),%%eax")
 SEG(segment_expand_bad,255,"movl %%fs:(%%eax),%%eax")
 __attribute__((noinline)) static void segment_null(void){__asm__ volatile("xorl %%eax,%%eax; movw %%ax,%%fs; movl %%fs:(%%eax),%%eax" : : : "eax","memory");}
 __attribute__((noinline)) static void segment_invalid(void){__asm__ volatile("movl $0xffff,%%eax; movw %%ax,%%fs" : : : "eax","memory");}
-int main(void) {
+/* PUSHA and POPA with a frame across two pages, one of them bad. */
+uint32_t frame_sp,saved_sp;
+#define FRAME(name,instruction) __attribute__((noinline)) static void name(void){__asm__ volatile("pushal; movl %%esp,saved_sp; movl frame_sp,%%esp;" \
+    "movl $0x11223344,%%eax; movl $0x21324354,%%ecx; movl $0x31425364,%%edx; movl $0x41526374,%%ebx; movl $0x51627384,%%ebp; movl $0x61728394,%%esi; movl $0x718293a4,%%edi;" \
+    instruction "; movl saved_sp,%%esp; popal" : : : "memory");}
+FRAME(pushad,"pushal") FRAME(pushaw,"pushaw") FRAME(popad,"popal") FRAME(popaw,"popaw")
+static uint32_t hash(uint32_t h,const volatile void *p,unsigned n) {
+    const volatile uint8_t *b=p;while(n--)h=(h^*b++)*16777619u;return h;
+}
+static int frames(void) {
+    static uint8_t stack[65536];
+    stack_t ss={.ss_sp=stack,.ss_size=sizeof(stack)};
+    struct sigaction sa={.sa_sigaction=handler,.sa_flags=SA_SIGINFO|SA_ONSTACK};sigemptyset(&sa.sa_mask);
+    /* A fixed address: the frames hold ESP. */
+    uint8_t *pages=mmap((void *)0x20000000,8192,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0),*mid=pages+4096;
+    if(pages!=(void *)0x20000000||sigaltstack(&ss,0)||sigaction(SIGSEGV,&sa,0))return 1;
+    static const struct{const char*name;void(*fn)(void);unsigned size,push;} ops[]={
+        {"pushad",pushad,32,1},{"pushaw",pushaw,16,1},{"popad",popad,32,0},{"popaw",popaw,16,0},
+    };
+    for(volatile unsigned i=0;i<4;i++)for(volatile unsigned mode=0;mode<4;mode++) {
+        const unsigned high=mode&1,readonly=mode>>1;
+        if(readonly&&!ops[i].push)continue;
+        for(volatile unsigned below=1;below<ops[i].size;below++) {
+            memset(pages,0xa5,8192);
+            frame_sp=(uintptr_t)mid-below+(ops[i].push?ops[i].size:0);
+            if(mprotect(high?mid:pages,4096,readonly?PROT_READ:PROT_NONE))return 1;
+            signo=code=pc=vector=error=addr=0;
+            if(!sigsetjmp(restart,1))ops[i].fn();
+            if(mprotect(pages,8192,PROT_READ|PROT_WRITE))return 1;
+            printf("fault-audit: %s %s-%s below=%u sig=%d code=%d addr=%d err=%u sp=%d regs=%08x memory=%08x\n",ops[i].name,high?"high":"low",readonly?"readonly":"none",below,
+                signo,code,(int)(addr-(uintptr_t)mid),error,(int)(gprs[3]-frame_sp),hash(2166136261u,gprs,sizeof(gprs)),hash(2166136261u,pages,8192));
+        }
+    }
+    return munmap(pages,8192);
+}
+int main(int argc,char **argv) {
+    const int amd=argc>1&&!strcmp(argv[1],"amd");
     struct sigaction sa={.sa_sigaction=handler,.sa_flags=SA_SIGINFO};sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV,&sa,0);sigaction(SIGILL,&sa,0);sigaction(SIGTRAP,&sa,0);sigaction(SIGFPE,&sa,0);sigaction(SIGBUS,&sa,0);
     const struct{const char*name;void(*fn)(void);} cases[]={
@@ -46,6 +85,8 @@ int main(void) {
         {"syscall",syscall32},{"sysret",sysret32},{"sysexit",sysexit32},{"int1",int1},{"int3",int3},{"ud2",ud2},{"hlt",halt},
     };
     for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        /* SYSCALL, SYSRET and SYSEXIT exist in other modes on AMD CPUs. */
+        if(amd&&i>=4&&i<=6)continue;
         signo=code=pc=vector=error=addr=0;
         if(!sigsetjmp(restart,1))cases[i].fn();
         unsigned kind=addr==0?0:addr==pc?1:2;
@@ -69,5 +110,6 @@ int main(void) {
         unsigned kind=addr==0?0:addr==pc?1:2;
         printf("fault-audit: %s sig=%d code=%d addr-kind=%u pc-offset=%u vector=%u err=%u\n",segments[i].name,signo,code,kind,signo?pc-(uintptr_t)segments[i].fn:0,vector,error);
     }
+    if(frames())return 4;
     puts("fault-audit: 0 failure(s)");return 0;
 }
