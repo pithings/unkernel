@@ -70,10 +70,6 @@ pub const EmitExt = struct {
     /// that the locals are stale and memory holds the value (reloaded before
     /// the next op of a family or on any exit).
     stale: Stale = .{},
-    /// mem.zig: the flat segments this member has tested (l_seg bits).
-    seg_known: u8 = 0,
-    /// mem.zig: this member has tested EFLAGS.AC clear.
-    ac_known: bool = false,
     is_compat: bool = false,
     raw_off: u16 = 0,
     alu: alu.Ext = .{},
@@ -407,8 +403,6 @@ fn generic(e: *Emit, o: Op, at: At, raw_off: u16) void {
     callGeneric(e, o, at, raw_off);
     e.set(cm.l_t);
     x87.cwChanged(e);
-    if (eff.other) mem.segmentsChanged(e);
-    if (eff.other or eff.fw) mem.flagsChanged(e);
     e.x.stale.gpr |= eff.gw;
     e.x.stale.v |= eff.vw;
     e.x.stale.other = e.x.stale.other or eff.other;
@@ -444,7 +438,8 @@ pub fn callGeneric(e: *Emit, o: Op, at: At, raw_off: u16) void {
 /// on (0), hand back (1), or leave with the rest of the block refunded: stop
 /// at the next instruction (2), go on at rip (3: a jump, which may chain)
 /// or stop there (4). A stop never chains: `run` must see an interrupt
-/// shadow or a debug change.
+/// shadow, a debug change or an op that ended compiled code's assumptions
+/// (state.Priv.easy_seg).
 pub fn genericResult(e: *Emit, o: Op, at: At, ret: u32) void {
     e.get(ret);
     e.op(W.i64_eqz);

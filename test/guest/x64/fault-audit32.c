@@ -76,6 +76,52 @@ static int frames(void) {
     }
     return munmap(pages,8192);
 }
+/* Hot loops that set EFLAGS.AC or load a segment that is not flat now and
+ * then: the handler repairs the state and returns to the access. */
+static volatile unsigned hot_faults,hot_vectors;
+static uint16_t flat_selector;
+static void hot_handler(int sig,siginfo_t *si,void *ctx) {
+    __asm__ volatile("pushfl; andl $-262145,(%%esp); popfl" : : : "cc","memory");
+    ucontext_t *uc=ctx;(void)sig;(void)si;
+    hot_faults++;hot_vectors|=1u<<uc->uc_mcontext.gregs[REG_TRAPNO];
+    uc->uc_mcontext.gregs[REG_EFL]&=~0x40000;
+    uc->uc_mcontext.gregs[REG_DS]=uc->uc_mcontext.gregs[REG_ES]=flat_selector;
+}
+static uint32_t hot_data[64];
+#define HOT(name,before,insn,after) __attribute__((noinline)) static uint32_t name(uintptr_t at) { \
+    uint32_t sum=0,odd,v; \
+    for(uint32_t i=0;i<150000;i++) { \
+        odd=i%5000==777; \
+        const uint32_t sel=odd?test_selector:flat_selector,fl=odd?0x40202:0x202; \
+        __asm__ volatile(before insn after : "=&r"(v) : "r"(at),"r"(sel),"r"((uint32_t)flat_selector),"r"(fl) : "cc","memory"); \
+        sum=(sum^v)*16777619u+1;hot_data[8]+=v; \
+    } \
+    return sum; \
+}
+HOT(hot_ac,"pushl %4; popfl; ","movl (%1),%0","; pushl $0x202; popfl")
+HOT(hot_ds,"movl %2,%%ds; ","movl (%1),%0","; movl %3,%%ds")
+HOT(hot_es,"movl %2,%%es; ","movl %%es:(%1),%0","; movl %3,%%es")
+static int hot(void) {
+    struct sigaction sa={.sa_sigaction=hot_handler,.sa_flags=SA_SIGINFO};sigemptyset(&sa.sa_mask);
+    if(sigaction(SIGSEGV,&sa,0)||sigaction(SIGBUS,&sa,0))return 1;
+    __asm__("movw %%ds,%0" : "=m"(flat_selector));
+    /* Pages from the address space's start to below hot_data, a base, and a
+     * limit that covers everything. */
+    const struct{const char*name;uint32_t base,limit,flags;} descs[]={
+        {"limited",0,((uintptr_t)hot_data>>12)-1,0x51},{"base",16,0xfffff,0x51},{"flat",0,0xfffff,0x51},{"readonly",0,0xfffff,0x59},
+    };
+    for(unsigned i=0;i<4;i++) {
+        struct user_desc d={test_selector>>3,descs[i].base,descs[i].limit,descs[i].flags};
+        if(syscall(SYS_set_thread_area,&d))return 1;
+        for(unsigned off=0;off<2;off++)for(unsigned k=0;k<3;k++) {
+            for(unsigned j=0;j<64;j++)hot_data[j]=j*0x01020305u+7;
+            hot_faults=hot_vectors=0;
+            const uint32_t sum=(k==0?hot_ac:k==1?hot_ds:hot_es)((uintptr_t)hot_data+off);
+            printf("fault-audit: hot-%s %s+%u sum=%08x faults=%u vectors=%08x\n",k==0?"ac":k==1?"ds":"es",descs[i].name,off,sum,hot_faults,hot_vectors);
+        }
+    }
+    return 0;
+}
 int main(int argc,char **argv) {
     const int amd=argc>1&&!strcmp(argv[1],"amd");
     struct sigaction sa={.sa_sigaction=handler,.sa_flags=SA_SIGINFO};sigemptyset(&sa.sa_mask);
@@ -111,5 +157,6 @@ int main(int argc,char **argv) {
         printf("fault-audit: %s sig=%d code=%d addr-kind=%u pc-offset=%u vector=%u err=%u\n",segments[i].name,signo,code,kind,signo?pc-(uintptr_t)segments[i].fn:0,vector,error);
     }
     if(frames())return 4;
+    if(hot())return 5;
     puts("fault-audit: 0 failure(s)");return 0;
 }

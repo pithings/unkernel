@@ -36,10 +36,8 @@ pub const l_xbase: u32 = l_mem + n_mem;
 pub const l_fsbase: u32 = l_xbase + 16;
 pub const l_u: u32 = l_fsbase + 1;
 pub const n_u = 8;
-/// Compatibility mode: which of DS and SS are flat (mem.zig, flatGuard).
-pub const l_seg: u32 = l_u + n_u;
 /// Host addresses of coalesced TLB checks (mem.zig, planMember).
-pub const l_tlb: u32 = l_seg + 1;
+pub const l_tlb: u32 = l_u + n_u;
 pub const n_tlb = 5;
 /// Host addresses of loop-invariant TLB checks (mem.zig, beginRegion and
 /// loopPreheader).

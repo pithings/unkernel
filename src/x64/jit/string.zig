@@ -148,17 +148,14 @@ fn advance(e: *Emit, f: Form, r: u8) void {
 /// it does not apply.
 fn fast(e: *Emit, f: Form) void {
     e.get(cm.l_rflags);
-    e.k64(state.DF | @as(u64, if (f.step > 1) 0x40000 else 0));
+    e.k64(state.DF);
     e.op(W.i64_and);
     e.op(W.i64_eqz);
     e.op(W.i32_eqz);
     brIf(e, 0);
     if (e.x.is_compat) {
+        // (DS is flat and AC clear: state.Priv.easy_seg)
         jit.mem.flatTest(e, 0);
-        if (!f.store_only) {
-            jit.mem.flatTest(e, 3);
-            e.op(W.i64_and);
-        }
         e.op(W.i64_eqz);
         brIf(e, 0);
     }

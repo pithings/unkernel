@@ -491,7 +491,10 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         var o = first_op;
         var cap = left;
 
-        if (jc.enabled) {
+        // No compiled code while the checks it leaves out are needed
+        // (state.Priv.easy_seg), nor counting towards any.
+        const native = jc.enabled and cpu.priv.x64.easy_seg != 0;
+        if (native) {
             const go = jit.C.ready(cpu, blk);
             if (go == .again) {
                 // As in src/a64/tier.zig: a flush came during the compile, or
@@ -557,7 +560,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         const res = opexec.runOps(o, first_op, raw_base, regs, cpu, blk_va, vpage, blk.ninsn, cap);
         const passes = cap - res.left;
         left -= passes;
-        if (jc.enabled and passes != 0) jc.loopDone(blk, passes);
+        if (native and passes != 0) jc.loopDone(blk, passes);
 
         if (res.next == .done) {
             if (irq) |p| if (p.* != 0 and regs.interrupt_shadow == 0) return stopEvent(cpu, .interrupt, .decoded, blk_va);

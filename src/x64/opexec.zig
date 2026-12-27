@@ -2429,18 +2429,19 @@ pub fn jitGeneric(regs_ptr: u64, cpu_ptr: u64, meta: u64, pc_va: u64) callconv(.
     const h = &cpu.priv.hart;
     const s: c.St = .{ .r = r, .h = h, .m = cpu };
     const next_va = c.maskVa(r, pc_va +% len);
-    defer c.noteEasy(s);
     const ex = d.execInsn(s, insn, next_va) catch {
+        c.noteEasy(s);
         cpu.finishSmc();
         return 1;
     };
+    c.noteEasy(s);
     switch (ex) {
         .next => {
             if (r.interrupt_shadow != 0) {
                 r.rip = next_va;
                 return 4;
             }
-            if (cpu.priv.smc != 0 or cpu.priv.x64.debug_changed) {
+            if (cpu.priv.smc != 0 or cpu.priv.x64.debug_changed or cpu.priv.x64.easy_seg == 0) {
                 cpu.finishSmc();
                 return 2;
             }
@@ -2451,7 +2452,7 @@ pub fn jitGeneric(regs_ptr: u64, cpu_ptr: u64, meta: u64, pc_va: u64) callconv(.
             // A plain jump may chain. A chained SS load is a jump too, and
             // that and a REP's progress owe `run` budget (rep_charge).
             const p = &cpu.priv.x64;
-            return if (p.debug_changed or p.rep_charge != 0 or r.interrupt_shadow != 0) 4 else 3;
+            return if (p.easy_seg == 0 or p.debug_changed or p.rep_charge != 0 or r.interrupt_shadow != 0) 4 else 3;
         },
         .trap => {
             cpu.finishSmc();

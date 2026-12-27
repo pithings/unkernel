@@ -4248,6 +4248,253 @@ test "x64 jit: alignment checking follows AC set or cleared inside compiled code
     };
 }
 
+/// What a loop of `expectChecksFollow` runs between two accesses: a load of
+/// state that the checks of compiled code and of the decoded tier's fast
+/// path assume (state.Priv.easy_seg).
+const CheckLoad = enum { popf, iret, mov_ds, pop_ds, lds, mov_es, les, mov_ss, pop_ss, lss, jmp_far, ret_far, compat_call };
+
+/// The loop reads iteration ESI's selector (u16 at 0x20000, far pointer at
+/// 0x20400) or flags (0x20800) through GS, loads it by `load`, accesses DS,
+/// SS and ES aligned and not, and runs EDI times.
+fn checkLoop(buf: []u8, load: CheckLoad, compat: bool) usize {
+    const base: u32 = 0x10000;
+    var n: usize = 0;
+    // mov eax, gs:[rbp+rsi*4+0x800]; mov dx, gs:[rbp+rsi*2]
+    pushInsn(buf, &n, &.{ 0x65, 0x8b, 0x84, 0xb5, 0x00, 0x08, 0x00, 0x00, 0x65, 0x66, 0x8b, 0x54, 0x75, 0x00 });
+    switch (load) {
+        .popf => pushInsn(buf, &n, &.{ 0x50, 0x9d }),
+        .iret => {
+            // (rsp in rcx, 64-bit IRET pops SS:RSP too) push flags, CS, target
+            if (!compat) pushInsn(buf, &n, &.{ 0x48, 0x89, 0xe1, 0x6a, 0x2b, 0x51 });
+            pushInsn(buf, &n, &.{ 0x50, 0x6a, if (compat) 0x23 else 0x33, 0x68 });
+            const after = base + @as(u32, @intCast(n)) + 4 + (if (compat) @as(u32, 1) else 2);
+            pushInsn(buf, &n, &std.mem.toBytes(after));
+            pushInsn(buf, &n, if (compat) &.{0xcf} else &.{ 0x48, 0xcf });
+        },
+        .mov_ds => pushInsn(buf, &n, &.{ 0x8e, 0xda }),
+        .mov_es => pushInsn(buf, &n, &.{ 0x8e, 0xc2 }),
+        .mov_ss => pushInsn(buf, &n, &.{ 0x8e, 0xd2 }),
+        .pop_ds => pushInsn(buf, &n, &.{ 0x52, 0x1f }),
+        .pop_ss => pushInsn(buf, &n, &.{ 0x52, 0x17 }),
+        .lds => pushInsn(buf, &n, &.{ 0x65, 0xc5, 0x8c, 0xf5, 0x00, 0x04, 0x00, 0x00 }),
+        .les => pushInsn(buf, &n, &.{ 0x65, 0xc4, 0x8c, 0xf5, 0x00, 0x04, 0x00, 0x00 }),
+        .lss => pushInsn(buf, &n, &.{ 0x65, 0x0f, 0xb2, 0x8c, 0xf5, 0x00, 0x04, 0x00, 0x00 }),
+        .jmp_far => pushInsn(buf, &n, &.{ 0x65, 0xff, 0xac, 0xf5, 0x00, 0x04, 0x00, 0x00 }),
+        .ret_far => {
+            pushInsn(buf, &n, &.{ 0x52, 0x68 });
+            const after = base + @as(u32, @intCast(n)) + 5;
+            pushInsn(buf, &n, &std.mem.toBytes(after));
+            pushInsn(buf, &n, &.{0xcb});
+        },
+        .compat_call => {
+            // mov ds, edx; push 0x23; push target; retfq
+            pushInsn(buf, &n, &.{ 0x8e, 0xda, 0x6a, 0x23, 0x68 });
+            const target = base + @as(u32, @intCast(n)) + 6;
+            pushInsn(buf, &n, &std.mem.toBytes(target));
+            pushInsn(buf, &n, &.{ 0x48, 0xcb });
+            // (32-bit) mov eax, [ebx]; mov [ebx+9], eax; jmp 0x33:after
+            pushInsn(buf, &n, &.{ 0x8b, 0x03, 0x89, 0x43, 0x09, 0xea });
+            const after = base + @as(u32, @intCast(n)) + 6;
+            pushInsn(buf, &n, &std.mem.toBytes(after));
+            pushInsn(buf, &n, &.{ 0x33, 0x00 });
+        },
+    }
+    // (the instruction a shadow covers) nop; mov eax, [rbx]; add [rbx+4], eax
+    pushInsn(buf, &n, &.{ 0x90, 0x8b, 0x03, 0x01, 0x43, 0x04 });
+    // push rax; pop rcx; mov ecx, [rbx+9]; mov [rbx+0x11], cx
+    pushInsn(buf, &n, &.{ 0x50, 0x59, 0x8b, 0x4b, 0x09, 0x66, 0x89, 0x4b, 0x11 });
+    // mov eax, es:[rbx+0x20]; test al, al; jns +0 (taken); add [rsp-8], ecx
+    pushInsn(buf, &n, &.{ 0x26, 0x8b, 0x43, 0x20, 0x84, 0xc0, 0x79, 0x00, 0x01, 0x4c, 0x24, 0xf8 });
+    // movdqu xmm0, [rbx]; add esi, 1; sub edi, 1; jnz; int3
+    pushInsn(buf, &n, &.{ 0xf3, 0x0f, 0x6f, 0x03, 0x83, 0xc6, 0x01, 0x83, 0xef, 0x01, 0x0f, 0x85 });
+    pushInsn(buf, &n, &std.mem.toBytes(-@as(i32, @intCast(n + 4))));
+    pushInsn(buf, &n, &.{0xcc});
+    return n;
+}
+
+const checks_n = 48;
+
+fn setupChecks(m: *Machine, code: []const u8, load: CheckLoad, sel: u16, flat_sel: u16) void {
+    const compat = m.regs.is_compat != 0;
+    const table = m.mapPage(0x20000, PTE_R | PTE_W);
+    const far_pc: ?usize = if (load == .jmp_far) std.mem.indexOf(u8, code, &.{ 0x65, 0xff, 0xac }).? + 8 else null;
+    for (0..checks_n) |i| {
+        // Loaded for iterations 12 to 15 and 30.
+        const odd = (i >= 12 and i < 16) or i == 30;
+        std.mem.writeInt(u16, table[i * 2 ..][0..2], if (odd) sel else flat_sel, .little);
+        std.mem.writeInt(u32, table[0x400 + i * 8 ..][0..4], if (far_pc) |o| 0x10000 + @as(u32, @intCast(o)) else 0x55, .little);
+        std.mem.writeInt(u16, table[0x404 + i * 8 ..][0..2], if (odd) sel else flat_sel, .little);
+        std.mem.writeInt(u32, table[0x800 + i * 4 ..][0..4], if (odd) 0x40a02 else 0x202, .little);
+    }
+    const data = m.mapPage(0x21000, PTE_R | PTE_W);
+    for (0..1024) |i| std.mem.writeInt(u32, data[i * 4 ..][0..4], 0x0101_0103 *% @as(u32, @intCast(i + 1)), .little);
+    m.setupStack(0x40000);
+    m.code(0x10000, code);
+    m.regs.rip = 0x10000;
+    m.regs.gpr[state.RSP] = 0x40000 - 0x400;
+    m.regs.gpr[state.RBP] = 0x20000;
+    m.regs.gpr[state.RBX] = 0x21000;
+    m.regs.gpr[state.RSI] = 0;
+    m.regs.gpr[state.RDI] = checks_n;
+    // set_thread_area's descriptors: a limit inside the data, a base, and a
+    // read-only one; or, for CS, code with a limit past and inside the loop.
+    m.regs.tls_base = .{ 0, 0x100, 0 };
+    m.regs.tls_limit = .{ 0x21007, 0xfffff, 0xfffff };
+    m.regs.tls_flags = .{ 0x8000_0041, 0x8000_0051, 0x8000_0059 };
+    if (load == .jmp_far or load == .ret_far) {
+        m.regs.tls_base = .{ 0, 0, 0 };
+        m.regs.tls_limit = .{ 0x10fff, 0x10000 + @as(u32, @intCast(code.len)) - 24, 0xfffff };
+        m.regs.tls_flags = .{ 0x8000_0045, 0x8000_0045, 0x8000_0055 };
+    }
+    flatChecks(m);
+    if (compat) _ = segments.load(&m.regs, 5, 0x2b);
+}
+
+const segments = @import("../segment.zig");
+
+fn flatChecks(m: *Machine) void {
+    m.regs.rflags &= ~@as(u64, 0x40000);
+    if (m.regs.is_compat != 0) _ = segments.load(&m.regs, 1, 0x23);
+    for ([_]u3{ 0, 2, 3 }) |i| _ = segments.load(&m.regs, i, 0x2b);
+}
+
+/// Runs the loop on both machines, `budget` instructions at a time, and
+/// after each fault as a handler that repairs the state would leave it.
+fn expectChecksFollow(ms: *[2]Machine, load: CheckLoad, budget: u64) !usize {
+    var faults: usize = 0;
+    var resumed: u64 = 0;
+    for (0..20000) |_| {
+        // (past the last iteration that loads the other state)
+        const late = ms[0].regs.gpr[state.RSI] > 31;
+        const entries = if (jc.enabled) jitStats(&ms[0]).entries else 0;
+        const a = ms[0].run(budget);
+        const b = ms[1].runRef(budget);
+        try expectEqMachines(&ms[0], &ms[1], a, b);
+        if (jc.enabled and late) resumed += jitStats(&ms[0]).entries - entries;
+        if (a == kw.KW_EV_BREAKPOINT) {
+            if (jc.enabled and budget == 200) try t.expect(resumed != 0);
+            return faults;
+        }
+        if (a == kw.KW_EV_BUDGET) continue;
+        try t.expectEqual(@as(u32, kw.KW_EV_GPF), a);
+        faults += 1;
+        for (ms) |*m| {
+            flatChecks(m);
+            m.regs.gpr[state.RDX] = 0x2b; // (a refused selector)
+            if (load == .pop_ss) try m.cpu.store(u32, m.regs.gpr[state.RSP], 0x2b);
+            // The far operands' selector.
+            const sel = m.bytes((m.slot(0x20000).* >> 10) << 12)[@intCast(0x404 + m.regs.gpr[state.RSI] * 8)..][0..2];
+            if (std.mem.readInt(u16, sel, .little) != 0x23) std.mem.writeInt(u16, sel, 0x2b, .little);
+        }
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "x64 jit: compiled loops follow every load of AC, a segment, CS and the mode" {
+    for ([_]bool{ true, false }) |compat| for (std.enums.values(CheckLoad)) |load| {
+        const code_seg = load == .jmp_far or load == .ret_far;
+        switch (load) {
+            .popf, .iret => {},
+            .compat_call => if (compat) continue,
+            else => if (!compat) continue, // no effect on 64-bit addresses
+        }
+        var code: [160]u8 = undefined;
+        const n = checkLoop(&code, load, compat);
+        const flat: u16 = if (code_seg) 0x23 else 0x2b;
+        // The flat selector, a null one and the three TLS descriptors.
+        for ([_]u16{ flat, 0, 0x63, 0x6b, 0x73 }) |sel| {
+            if (code_seg and (sel == 0 or sel == 0x73)) continue; // (0: the transfer itself faults, always)
+            if ((load == .popf or load == .iret) and sel != 0x2b) continue;
+            for ([_]u64{ 1 << 20, 200, 17, 1 }) |budget| {
+                var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+                defer for (&ms) |*m| m.deinit();
+                for (&ms) |*m| setupChecks(m, code[0..n], load, sel, flat);
+                const faults = expectChecksFollow(&ms, load, budget) catch |err| {
+                    std.debug.print("compat={} load={s} sel={x} budget={}\n", .{ compat, @tagName(load), sel, budget });
+                    return err;
+                };
+                // AC: the first unaligned access of each odd iteration faults
+                // (the handler clears it), and so do null and limited DS.
+                const least: usize, const most: usize = switch (load) {
+                    .popf, .iret => .{ 5, 5 },
+                    .mov_ds, .pop_ds, .lds, .compat_call => if (sel == 0 or sel == 0x63 or sel == 0x73) .{ 5, 99 } else .{ 0, 0 },
+                    .mov_ss, .pop_ss, .lss => if (sel == 0 or sel == 0x63 or sel == 0x73) .{ 5, 99 } else .{ 0, 0 },
+                    .jmp_far, .ret_far => if (sel == 0x6b) .{ 5, 99 } else .{ 0, 0 },
+                    .mov_es, .les => if (sel == 0 or sel == 0x63) .{ 5, 99 } else .{ 0, 0 },
+                };
+                if (faults < least or faults > most) {
+                    std.debug.print("compat={} load={s} sel={x} budget={}: {} faults\n", .{ compat, @tagName(load), sel, budget, faults });
+                    return error.TestUnexpectedResult;
+                }
+                if (jc.enabled) try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+            }
+        }
+    };
+}
+
+test "x64 jit: state the kernel changes between two runs of a compiled loop" {
+    // As signal delivery and sigreturn, ptrace, set_thread_area, a context
+    // switch or a snapshot restore do: `run` takes the state it is entered
+    // with, whatever the previous run left in the CPU's private part.
+    var prng = std.Random.DefaultPrng.init(0x6b77_6163);
+    const r = prng.random();
+    for ([_]bool{ true, false }) |compat| for (0..24) |_| {
+        var code: [160]u8 = undefined;
+        const n = checkLoop(&code, .popf, compat);
+        @memset(code[14..16], 0x90); // (no load of its own)
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| setupChecks(m, code[0..n], .popf, 0x2b, 0x2b);
+        var compiled: u64 = 0;
+        var done = false;
+        for (0..400) |_| {
+            const budget = 1 + r.uintLessThan(u64, 90);
+            const before = if (jc.enabled) jitStats(&ms[0]).entries else 0;
+            // Compiled code may run only in the state it assumes.
+            var easy = ms[0].regs.rflags & 0x40000 == 0;
+            if (compat) for ([_]usize{ 1, 2, 3 }) |i| {
+                if (ms[0].regs.seg_base[i] != 0 or ms[0].regs.seg_limit[i] != 0xffff_ffff) easy = false;
+                if (i != 1 and ms[0].regs.seg_attr[i] & 0x8a00 != 0x8200) easy = false;
+            };
+            const a = ms[0].run(budget);
+            const b = ms[1].runRef(budget);
+            try expectEqMachines(&ms[0], &ms[1], a, b);
+            if (jc.enabled) {
+                if (!easy) try t.expectEqual(before, jitStats(&ms[0]).entries);
+                compiled += jitStats(&ms[0]).entries - before;
+            }
+            if (a == kw.KW_EV_BREAKPOINT) {
+                done = true;
+                for (&ms) |*m| {
+                    m.regs.rip = 0x10000;
+                    m.regs.gpr[state.RSI] = 0;
+                    m.regs.gpr[state.RDI] = checks_n;
+                }
+            }
+            const what = r.uintLessThan(u8, 9);
+            const stale = r.int(u8);
+            for (&ms) |*m| {
+                if (a == kw.KW_EV_GPF) flatChecks(m);
+                switch (what) {
+                    0 => m.regs.rflags |= 0x40000,
+                    1 => _ = segments.load(&m.regs, 3, 0x63),
+                    2 => _ = segments.load(&m.regs, 3, 0x6b),
+                    3 => _ = segments.load(&m.regs, 2, 0x6b),
+                    4 => _ = segments.load(&m.regs, 3, 0),
+                    5 => if (compat) {
+                        m.regs.seg_limit[1] = 0x10fff;
+                    },
+                    6 => _ = segments.load(&m.regs, 0, 0x63),
+                    else => flatChecks(m),
+                }
+                m.cpu.priv.x64.easy_seg = stale;
+            }
+        }
+        try t.expect(done);
+        if (jc.enabled) try t.expect(compiled > 20);
+    };
+}
+
 test "x64 jit: a loop closed by LOOP or left by JECXZ chains" {
     // The branch runs in the reference executor and jumps: that is no stop.
     for ([_]bool{ false, true }) |compat| for ([_][]const u8{
@@ -5365,10 +5612,18 @@ test "x64 jit audit: segment protection checks remain active with warm TLB and c
         code[tc.code.len] = 0xcd;
         code[tc.code.len + 1] = 0x80;
         m.code(0x10000, code[0 .. tc.code.len + 2]);
+        // Compiled and warm with a flat segment, then loaded with another.
+        m.regs.gpr[state.RDI] = 0x20000 + tc.offset;
+        m.regs.gpr[state.RBP] = 0x20000 + tc.offset;
+        for (0..40) |_| {
+            m.regs.rip = 0x10000;
+            _ = if (reference) m.runRef(5) else m.run(5);
+        }
+        if (jc.enabled and !reference) try t.expect(jitStats(&m).entries > 0);
         @import("../segment.zig").install(&m.regs, tc.segment, 0x63, .{ .base = 0x20000, .rights = 0x40f300 });
         m.regs.gpr[state.RDI] = tc.offset;
         m.regs.gpr[state.RBP] = tc.offset;
-        for (0..40) |_| {
+        for (0..4) |_| {
             m.regs.rip = 0x10000;
             _ = if (reference) m.runRef(5) else m.run(5);
         }
@@ -5385,7 +5640,6 @@ test "x64 jit audit: segment protection checks remain active with warm TLB and c
         try t.expectEqual(if (tc.vector == 13) @as(u64, 0) else @as(u64, tc.vector) << 32, m.cpu.ev.insn);
         try t.expectEqual(count, m.cpu.icount);
         try t.expectEqualDeep(before, m.regs);
-        if (jc.enabled and !reference) try t.expect(jitStats(&m).compiles > 0);
     };
 }
 
@@ -6249,7 +6503,7 @@ test "x64 jit: memory flag producers preserve incoming state until all checks pa
         const target = try ms[0].cpu.lookupIn(tier.Blocks, 0x10100 | key);
         try t.expect(emit_mod.C.ready(ms[0].cpu, source) == .compiled);
         try t.expect(jc.slotOf(source) != 0 and jc.slotOf(source) == jc.slotOf(target));
-        for ([_]u64{ 0xf, 0x7fff_ffff, 0xffff_ffff }) |value| for (0..5) |scenario| {
+        for ([_]u64{ 0xf, 0x7fff_ffff, 0xffff_ffff }) |value| for (0..6) |scenario| {
             for (&ms) |*m| {
                 moveTestRegs(&m.regs);
                 m.regs.rip = 0x10000;
@@ -6260,7 +6514,7 @@ test "x64 jit: memory flag producers preserve incoming state until all checks pa
                     0 => 0x30000,
                     1 => 0x30fff, // crosses into an unmapped page
                     2 => 0x50000, // first byte unmapped
-                    3 => 0x30001, // #AC with a present page
+                    3, 5 => 0x30001, // unaligned: #AC with a present page, or AC clear
                     else => 0x40000, // write-protected
                 };
                 if (scenario == 3) m.regs.rflags |= 0x40000;
@@ -6276,7 +6530,9 @@ test "x64 jit: memory flag producers preserve incoming state until all checks pa
             const fault = (scenario != 0 and scenario < 4) or (scenario == 4 and form.writes);
             try t.expectEqual(@as(u32, if (scenario == 3) kw.KW_EV_GPF else if (fault) kw.KW_EV_FAULT else kw.KW_EV_BREAKPOINT), actual);
             try t.expectEqual(@as(u64, if (fault) 2 else 5), ms[0].cpu.icount);
-            try t.expectEqual(@as(u64, 1), jitStats(&ms[0]).entries - n);
+            // Compiled code ran the producer, except with EFLAGS.AC set
+            // (state.Priv.easy_seg).
+            try t.expectEqual(@as(u64, if (scenario == 3) 0 else 1), jitStats(&ms[0]).entries - n);
             if (fault) try t.expectEqual(@as(u64, 0x10100), ms[0].regs.rip);
         };
     };
@@ -7116,7 +7372,8 @@ test "x64 jit: hoisted self-loop TLB checks keep every access exact" {
         if (scenario == 0) try t.expectEqual(@as(u32, kw.KW_EV_BREAKPOINT), a);
         if (scenario == 2 or scenario == 3) try t.expectEqual(@as(u32, kw.KW_EV_FAULT), a);
         if (jc.enabled) {
-            try t.expect(jitStats(&ms[0]).compiles != 0);
+            // With EFLAGS.AC set nothing is compiled (state.Priv.easy_seg).
+            try t.expectEqual(scenario != 7, jitStats(&ms[0]).compiles != 0);
             try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
             if (scenario == 0) try t.expect(mem_jit.hoist_count.pre > before);
         }

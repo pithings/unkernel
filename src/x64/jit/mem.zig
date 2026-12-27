@@ -118,7 +118,6 @@ pub fn storeOperand(e: *Emit, o: Op, at: At, size: u64) u64 {
 /// the caller (segment `segment`): leaves the host address on the stack.
 pub fn accessVa(e: *Emit, at: At, segment: u8, size: u64, writing: bool) void {
     segmentCheck(e, at, segment, size, writing);
-    alignmentCheck(e, at, size);
     e.tlbCheck(at.k, at.pc, if (writing) jc.tlb_w_off else jc.tlb_r_off, size);
 }
 
@@ -139,7 +138,6 @@ fn accessAt(e: *Emit, a: ?Op, stack: i64, at: At, segment: u8, size: u64, writin
         if (a) |o| emitVaRaw(e, o, cm.l_va) else emitStackVa(e, stack);
     }
     segmentCheck(e, at, segment, size, writing);
-    alignmentCheck(e, at, size);
     if (align_mask != 0) {
         e.get(cm.l_va);
         e.k64(align_mask);
@@ -321,8 +319,6 @@ pub fn usage(o: Op) Use {
 
 pub fn beginMember(e: *Emit, o: []const Op) void {
     _ = o;
-    e.x.seg_known = 0;
-    e.x.ac_known = false;
     e.x.mem.planned = false;
     e.x.mem.n_pre = 0;
 }
@@ -333,20 +329,13 @@ pub fn sync(e: *Emit) void {
 
 const memorySegment = ops.memSegment;
 
-// Compatibility mode: DS and SS accesses run only while that segment is flat
-// (base 0, limit 4 GiB, present writable expand-up data), and direct branches
-// only while CS's limit is 4 GiB (every 32-bit target is then within it,
-// state.validBranchTarget). Local l_seg caches the tests for the module run:
-// 0 not yet made, else bit 0 set, bit 1 DS flat, bit 2 SS flat, bit 3 CS
-// limit 4 GiB. A member tests it at its first access to each, or first
-// direct branch (`seg_known` holds what this member has tested), and hands
-// back if the segment is not flat. Only generic ops load segment registers
-// (far transfers among them hand back): they clear l_seg. A flat access
-// needs neither the base nor a limit check: an access past 4 GiB straddles
-// a page, which the TLB check hands back.
-const seg_ds: u8 = 2;
-const seg_ss: u8 = 4;
-const seg_cs: u8 = 8;
+// `run` enters compiled code only while state.Priv.easy_seg is set, and
+// opexec.jitGeneric stops after an op that clears it: EFLAGS.AC is clear,
+// and in compatibility mode DS and SS are flat (base 0, limit 4 GiB, present
+// writable expand-up data) and CS's limit is 4 GiB (every 32-bit target is
+// then within it, state.validBranchTarget). So neither accesses nor branches
+// test those here. A flat access needs no limit check either: one past 4 GiB
+// straddles a page, which the TLB check hands back.
 
 /// Pushes 1 (i64) if segment `slot` is flat writable data, else 0.
 pub fn flatTest(e: *Emit, slot: u8) void {
@@ -365,64 +354,6 @@ pub fn flatTest(e: *Emit, slot: u8) void {
     e.op(W.i64_ext_u);
 }
 
-/// l_seg made for this module run (once per member: seg_known bit 0).
-fn segTests(e: *Emit) void {
-    if (e.x.seg_known & 1 != 0) return;
-    e.x.seg_known |= 1;
-    e.get(cm.l_seg);
-    e.op(W.i64_eqz);
-    e.open(W.@"if", W.void_t);
-    flatTest(e, 3);
-    e.k64(1);
-    e.op(W.i64_shl);
-    flatTest(e, 2);
-    e.k64(2);
-    e.op(W.i64_shl);
-    e.op(W.i64_or);
-    segmentField(e, "seg_limit", 1);
-    e.k64(0xffff_ffff);
-    e.op(W.i64_eq);
-    e.op(W.i64_ext_u);
-    e.k64(3);
-    e.op(W.i64_shl);
-    e.op(W.i64_or);
-    e.k64(1);
-    e.op(W.i64_or);
-    e.set(cm.l_seg);
-    e.close();
-}
-
-fn segGuard(e: *Emit, at: At, bit: u8) void {
-    if (e.x.seg_known & bit != 0) return;
-    segTests(e);
-    e.x.seg_known |= bit;
-    e.get(cm.l_seg);
-    e.k64(bit);
-    e.op(W.i64_and);
-    e.op(W.i64_eqz);
-    e.open(W.@"if", W.void_t);
-    e.handBack(at.k, at.pc);
-    e.close();
-}
-
-fn flatGuard(e: *Emit, at: At, segment: u8) void {
-    segGuard(e, at, if (segment == 3) seg_ss else seg_ds);
-}
-
-/// Compatibility mode: a direct branch's target (below 4 GiB) is within
-/// CS's limit. Call on the member's main path, before the branch's arms.
-pub fn csGuard(e: *Emit, at: At) void {
-    if (e.x.is_compat) segGuard(e, at, seg_cs);
-}
-
-/// After a generic op, which may have loaded a segment register.
-pub fn segmentsChanged(e: *Emit) void {
-    if (!e.x.is_compat) return;
-    e.x.seg_known = 0;
-    e.k64(0);
-    e.set(cm.l_seg);
-}
-
 fn segmentField(e: *Emit, comptime field: []const u8, slot: u8) void {
     cm.xAddr(e);
     e.mem(W.i64_load32_u, 2, @offsetOf(state.Regs, field) + @as(u64, slot) * 4);
@@ -430,31 +361,8 @@ fn segmentField(e: *Emit, comptime field: []const u8, slot: u8) void {
 
 // Keep ordinary accesses compiled. Only an actual protection violation returns
 // to the decoded executor, which constructs the precise architectural fault.
-// Alignment checking (EFLAGS.AC) is tested once per member, at its first
-// access wider than a byte: with AC set that access hands back, and the
-// decoded executor checks every access. Only generic ops change AC
-// (`flagsChanged`).
-pub fn alignmentCheck(e: *Emit, at: At, size: u64) void {
-    if (size <= 1 or e.x.ac_known) return;
-    e.x.ac_known = true;
-    e.get(cm.l_rflags);
-    e.k64(0x40000);
-    e.op(W.i64_and);
-    e.k64(0);
-    e.op(W.i64_ne);
-    e.open(W.@"if", W.void_t);
-    e.handBack(at.k, at.pc);
-    e.close();
-}
-
-/// After a generic op that may have written RFLAGS.
-pub fn flagsChanged(e: *Emit) void {
-    e.x.ac_known = false;
-}
-
 pub fn segmentCheck(e: *Emit, at: At, segment: u8, size: u64, writing: bool) void {
-    if (!e.x.is_compat or segment == 0) return;
-    if (segment == 3 or segment == 4) return flatGuard(e, at, segment);
+    if (!e.x.is_compat or segment == 0 or segment == 3 or segment == 4) return;
     const attr = cm.l_mem + 1;
     const offset = cm.l_mem + 2;
     const limit = cm.l_mem + 3;
@@ -538,7 +446,7 @@ pub fn segmentCheck(e: *Emit, at: At, segment: u8, size: u64, writing: bool) voi
 }
 
 pub fn emitStackVa(e: *Emit, delta: i64) void {
-    // Compatibility mode: SS is flat, segmentCheck(3) guards the access.
+    // Compatibility mode: SS is flat (state.Priv.easy_seg).
     stackPlus(e, delta);
     e.set(cm.l_va);
 }
@@ -593,7 +501,7 @@ fn emitVa32(e: *Emit, o: Op) void {
 
 pub fn emitVaRaw(e: *Emit, o: Op, dest_local: u32) void {
     if (e.x.is_compat and o.aux & (ops.mem_fs | ops.mem_gs) == 0) {
-        // DS and SS are flat (segmentCheck guards the access).
+        // DS and SS are flat (state.Priv.easy_seg).
         emitVa32(e, o);
         e.op(W.i64_ext_u);
         return e.set(dest_local);
@@ -644,7 +552,7 @@ pub fn emitVaRaw(e: *Emit, o: Op, dest_local: u32) void {
         e.op(W.i64_add);
     }
     if (e.x.is_compat) {
-        // DS and SS are flat (segmentCheck guards the access).
+        // DS and SS are flat (state.Priv.easy_seg).
         e.k64(0xffff_ffff);
         e.op(W.i64_and);
     }
@@ -1475,8 +1383,7 @@ fn storeOp(size: u64) u8 {
 // (`beginRegion`, a bit of l_g per slot). Nothing compiled changes the data TLB, the code
 // marks or the segment and AC state while the function runs; an interrupt
 // or another CPU's code publication stops it at the next poll, and the next
-// run checks again. In compatibility mode the preheader also makes the
-// segment and AC tests of the loop's accesses (seg_known, ac_known).
+// run checks again.
 //
 // A shared range that crosses a page end misses on every pass, also when
 // each access alone would hit. A block where that keeps happening is marked
@@ -2007,8 +1914,6 @@ pub fn loopPreheader(e: *Emit, b: *const kwemu.Block, o: []const Op) void {
     var next_id: u16 = 16;
     var n_cand: usize = 0;
     var side: u8 = 0;
-    var wide = false;
-    var segs: u8 = 0;
     var pc = b.pc;
     for (o[0..@min(o.len, max_plan_ops)]) |op| {
         defer pc = jit.nextPc(op, pc);
@@ -2017,8 +1922,6 @@ pub fn loopPreheader(e: *Emit, b: *const kwemu.Block, o: []const Op) void {
                 const invariant = r.base == 16 or written & cm.xbit(r.base) == 0;
                 if (invariant and side <= @intFromBool(!d.write and !own)) {
                     addCand(&t.cands, &n_cand, r.base, r.off, d.size, d.write, true, own);
-                    if (d.size > 1) wide = true;
-                    segs |= if (memorySegment(op) == 3) seg_ss else seg_ds;
                 }
             }
         }
@@ -2026,14 +1929,6 @@ pub fn loopPreheader(e: *Emit, b: *const kwemu.Block, o: []const Op) void {
         if (op.h == .jcc_side) side +|= 1;
     }
     if (n_cand == 0) return;
-    const at: At = .{ .k = 0, .pc = b.pc, .b = b, .self_loop = true };
-    // The loop's segment and AC tests, once (no barrier in it can change
-    // what they test).
-    if (compat) {
-        if (segs & seg_ds != 0) segGuard(e, at, seg_ds);
-        if (segs & seg_ss != 0) segGuard(e, at, seg_ss);
-    }
-    if (wide) alignmentCheck(e, at, 2);
     ext.n_pre = pick(ext, t.cands[0..n_cand], ext.n_rg, cm.n_hoist);
     if (builtin.is_test) hoist_count.pre += ext.n_pre;
     for (0..ext.n_pre) |i| hoistCheck(e, @intCast(ext.n_rg + i), 0, b.pc);

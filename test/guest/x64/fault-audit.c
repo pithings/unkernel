@@ -191,6 +191,25 @@ static void invoke(void (*fn)(uintptr_t), uintptr_t addr) {
 // what AMD CPUs do otherwise than Intel's, which kwemu follows: #AC for
 // misaligned unaligned-form SSE and AVX accesses, #UD for SYSEXIT in long
 // mode, and UD0 without a ModRM byte.
+/* A hot loop that sets EFLAGS.AC now and then; the handler clears it and
+ * returns to the access. */
+static volatile unsigned hot_faults;
+static void hot_handler(int sig, siginfo_t *info, void *context) {
+    __asm__ volatile("pushfq; andq $-262145,(%%rsp); popfq" : : : "cc", "memory");
+    (void)info;
+    hot_faults += sig == SIGBUS;
+    ((ucontext_t *)context)->uc_mcontext.gregs[REG_EFL] &= ~0x40000;
+}
+__attribute__((noinline)) static uint64_t hot(uintptr_t at) {
+    uint64_t sum = 0, v;
+    for (uint64_t i = 0; i < 150000; i++) {
+        const uint64_t flags = i % 5000 == 777 ? 0x40202 : 0x202;
+        __asm__ volatile("lea -128(%%rsp),%%rsp; push %2; popfq; mov (%1),%0; push $0x202; popfq; lea 128(%%rsp),%%rsp"
+            : "=&r"(v) : "r"(at), "r"(flags) : "cc", "memory");
+        sum = (sum ^ v) * 0x100000001b3 + 1;
+    }
+    return sum;
+}
 int main(int argc, char **argv) {
     (void)argv;
     const int amd = argc > 1;
@@ -383,6 +402,14 @@ int main(int argc, char **argv) {
         printf("fault-audit: x87/%s sig=%d code=%d vector=%lu err=%lu sw=%04x ip-distance=%lu live-cw=%04x live-mxcsr=%04x live-tag=%02x\n",
             x87[i].name,caught,caught_code,(unsigned long)caught_trap,(unsigned long)caught_error,
             caught_x87_sw,(unsigned long)(caught_pc-caught_x87_ip),((uint16_t*)live_fx)[0],((uint32_t*)live_fx)[6],live_fx[4]);
+    }
+    struct sigaction hot_sa={.sa_sigaction=hot_handler,.sa_flags=SA_SIGINFO};
+    static uint64_t hot_data[3]={UINT64_C(0x123456789abcdef),UINT64_C(0xfedcba987654321),7};
+    if(sigaction(SIGBUS,&hot_sa,0))return 2;
+    for(unsigned off=0;off<2;off++) {
+        hot_faults=0;
+        const uint64_t sum=hot((uintptr_t)hot_data+off);
+        printf("fault-audit: hot-ac+%u sum=%016lx faults=%u\n",off,(unsigned long)sum,hot_faults);
     }
     printf("fault-audit: %u failure(s)\n", failures);
     return failures != 0;

@@ -68,7 +68,8 @@ pub const Priv = extern struct {
     debug_changed: bool = false,
     avx_disabled: bool = false,
     /// Memory operands of a segment (`mem_segment`) below this need no check
-    /// but the TLB's in the decoded tier (`noteEasy`).
+    /// but the TLB's in the decoded tier, and compiled code runs only while
+    /// it is not 0 (`noteEasy`).
     easy_seg: u8 = 0,
     stop_tier: u32 = 0,
     /// Low 32 bits of (start pc + 1) of the last instruction that began in
@@ -406,12 +407,13 @@ pub fn checkAlignment(s: St, va: u64, size: u64, writing: bool) Error!void {
 /// reference executor ran an instruction (nothing else changes EFLAGS.AC, the
 /// mode or a segment's cache). With AC clear, 64-bit mode checks nothing a
 /// TLB hit does not imply (`Cpu.beginLowRun`), and compatibility mode
-/// nothing while DS and SS are flat; an access past 4 GiB crosses a page.
+/// nothing while DS and SS are flat and CS's limit is 4 GiB; an access past
+/// 4 GiB crosses a page.
 pub fn noteEasy(s: St) void {
     const r = s.r;
     var flat: u8 = 7;
     if (r.is_compat != 0) {
-        flat = 5;
+        flat = if (r.seg_limit[1] == 0xffff_ffff) 5 else 0;
         for ([_]u8{ 2, 3 }) |i| {
             if ((r.seg_attr[i] & 0x8e00) != 0x8200 or r.seg_base[i] != 0 or r.seg_limit[i] != 0xffff_ffff) flat = 0;
         }
