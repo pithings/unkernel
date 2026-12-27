@@ -2990,6 +2990,8 @@ pub fn Jit(comptime I: type) type {
             if (s >= cpu.priv.lay.npool) return; // (the pool never shrinks)
             const p = &pool(cpu)[s];
             if (p.owner == 0) return;
+            // A module of the other front end has taken the entry since.
+            if (p.page & page_x86 != if (x86_blocks) page_x86 else 0) return;
             const old = p.fp_level;
             // (Its blocks were capped, or one was marked `calls`.)
             const lower = p.fp_miss >= fp_miss_limit;

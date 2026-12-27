@@ -595,3 +595,40 @@ test "a64 jit: an x86 module noted to be compiled again waits for x86 to run" {
     try t.expectEqual(was[1] + 8, st.handbacks); // the INT3, each run
     try expectRegionIsas(m.cpu);
 }
+
+test "a64 jit: an x86 note leaves an A64 module that has taken its pool entry alone" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var m = try mach.Machine.init(t.allocator);
+    defer m.deinit();
+    var words: [64]u32 = @splat(0xd503201f);
+    words[40] = mach.svc0;
+    m.code(0x10000, &words);
+    m.code(0x11000, &words);
+    m.at(0x11000)[0..4].* = .{ 0x90, 0x90, 0xeb, 0xfc }; // nop; nop; jmp to the first
+    m.regs.pc = 0x10000;
+    _ = m.run(100);
+    const st = &m.cpu.priv.jit;
+    const slot = for (jc.pool(m.cpu), 0..) |p, i| {
+        if (p.owner != 0) break i;
+    } else return error.TestUnexpectedResult;
+    const p = &jc.pool(m.cpu)[slot];
+    const owner = p.owner;
+    // Noted for x86 before the entry was reused, and due for A64 as well.
+    p.span_insns = jc.span_insns_limit;
+    st.x86_again = @intCast(slot + 1);
+    st.fp_again = @intCast(slot + 1);
+    const frees = st.frees;
+    var xr: XRegs = .{};
+    xr.rip = 0x11000;
+    m.cpu.budget = 100;
+    _ = xrun.run(m.cpu, &xr);
+    try t.expectEqual(@as(u32, 0), st.x86_again);
+    try t.expectEqual(frees, st.frees);
+    try t.expectEqual(owner, p.owner);
+    // A64's own note still acts on it.
+    const compiles = st.compiles;
+    m.regs.pc = 0x10000;
+    _ = m.run(100);
+    try t.expectEqual(@as(u32, 0), st.fp_again);
+    try t.expectEqual(compiles + 1, st.compiles);
+}
