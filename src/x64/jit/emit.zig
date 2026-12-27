@@ -254,7 +254,7 @@ pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bo
 
     if (k == 0) mem.planMember(e, ops(e.cpu(), b), b);
     const at: At = .{ .k = k, .pc = pc, .b = b, .self_loop = self_loop };
-    if (k == 0 and self_loop and e.x.flags.enabled) e.x.alu.kind = .dynamic;
+    if (k == 0 and self_loop and e.x.flags.enabled) e.x.alu.lazy = .{ .kind = .dynamic };
     // A region's hoisted checks do not outlive a barrier op or a write of
     // their registers.
     mem.beforeOp(e, o);
@@ -415,8 +415,7 @@ fn generic(e: *Emit, o: Op, at: At, raw_off: u16) void {
     if (eff.fw) {
         // The interpreter wrote the flags in memory: l_rflags is stale.
         e.x.stale.flags = true;
-        e.x.alu.kind = .exact;
-        e.x.alu.cf_kept = false;
+        e.x.alu.lazy = .{};
     }
 
     genericResult(e, o, at, cm.l_t);
@@ -578,7 +577,7 @@ pub fn beginMember(e: *Emit, o: []const Op) void {
     branch.beginMember(e, o);
     vec.beginMember(e, o);
     x87.beginMember(e);
-    if (e.rg != null and e.x.flags.enabled) e.x.alu.kind = .dynamic;
+    if (e.rg != null and e.x.flags.enabled) e.x.alu.lazy = .{ .kind = .dynamic };
 }
 
 /// A member's checked entry (jitcore `checkedEntry`) follows the code of
@@ -638,7 +637,7 @@ pub fn syncIndirect(e: *Emit) alu.Ext {
     }
     const saved = e.x.alu;
     flags.deferState(e);
-    e.x.alu.kind = .dynamic;
+    e.x.alu.lazy = .{ .kind = .dynamic };
     return saved;
 }
 

@@ -142,12 +142,20 @@ fn isZero(e: *Emit, local: u32, size: u8) void {
 /// The ops of a block: `max_block` instructions and a closing goto.
 const OpSet = std.StaticBitSet(@import("../tier.zig").max_block + 1);
 
-pub const Ext = struct {
+/// Where the arithmetic flags are. An op that produces flags assigns the
+/// whole struct, so that nothing of the preceding op's state survives in a
+/// field it does not name; only `keptCf` changes a single field.
+pub const Lazy = struct {
     kind: FlagKind = .exact,
+    /// CF (for a shift kind also OF) is in l_rflags, not in the operands.
     cf_kept: bool = false,
     /// A compare (sub kind, CF not kept) whose l_res is not computed:
     /// only the paths that need it do (`needRes`).
     res_lazy: bool = false,
+};
+
+pub const Ext = struct {
+    lazy: Lazy = .{},
     head_dead: bool = false,
     /// Bit k: nothing can see the arithmetic flags op k leaves (`liveness`).
     dead_ops: OpSet = .initEmpty(),
@@ -323,20 +331,18 @@ pub fn beginOp(e: *Emit, k: usize) void {
 /// After an op: dead flags are not lazy state either.
 pub fn endOp(e: *Emit) void {
     if (!e.x.alu.dead) return;
-    e.x.alu.kind = .exact;
-    e.x.alu.cf_kept = false;
-    e.x.alu.res_lazy = false;
+    e.x.alu.lazy = .{};
     e.x.alu.dead = false;
 }
 
 pub fn sync(e: *Emit) void {
-    if (e.x.alu.kind == .exact) {
+    if (e.x.alu.lazy.kind == .exact) {
         if (e.x.flags.enabled) jit.flags.clear(e);
         return;
     }
-    if (e.x.alu.kind == .dynamic) return jit.flags.materialise(e);
+    if (e.x.alu.lazy.kind == .dynamic) return jit.flags.materialise(e);
     needRes(e);
-    emitFlagValue(e, e.x.alu.kind, e.x.alu.cf_kept, .{ cm.l_rflags, l_lhs, l_rhs, l_res });
+    emitFlagValue(e, e.x.alu.lazy.kind, e.x.alu.lazy.cf_kept, .{ cm.l_rflags, l_lhs, l_rhs, l_res });
     if (e.x.flags.enabled) jit.flags.clear(e);
 }
 
@@ -361,11 +367,12 @@ fn isLogic(k: FlagKind) bool {
     };
 }
 
-/// l_res of a compare, on the path that needs it (`Ext.res_lazy`; the other
+/// l_res of a compare, on the path that needs it (`Lazy.res_lazy`; the other
 /// paths compute it again).
 pub fn needRes(e: *Emit) void {
-    if (!e.x.alu.res_lazy) return;
-    emitResult(e, e.x.alu.kind, l_lhs, l_rhs, l_res);
+    if (!e.x.alu.lazy.res_lazy) return;
+    std.debug.assert(isSub(e.x.alu.lazy.kind) and !e.x.alu.lazy.cf_kept);
+    emitResult(e, e.x.alu.lazy.kind, l_lhs, l_rhs, l_res);
 }
 
 /// The result of an add or sub kind without incoming carry, from its
@@ -517,15 +524,13 @@ fn keepFlags(e: *Emit) void {
 
 pub fn exactNow(e: *Emit) void {
     sync(e);
-    e.x.alu.kind = .exact;
-    e.x.alu.cf_kept = false;
-    e.x.alu.res_lazy = false;
+    e.x.alu.lazy = .{};
 }
 
 /// CF as an i32, for an op that replaces the other arithmetic flags or
 /// (static kinds only) for a condition.
 fn pushCf(e: *Emit) void {
-    const k = e.x.alu.kind;
+    const k = e.x.alu.lazy.kind;
     if (k == .dynamic) {
         jit.flags.carryOnly(e);
         e.get(cm.l_rflags);
@@ -534,7 +539,7 @@ fn pushCf(e: *Emit) void {
         e.op(W.i32_wrap);
         return;
     }
-    if (k == .exact or e.x.alu.cf_kept) {
+    if (k == .exact or e.x.alu.lazy.cf_kept) {
         e.get(cm.l_rflags);
         e.k64(1);
         e.op(W.i64_and);
@@ -549,7 +554,7 @@ fn pushCf(e: *Emit) void {
 }
 
 pub fn cond(e: *Emit, cc: u4) void {
-    const k = e.x.alu.kind;
+    const k = e.x.alu.lazy.kind;
     if (k == .dynamic) {
         // Materialised on the path that evaluates the condition: a later
         // consumer on it reads the exact flags without another helper call.
@@ -566,7 +571,7 @@ pub fn cond(e: *Emit, cc: u4) void {
     }
     const size = flagSize(k);
     // A sub without incoming borrow compares its operands.
-    const direct = isSub(k) and !e.x.alu.cf_kept;
+    const direct = isSub(k) and !e.x.alu.lazy.cf_kept;
     switch (base) {
         0 => if (isLogic(k)) e.k32(0) else {
             needRes(e);
@@ -574,11 +579,11 @@ pub fn cond(e: *Emit, cc: u4) void {
             signBit(e, size);
         },
         2 => pushCf(e),
-        4 => if (e.x.alu.res_lazy) compare(e, l_lhs, l_rhs, size, .eq) else isZero(e, l_res, size),
+        4 => if (e.x.alu.lazy.res_lazy) compare(e, l_lhs, l_rhs, size, .eq) else isZero(e, l_res, size),
         6 => {
             if (direct) {
                 compare(e, l_lhs, l_rhs, size, .le_u);
-            } else if (isLogic(k) and !e.x.alu.cf_kept) {
+            } else if (isLogic(k) and !e.x.alu.lazy.cf_kept) {
                 isZero(e, l_res, size);
             } else {
                 pushCf(e);
@@ -803,17 +808,13 @@ fn emitAluDest(e: *Emit, opk: u3, size: u8, dst: AluDest, rhs_imm: ?u64, rhs_reg
                 e.tee(l_res);
                 setResult(e, dst, size);
             }
-            e.x.alu.kind = if (opk == 0) aluKind(.add, size) else aluKind(.sub, size);
-            e.x.alu.cf_kept = false;
-            e.x.alu.res_lazy = opk == 7;
+            e.x.alu.lazy = .{ .kind = if (opk == 0) aluKind(.add, size) else aluKind(.sub, size), .res_lazy = opk == 7 };
         },
         1, 4, 6 => {
             binary(e, opk, size, .{ .dst = dst }, rhs_imm, rhs_reg);
             if (!e.x.alu.dead) e.tee(l_res);
             setResult(e, dst, size);
-            e.x.alu.kind = aluKind(.logic, size);
-            e.x.alu.cf_kept = false;
-            e.x.alu.res_lazy = false;
+            e.x.alu.lazy = .{ .kind = aluKind(.logic, size) };
         },
         2 => {
             pushCf(e);
@@ -860,9 +861,7 @@ fn emitAluDest(e: *Emit, opk: u3, size: u8, dst: AluDest, rhs_imm: ?u64, rhs_reg
             }
             e.tee(l_res);
             setAluDest(e, dst, size);
-            e.x.alu.kind = aluKind(.add, size);
-            e.x.alu.cf_kept = true;
-            e.x.alu.res_lazy = false;
+            e.x.alu.lazy = .{ .kind = aluKind(.add, size), .cf_kept = true };
         },
         3 => {
             pushCf(e);
@@ -903,9 +902,7 @@ fn emitAluDest(e: *Emit, opk: u3, size: u8, dst: AluDest, rhs_imm: ?u64, rhs_reg
             e.op(W.i64_or);
             e.set(cm.l_rflags);
 
-            e.x.alu.kind = aluKind(.sub, size);
-            e.x.alu.cf_kept = true;
-            e.x.alu.res_lazy = false;
+            e.x.alu.lazy = .{ .kind = aluKind(.sub, size), .cf_kept = true };
         },
     }
 }
@@ -1069,8 +1066,7 @@ fn emitNarrowShift(e: *Emit, dst: AluDest, kind: u8, size: u8, immediate: ?u64) 
     }
     if (kind < 3) {
         if (immediate != null) {
-            e.x.alu.kind = if (size == 8) .shift8 else .shift16;
-            e.x.alu.cf_kept = true;
+            e.x.alu.lazy = .{ .kind = if (size == 8) .shift8 else .shift16, .cf_kept = true };
         } else {
             e.get(cm.l_rflags);
             e.k64(mask_4flags);
@@ -1175,9 +1171,7 @@ fn emitShiftDest(e: *Emit, dst: AluDest, kind: u8, size: u8, cnt_imm: ?u64) void
             e.op(W.i64_or);
         }
         e.set(cm.l_rflags);
-        e.x.alu.kind = if (is_32) .shift32 else .shift64;
-        e.x.alu.cf_kept = true;
-        e.x.alu.res_lazy = false;
+        e.x.alu.lazy = .{ .kind = if (is_32) .shift32 else .shift64, .cf_kept = true };
         return;
     }
 
@@ -1383,8 +1377,8 @@ fn emitRotate(e: *Emit, dst: AluDest, right: bool, size: u8, immediate: ?u64) vo
 /// Before INC or DEC: the current CF into l_rflags, where the op keeps it.
 pub fn keepCf(e: *Emit) void {
     if (e.x.alu.dead) return;
-    if (e.x.alu.kind == .dynamic) return jit.flags.carryOnly(e);
-    if (!e.x.alu.cf_kept and e.x.alu.kind != .exact) {
+    if (e.x.alu.lazy.kind == .dynamic) return jit.flags.carryOnly(e);
+    if (!e.x.alu.lazy.cf_kept and e.x.alu.lazy.kind != .exact) {
         pushCf(e);
         e.op(W.i64_ext_u);
         e.set(lt0);
@@ -1395,6 +1389,12 @@ pub fn keepCf(e: *Emit) void {
         e.op(W.i64_or);
         e.set(cm.l_rflags);
     }
+}
+
+/// After INC's or DEC's add or sub: CF is the one `keepCf` left.
+pub fn keptCf(e: *Emit) void {
+    std.debug.assert(e.x.alu.dead or !e.x.alu.lazy.res_lazy);
+    e.x.alu.lazy.cf_kept = true;
 }
 
 /// The 128-bit product of lt0 and lt1 (unsigned, or signed): the low half
@@ -1782,9 +1782,7 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
                 binary(e, 4, o.sz, .{ .dst = .{ .gpr = o.d } }, null, b);
             }
             e.set(l_res);
-            e.x.alu.kind = aluKind(.logic, o.sz);
-            e.x.alu.cf_kept = false;
-            e.x.alu.res_lazy = false;
+            e.x.alu.lazy = .{ .kind = aluKind(.logic, o.sz) };
         },
         .shift_ri => emitShiftCnt(e, o.d, o.aux, o.sz, o.imm),
         .shift_rc => emitShiftCnt(e, o.d, o.aux, o.sz, null),
@@ -1956,16 +1954,14 @@ fn emitNegNot(e: *Emit, o: Op) void {
         binary(e, 5, o.sz, .{ .local = l_lhs }, null, l_rhs);
         e.tee(l_res);
         e.set(cm.localGpr(o.d));
-        e.x.alu.kind = aluKind(.sub, o.sz);
-        e.x.alu.cf_kept = false;
-        e.x.alu.res_lazy = false;
+        e.x.alu.lazy = .{ .kind = aluKind(.sub, o.sz) };
     }
 }
 
 fn emitIncDec(e: *Emit, o: Op) void {
     keepCf(e);
     emitAluCore(e, if (o.aux != 0) 5 else 0, o.sz, o.d, 1, 0);
-    e.x.alu.cf_kept = true;
+    keptCf(e);
 }
 
 /// BEXTR (opexec.zig execBitSrc): (src >> start) & ((1 << len) - 1), 0

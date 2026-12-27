@@ -33,7 +33,7 @@ pub fn clear(e: *Emit) void {
 /// compile-time knowledge for its other paths.
 pub fn deferState(e: *Emit) void {
     if (!e.x.flags.enabled) return alu.sync(e);
-    const kind = e.x.alu.kind;
+    const kind = e.x.alu.lazy.kind;
     if (kind == .dynamic) return;
     if (kind == .exact) return clear(e);
     const id = @intFromEnum(kind);
@@ -48,11 +48,11 @@ pub fn deferState(e: *Emit) void {
         e.get(cm.l_alu + 1);
         e.set(cm.l_flag_rhs);
     }
-    if (!operands or e.x.alu.cf_kept) {
+    if (!operands or e.x.alu.lazy.cf_kept) {
         e.get(cm.l_alu + 2);
         e.set(cm.l_flag_res);
     }
-    e.k64(id | (if (e.x.alu.cf_kept) keep_cf else 0));
+    e.k64(id | (if (e.x.alu.lazy.cf_kept) keep_cf else 0));
     e.set(cm.l_flag_kind);
 }
 

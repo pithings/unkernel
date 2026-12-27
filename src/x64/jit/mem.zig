@@ -661,7 +661,7 @@ pub fn unaryLocal(e: *Emit, kind: u2, sz: u8, value: u32, rhs: u32) void {
         0, 1 => {
             jit.alu.keepCf(e);
             jit.alu.emitAluValue(e, if (kind == 0) 0 else 5, sz, value, 1, rhs);
-            e.x.alu.cf_kept = true;
+            jit.alu.keptCf(e);
         },
         2 => {
             e.get(value);
@@ -1313,7 +1313,7 @@ fn emitAtomic(e: *Emit, o: Op, at: At) void {
                 pairUnlock(e);
                 jit.alu.keepCf(e);
                 jit.alu.emitAluValue(e, if (kind == 0) 0 else 5, o.sz, value, 1, rhs);
-                e.x.alu.cf_kept = true;
+                jit.alu.keptCf(e);
             },
             2 => {
                 e.get(pointer);
@@ -1416,7 +1416,7 @@ fn unaryValue(e: *Emit, kind: u3, sz: u8, old: u32, value: u32, rhs: u32, pointe
             e.set(value);
             jit.alu.keepCf(e);
             jit.alu.emitAluValue(e, if (kind == 0) 0 else 5, sz, value, 1, rhs);
-            e.x.alu.cf_kept = true;
+            jit.alu.keptCf(e);
         },
         2 => {
             e.get(old);

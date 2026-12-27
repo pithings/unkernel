@@ -152,6 +152,14 @@ pub const Machine = struct {
         m.regs.gpr[state.RSP] = sp_top - 256;
     }
 
+    /// The machine with only the memory handed out so far, for tests that
+    /// compare after very many short runs.
+    fn used(m: *const Machine) Machine {
+        var u = m.*;
+        u.mem = m.mem[0..@intCast(m.next)];
+        return u;
+    }
+
     fn run(m: *Machine, budget: u64) u32 {
         m.cpu.budget = budget;
         return xrun.run(m.cpu, &m.regs);
@@ -7433,6 +7441,69 @@ test "x64 jit: every flag producer and condition at every width matches the refe
     if (jc.enabled) {
         try t.expect(jitStats(&ms[0]).compiles != 0);
         try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+    }
+}
+
+test "x64 jit: a byte or word shift after a live compare leaves its own flags" {
+    // A shift of memory may fault with the compare's flags, which are lazy
+    // then, without a result, until the shift replaces them.
+    const between = [_][]const u8{
+        &.{},
+        &.{ 0x8b, 0x77, 0x40 }, // MOV ESI, [RDI + 64]
+        &.{ 0x0f, 0x92, 0xc2 }, // SETB DL
+        &.{0x72}, // JB to the INT3
+    };
+    const operands = [_][2]u64{ .{ 5, 5 }, .{ 0x8000_0000, 1 }, .{ 1, 2 } };
+    const values = [_]u64{ 0, 1, 0x50, 0x81, 0x8001 };
+    for ([_]bool{ false, true }) |compat| {
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| m.mapData(0x20000, 1, PTE_R | PTE_W);
+        var pc: u64 = 0x100000;
+        for (between) |mid| for ([_]u8{ 8, 16 }) |size| for ([_]u8{ 4, 5, 7 }) |kind| for ([_]bool{ false, true }) |mem| for ([_]?u8{ null, 4 }) |count| for (0..16) |cc| for ([_]bool{ false, true }) |jump| {
+            var code: [32]u8 = undefined;
+            var n: usize = 0;
+            pushInsn(&code, &n, &.{ 0x39, 0xd8 }); // CMP EAX, EBX
+            pushInsn(&code, &n, mid);
+            const jb = mid.len == 1;
+            if (jb) n += 1;
+            const jb_end = n;
+            if (size == 16) pushInsn(&code, &n, &.{0x66});
+            const wide: u8 = @intFromBool(size == 16);
+            const modrm: u8 = (if (mem) @as(u8, 0x07) else 0xc1) | (kind << 3); // [RDI], or CL and CX
+            if (count) |c| pushInsn(&code, &n, &.{ 0xc0 | wide, modrm, c }) else pushInsn(&code, &n, &.{ 0xd0 | wide, modrm });
+            pushInsn(&code, &n, if (jump)
+                &.{ 0x70 | @as(u8, @intCast(cc)), 2, 0x89, 0xc6, 0xcc } // Jcc +2; MOV ESI, EAX; INT3
+            else
+                &.{ 0x0f, 0x90 | @as(u8, @intCast(cc)), 0xc2, 0xcc }); // SETcc DL; INT3
+            if (jb) code[jb_end - 1] = @intCast(n - 1 - jb_end);
+            for (&ms) |*m| m.code(pc, code[0..n]);
+            for (operands) |ab| for (values) |v| {
+                for (&ms) |*m| {
+                    m.regs.rip = pc;
+                    m.regs.gpr[state.RAX] = ab[0];
+                    m.regs.gpr[state.RBX] = ab[1];
+                    m.regs.gpr[state.RCX] = v;
+                    m.regs.gpr[state.RDX] = 0x5555;
+                    m.regs.gpr[state.RSI] = 0;
+                    m.regs.gpr[state.RDI] = 0x20000;
+                    m.regs.rflags = 0x202;
+                    std.mem.writeInt(u64, m.mapPage(0x20000, 0)[0..8], v, .little);
+                }
+                const x = ms[0].run(100);
+                const y = ms[1].runRef(100);
+                expectEqMachines(&ms[0].used(), &ms[1].used(), x, y) catch |err| {
+                    std.debug.print("compat {} code {x} a={x} b={x} value={x}\n", .{ compat, code[0..n], ab[0], ab[1], v });
+                    return err;
+                };
+            };
+            pc = 0x100000 + (pc + 32) % 0x4000;
+        };
+        try t.expectEqualSlices(u8, ms[1].mem, ms[0].mem);
+        if (jc.enabled) {
+            try t.expect(jitStats(&ms[0]).compiles != 0);
+            try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+        }
     }
 }
 
