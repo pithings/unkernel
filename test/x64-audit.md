@@ -42,6 +42,7 @@ proves nothing.
 | `x87-fp-audit.c` | all 65,536 control words plus precision, rounding, masks, stack, NaN, denormal, environment, conversion, BCD and range boundaries |
 | `xstate-audit.c` | XSAVEC and XRSTOR round trips in loops: all 64 pairs of component masks, areas at every 64-byte offset across a page end; the restored x87, vector and MXCSR state |
 | `ed25519test.zig` | three RFC 8032 vectors, strict and cofactored verification, rejection of corrupted input, 32 generated key/message cases, a SHA-512 digest |
+| `string-audit.c` | MOVS and STOS in every size, with and without REP, REPNE and a 32-bit address size, both directions, overlaps from 0 to 4099 bytes on either side, page ends, counts from 0 to 700: 41,600 calls in x64, 29,120 in i386 |
 | fault, control, descriptor, RNG audits | signal frames and vectors, permissions and page boundaries, precise state, privilege, mode transitions, descriptors and TLS, entropy properties |
 
 Exact finite results and MXCSR are compared. Where the SDM leaves a result
