@@ -2937,7 +2937,7 @@ fn genRandomProgram(r: std.Random, buf: []u8, code_va: u64, data_va: u64, is_com
         const rex: u8 = 0x40 | (rex_w << 3) | ((s >> 3) << 2) | (d >> 3);
         const modrm: u8 = 0xc0 | (s_lo << 3) | d_lo;
 
-        switch (r.uintLessThan(u32, 17)) {
+        switch (r.uintLessThan(u32, 18)) {
             0 => {
                 const opk: u8 = @intCast(r.uintLessThan(u32, 8));
                 const opc: u8 = (opk << 3) | 1;
@@ -3106,6 +3106,37 @@ fn genRandomProgram(r: std.Random, buf: []u8, code_va: u64, data_va: u64, is_com
                 const enc: [3]u8 = if (r.boolean()) .{ 0x0f, 0xc7, 0xa7 } else .{ 0x0f, 0xae, 0xaf };
                 buf[pos..][0..7].* = enc ++ [4]u8{ 0, 4, 0, 0 };
                 pos += 7;
+            },
+            16 => {
+                // push rcx; push rdi; lea rsi, [rdi + d8]; mov ecx, count;
+                // [std]; [rep] movs/stos; cld; pop rdi; pop rcx
+                buf[pos..][0..2].* = .{ 0x51, 0x57 };
+                pos += 2;
+                if (!is_compat) {
+                    buf[pos] = 0x48;
+                    pos += 1;
+                }
+                const count: u8 = if (r.boolean()) r.int(u8) else r.uintLessThan(u8, 9);
+                buf[pos..][0..8].* = .{ 0x8d, 0x77, r.int(u8), 0xb9, count, 0, 0, 0 };
+                pos += 8;
+                if (r.uintLessThan(u32, 5) == 0) {
+                    buf[pos] = 0xfd;
+                    pos += 1;
+                }
+                if (r.uintLessThan(u32, 4) != 0) {
+                    buf[pos] = 0xf3;
+                    pos += 1;
+                }
+                if (r.uintLessThan(u32, 4) == 0) {
+                    buf[pos] = 0x66;
+                    pos += 1;
+                }
+                if (rex_w != 0) {
+                    buf[pos] = 0x48;
+                    pos += 1;
+                }
+                buf[pos..][0..4].* = .{ ([_]u8{ 0xa4, 0xa5, 0xaa, 0xab })[r.uintLessThan(usize, 4)], 0xfc, 0x5f, 0x59 };
+                pos += 4;
             },
             else => {
                 if (!is_compat) {

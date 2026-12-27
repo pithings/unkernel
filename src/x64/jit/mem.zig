@@ -348,7 +348,8 @@ const seg_ds: u8 = 2;
 const seg_ss: u8 = 4;
 const seg_cs: u8 = 8;
 
-fn flatTest(e: *Emit, slot: u8) void {
+/// Pushes 1 (i64) if segment `slot` is flat writable data, else 0.
+pub fn flatTest(e: *Emit, slot: u8) void {
     segmentField(e, "seg_attr", slot);
     e.k64(0x8e00);
     e.op(W.i64_and);
@@ -1866,8 +1867,8 @@ pub var hoist_count: struct { pre: u64 = 0, rg: u64 = 0 } = .{};
 /// executor (generic ops, vector ops without host SIMD, 16-byte atomics
 /// without inline stripes), or any op of a kind not listed in `inline_kinds`
 /// (a kind added later counts as one until it is listed there). A generic
-/// op counts as one also where x87.zig or mmx.zig compiles it inline. No
-/// TLB check is reused across one.
+/// op counts as one also where x87.zig, mmx.zig or string.zig compiles it
+/// inline. No TLB check is reused across one.
 pub fn barrier(e: *const Emit, op: Op) bool {
     if (!inline_kind[@intFromEnum(op.h)]) return true;
     if (!e.simd and (op.h == .load_v or op.h == .store_v or vec.isSimd(op.h))) return true;

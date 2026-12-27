@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Jeremy Su
 // Copyright (C) 2026 Gabriel Pérez
 const std = @import("std");
+const builtin = @import("builtin");
 const c = @import("state.zig");
 const d = @import("decode.zig");
 const alu = @import("alu.zig");
@@ -2241,7 +2242,11 @@ pub fn runOps(
     }
 }
 
+/// Tests: calls of jitGeneric.
+pub var generic_calls: u64 = 0;
+
 pub fn jitGeneric(regs_ptr: u64, cpu_ptr: u64, meta: u64, pc_va: u64) callconv(.c) u64 {
+    if (builtin.is_test) generic_calls += 1;
     const r: *Regs = @ptrFromInt(@as(usize, @intCast(regs_ptr)));
     const cpu: *Cpu = @ptrFromInt(@as(usize, @intCast(cpu_ptr)));
     const b_idx: usize = @intCast(meta >> 40);

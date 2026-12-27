@@ -22,6 +22,7 @@ pub const vec = @import("vec.zig");
 pub const x87 = @import("x87.zig");
 pub const intx = @import("intx.zig");
 pub const xstate = @import("xstate.zig");
+pub const string = @import("string.zig");
 
 pub const Op = O.Op;
 pub const C = jc.Jit(@This());
@@ -149,7 +150,7 @@ pub fn usage(o: Op) Use {
         .mem => mem.usage(o),
         .branch => branch.usage(o),
         .vec => vec.usage(o),
-        .none => if (o.h == .cross) crossUse(o) else x87.usage(o) orelse vec.mmx.genericUsage(o) orelse xstate.usage(o) orelse .{},
+        .none => if (o.h == .cross) crossUse(o) else x87.usage(o) orelse vec.mmx.genericUsage(o) orelse xstate.usage(o) orelse string.usage(o) orelse .{},
         .intx => intx.usage(o),
     };
 }
@@ -285,6 +286,13 @@ pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bo
         const raw: [*]const u8 = @ptrCast(ops(e.cpu(), b).ptr + b.n);
         return xstate.emit(e, o, at, f, raw + cur_raw_off);
     };
+    if (o.h == .generic and e.table) if (string.form(o)) |f| {
+        if (e.x.stale.any()) {
+            reload(e);
+            e.x.stale = .{};
+        }
+        return string.emit(e, o, at, f, cur_raw_off);
+    };
     if ((fam == .none and o.h != .cross) or (is_simd_op and !e.simd)) {
         if (e.table) {
             generic(e, o, at, cur_raw_off);
@@ -396,17 +404,7 @@ fn generic(e: *Emit, o: Op, at: At, raw_off: u16) void {
     const u = e.use.?.*;
     const eff = effectsOf(e, o, at, raw_off);
     spill(e, u, eff);
-    const c_cpu = e.cpu();
-    const b_idx: u64 = (@intFromPtr(at.b) - @intFromPtr(c_cpu.blocks().ptr)) / @sizeOf(Block);
-    // opexec.jitGeneric unpacks it.
-    const meta: u64 = (@as(u64, raw_off) << 15) | (@as(u64, o.len & 0x1f) << 27) | (@as(u64, at.k) << 32) | (b_idx << 40);
-    const pc_va = branch.stripKey(at.pc);
-
-    e.get(jc.l_x);
-    e.get(jc.l_cpu);
-    e.k64(meta);
-    e.k64(pc_va);
-    e.callTable(@intFromPtr(&opexec.jitGeneric));
+    callGeneric(e, o, at, raw_off);
     e.set(cm.l_t);
     x87.cwChanged(e);
     if (eff.other) mem.segmentsChanged(e);
@@ -421,19 +419,44 @@ fn generic(e: *Emit, o: Op, at: At, raw_off: u16) void {
         e.x.alu.cf_kept = false;
     }
 
-    e.get(cm.l_t);
+    genericResult(e, o, at, cm.l_t);
+    if (at.k + 1 == at.b.n) {
+        e.exit(nextPc(o, at.pc), jc.code_done);
+    }
+}
+
+/// The call of opexec.jitGeneric for generic op `o` (its result on the
+/// stack); memory holds the state it uses.
+pub fn callGeneric(e: *Emit, o: Op, at: At, raw_off: u16) void {
+    const c_cpu = e.cpu();
+    const b_idx: u64 = (@intFromPtr(at.b) - @intFromPtr(c_cpu.blocks().ptr)) / @sizeOf(Block);
+    // opexec.jitGeneric unpacks it.
+    const meta: u64 = (@as(u64, raw_off) << 15) | (@as(u64, o.len & 0x1f) << 27) | (@as(u64, at.k) << 32) | (b_idx << 40);
+    const pc_va = branch.stripKey(at.pc);
+
+    e.get(jc.l_x);
+    e.get(jc.l_cpu);
+    e.k64(meta);
+    e.k64(pc_va);
+    e.callTable(@intFromPtr(&opexec.jitGeneric));
+}
+
+/// After the call, with its result in local `ret`: go on (0), hand back (1)
+/// or leave at the next instruction (2) or at rip (3).
+pub fn genericResult(e: *Emit, o: Op, at: At, ret: u32) void {
+    e.get(ret);
     e.op(W.i64_eqz);
     e.op(W.i32_eqz);
     e.open(W.@"if", W.void_t);
 
-    e.get(cm.l_t);
+    e.get(ret);
     e.k64(1);
     e.op(W.i64_eq);
     e.open(W.@"if", W.void_t);
     e.handBack(at.k, at.pc);
     e.close();
 
-    e.get(cm.l_t);
+    e.get(ret);
     e.k64(2);
     e.op(W.i64_eq);
     e.open(W.@"if", W.void_t);
@@ -478,9 +501,6 @@ fn generic(e: *Emit, o: Op, at: At, raw_off: u16) void {
     e.brExit();
 
     e.close();
-    if (at.k + 1 == at.b.n) {
-        e.exit(nextPc(o, at.pc), jc.code_done);
-    }
 }
 
 /// Before a generic call: store what the module wrote and the call may read
