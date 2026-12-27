@@ -151,7 +151,8 @@ test("frameToNv12: a frame copyTo() refuses (format null) goes through a canvas;
 
 test("VA Wasm SIMD: frameToNv12 RGBA->NV12 and nv12ToBgrx match reference formulas across sizes and color spaces", async () => {
 	// frameToNv12 RGBA->NV12 (even and odd dimensions, BT.601 and BT.709)
-	for (const [w, h] of [[64, 32], [67, 39]] as const) {
+	// 15 wide: the plain loops; 643 wide: more rows than the module's memory takes at once
+	for (const [w, h] of [[64, 32], [67, 39], [15, 9], [643, 71]] as const) {
 		const rgba = Uint8Array.from({ length: w * h * 4 }, (_, i) => (i * 73 + (i >> 3) * 19 + 11) & 0xff);
 		for (const matrix of ["smpte170m", "bt709"]) {
 			const f = { ...frame("BGRX", w, h, [], rgba), colorSpace: { matrix, fullRange: false } };
@@ -179,7 +180,7 @@ test("VA Wasm SIMD: frameToNv12 RGBA->NV12 and nv12ToBgrx match reference formul
 	}
 
 	// nv12ToBgrx across all 8 (bt601, inFull, outFull) modes, odd, padded and cropped outputs
-	for (const [w, h, dw, dh] of [[64, 32, 64, 32], [67, 39, 67, 39], [32, 16, 48, 24], [48, 24, 32, 16]] as const) {
+	for (const [w, h, dw, dh] of [[64, 32, 64, 32], [67, 39, 67, 39], [32, 16, 48, 24], [48, 24, 32, 16], [15, 9, 17, 11], [643, 71, 650, 73]] as const) {
 		const { pitch, offsets, size } = nv12Layout(w, h);
 		const nv12 = Uint8Array.from({ length: size }, (_, i) => (i * 97 + (i >> 2) * 31 + 5) & 0xff);
 		for (const bt601 of [false, true])

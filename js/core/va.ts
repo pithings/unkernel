@@ -481,8 +481,9 @@ function flatNv12(w: number, h: number, y: number): Uint8Array {
  * An NV12 picture (w x h, `pitch`, CbCr at `uvOff`) as BGRX (B, G, R, 255
  * bytes: virgl's B8G8R8X8, DRM's XRGB8888) into dst (dw x dh, tightly
  * packed), top left, the rest black; BT.601 or BT.709, limited or full range
- * in and out, chroma from the sample at even coordinates. 16.16 fixed point
- * through tables.
+ * in and out, chroma from the sample at even coordinates. Wasm SIMD in Q20
+ * fixed point, else 16.16 through tables: the two differ by at most 1, on few
+ * bytes.
  */
 export function nv12ToBgrx(nv12: Uint8Array, w: number, h: number, pitch: number, uvOff: number, dst: Uint8Array, dw: number, dh: number, conv: Conversion): void {
 	if (nv12ToBgrxSimd(nv12, w, h, pitch, uvOff, dst, dw, dh, conv.bt601, conv.inFull, conv.outFull)) return;
