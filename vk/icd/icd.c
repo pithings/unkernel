@@ -446,6 +446,11 @@ static void pd_init(struct kw_physical_device *pd, struct kw_reply *rep, int wgp
 	const char *Fe = F ? js_skip(F) : NULL;
 #define HAS(name) (F && memmem(F, Fe - F, "\"" name "\"", strlen(name) + 2) != NULL)
 	VkPhysicalDeviceFeatures *f = &pd->features;
+	/* WebGPU keeps shader accesses inside their bindings, and the host draws
+	 * a vkCmdDraw past a vertex buffer's end as an indexed draw
+	 * (vk/PROTOCOL.md, Amendments, "Robust buffer access", with the cases
+	 * not covered). Dawn takes no device without it. */
+	f->robustBufferAccess = 1;
 	f->fullDrawIndexUint32 = 1;
 	f->imageCubeArray = 1;
 	f->independentBlend = 1;

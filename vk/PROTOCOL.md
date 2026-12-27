@@ -1067,3 +1067,12 @@ sides can (Amendments, "External present").
   is past 2^31 - 1 or it draws more than 2^22 vertices. Those, and
   instance-rate attributes past the end, are still refused (the device is
   lost).
+- Robust buffer access (2026-12-27, ICD): robustBufferAccess is true.
+  WebGPU keeps every shader access inside its binding, each binding lies
+  in its VkBuffer's own GPU buffer, and non-indexed draws past a vertex
+  buffer's end are drawn indexed ("Draws past a vertex buffer's end").
+  Not covered: instance-rate attributes past the end, the vkCmdDraw
+  cases that amendment still refuses, and a buffer binding smaller than
+  WebGPU's minimum binding size for the shader's block, which lose the
+  device; image atomics on storage texel buffers, whose coordinate the
+  translator does not check against the view.

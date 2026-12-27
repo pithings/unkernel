@@ -148,7 +148,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   the translator on `test/vk/guest/double.comp` (skipped without
   `kwvk-naga.wasm`).
 - `node test/vk/host/check.mjs`: the host renderer alone in headless Chrome
-  with a fake client (155 cases, the failures that must reach the guest
+  with a fake client (157 cases, the failures that must reach the guest
   included: refused and unusable pipelines, lost devices; a pipeline made
   with its read-only buffers kept and dispatched with them in a buffer it
   also writes; a 512-wide shared-memory reduction on 256 invocations;
@@ -157,7 +157,8 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   several submits under a conversion that changes per resolve, and a
   sample that reads 0, never going backwards; descriptor copies
   past a binding's end; storage image arrays indexed dynamically; a draw
-  past a vertex buffer's end; uniform bindings of 252 bytes read by a 256-byte
+  past a vertex buffer's end; storage accesses past a binding's end;
+  uniform bindings of 252 bytes read by a 256-byte
   block; block-compressed copies ending mid-block (BC1, ASTC 6x6) and
   BC1 to and from R32G32_UINT; unwritten textures and samplers, unwritten
   immutable samplers; multi-draw indirect at strides past the record;
@@ -541,7 +542,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
 
 - Not offered: geometry and tessellation shaders,
   1D-array storage images (WGSL has none), linear-tiling images,
-  robustBufferAccess, logicOp, fillModeNonSolid, wide
+  logicOp, fillModeNonSolid, wide
   lines, large points, shaderInt16/Int64/Float64, pipeline statistics
   queries, sparse resources; subgroup clustered reductions, elect and
   ballot counts in shaders (naga lacks them).
