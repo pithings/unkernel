@@ -320,6 +320,7 @@ static void pd_init(struct kw_physical_device *pd, struct kw_reply *rep, int wgp
 	}
 	/* the host turns swapchain images into a page compositor's pictures (wsi.c, external buffers) */
 	pd->ext_token = (uint32_t)js_num(js_get(js_get(rep->json, "external"), "token"), 0);
+	pd->submit_readback = js_num(js_get(rep->json, "submitReadback"), 0) == 1;
 	uint32_t t2 = lim(L, "maxTextureDimension2D", 8192);
 	pd->max2d = t2;
 	l->maxImageDimension1D = lim(L, "maxTextureDimension1D", 8192);
@@ -965,6 +966,7 @@ static void send_diff_range(struct kw_device *d, struct kw_buffer *b, uint64_t l
 			kw_stats.writes++;
 		}
 		memcpy(t + start, s + start, end - start);
+		m->sent_seq = d->seq;
 		i = end;
 	}
 }
@@ -1109,6 +1111,7 @@ void kw_readback(struct kw_device *d, struct kw_memory *only)
 			}
 			struct kw_ranges r = b->dirty;
 			b->dirty.n = 0;
+			b->read_seq = d->seq;
 			if (b->offset >= b->mem->size)
 				continue;
 			/* only the ranges submitted work may have written (vk/PROTOCOL.md) */
@@ -2397,6 +2400,59 @@ static int64_t mono_ns(void)
 	return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
+/*
+ * Merges the bytes a fence's submit read back (vk/PROTOCOL.md, Amendments,
+ * "Readback at submit") into the shadows, as kw_readback merges a
+ * readBuffer's, and under the same rb_mu, so a readBuffer sent before
+ * (older bytes) is merged first. Skipped: a buffer read back since by a
+ * newer request (read_seq; it has those newer bytes), and one whose memory
+ * the ICD sent bytes of since the submit (the reply's copy would revert
+ * them where the shadow equals the last-sent copy), which stays marked for
+ * the next wait's readBuffer. A buffer merged and marked by no later
+ * submit is no longer dirty.
+ */
+static void submit_readback_merge(struct kw_device *d, uint64_t seq, const struct kw_rb *rb, uint32_t nrb, struct kw_reply *rep)
+{
+	size_t total = 0;
+	for (uint32_t i = 0; i < nrb; i++)
+		total += rb[i].n;
+	if (!rep->bin || rep->binlen != total) {
+		kw_err("vkQueueSubmit: the reply carries %zu bytes of readback, %zu asked: read back by readBuffer instead", rep->bin ? rep->binlen : 0, total);
+		return;
+	}
+	pthread_mutex_lock(&d->rb_mu);
+	pthread_mutex_lock(&d->mu);
+	size_t at = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		at = 0;
+		for (uint32_t i = 0; i < nrb; at += rb[i++].n) {
+			const struct kw_rb *e = &rb[i];
+			struct kw_buffer *b = d->buffers;
+			while (b && !(b == e->buf && b->id == e->id))
+				b = b->next;
+			if (!b || !b->mem || !b->mem->shadow || b->read_seq >= seq || b->mem->sent_seq >= seq)
+				continue;
+			if (pass == 0) { /* every range first: a buffer may have several */
+				/* as kw_readback: not past the buffer's own size (the range
+				 * is 4-aligned), nor its memory's */
+				uint64_t pos = b->offset + e->lo, end = round4(b->mem->size), n = e->lo < b->size ? b->size - e->lo : 0;
+				if (n > e->n)
+					n = e->n;
+				if (pos < end)
+					merge_read(b->mem->shadow + pos, b->mem->sent ? b->mem->sent + pos : NULL, rep->bin + at,
+						   n < end - pos ? n : end - pos);
+			} else {
+				b->read_seq = seq;
+				if (b->dirty_seq <= seq)
+					b->dirty.n = 0;
+			}
+		}
+	}
+	kw_stats.read_bytes += total;
+	pthread_mutex_unlock(&d->mu);
+	pthread_mutex_unlock(&d->rb_mu);
+}
+
 /* waits up to slice_ns for f's submit reply; 1 when f is signaled. Several
  * threads may wait on one fence: each waits in slices and rechecks. */
 static int fence_wait_slice(struct kw_device *d, struct kw_fence *f, int64_t slice_ns)
@@ -2413,8 +2469,19 @@ static int fence_wait_slice(struct kw_device *d, struct kw_fence *f, int64_t sli
 		 * the link): the device is lost, the fence counts as signaled so no
 		 * waiter hangs, and every wait reports VK_ERROR_DEVICE_LOST */
 		uint64_t seq = f->seq;
-		if (rep && !kw_reply_lost(d->link, rep, "vkQueueSubmit"))
+		/* the thread that takes the list merges and frees it (another may
+		 * find the link dead meanwhile) */
+		uint32_t nrb = f->nrb;
+		struct kw_rb *rb = __atomic_exchange_n(&f->rb, NULL, __ATOMIC_ACQ_REL);
+		if (rep && !kw_reply_lost(d->link, rep, "vkQueueSubmit")) {
+			if (rb)
+				submit_readback_merge(d, seq, rb, nrb, rep);
 			tl_reached(d, seq); /* timeline values of its submit and earlier ones */
+		}
+		if (rb) {
+			free(rb);
+			__atomic_sub_fetch(&d->rb_pending, 1, __ATOMIC_RELEASE);
+		}
 		reply_free(rep);
 		/* signaled before the reply id is cleared, so a thread that reads
 		 * the id and then signaled always sees one of them (seeing neither,
@@ -3600,6 +3667,55 @@ static void tl_reached(struct kw_device *d, uint64_t seq)
 }
 
 /*
+ * What the submit with fence f reads back (vk/PROTOCOL.md, Amendments,
+ * "Readback at submit"): every range a wait would read back now, i.e. the
+ * marked ranges of buffers whose memory is mapped, appended to the submit
+ * j as "readback" and kept in f for its reply. They stay marked until the
+ * reply is merged, so one such submit at a time (a later one would carry
+ * them again), and none over 64 ranges or 16 MiB: the wait's readBuffer
+ * requests read them then, as without. Under d->mu.
+ */
+static void submit_readback_list(struct kw_device *d, struct kw_fence *f, struct jb *j)
+{
+	enum { MAXR = 64 };
+	const uint64_t MAXBYTES = 16u << 20;
+	struct kw_rb rb[MAXR];
+	uint32_t n = 0;
+	uint64_t total = 0;
+	if (__atomic_load_n(&d->rb_pending, __ATOMIC_ACQUIRE))
+		return;
+	for (struct kw_buffer *b = d->buffers; b; b = b->next) {
+		if (!b->dirty.n || !b->mem || !b->mem->shadow || !b->mem->mapped || b->offset >= b->mem->size)
+			continue;
+		/* as kw_readback: 4-aligned, within the buffer and its memory */
+		uint64_t size = (b->size + 3) & ~3ull, room = round4(b->mem->size) - b->offset;
+		if (size > room)
+			size = room;
+		for (int k = 0; k < b->dirty.n; k++) {
+			uint64_t lo = b->dirty.lo[k] & ~3ull, hi = b->dirty.hi[k] < size ? (b->dirty.hi[k] + 3) & ~3ull : size;
+			if (hi > size)
+				hi = size;
+			if (lo >= hi)
+				continue;
+			total += hi - lo;
+			if (n == MAXR || total > MAXBYTES)
+				return;
+			rb[n++] = (struct kw_rb){b, b->id, lo, hi - lo};
+		}
+	}
+	if (!n || !(f->rb = malloc(n * sizeof *rb)))
+		return;
+	memcpy(f->rb, rb, n * sizeof *rb);
+	f->nrb = n;
+	__atomic_add_fetch(&d->rb_pending, 1, __ATOMIC_RELAXED);
+	JS(j, ",\"readback\":[");
+	for (uint32_t i = 0; i < n; i++)
+		jb_printf(j, "%s{\"buffer\":%u,\"offset\":%llu,\"size\":%llu}", i ? "," : "", rb[i].id, (unsigned long long)rb[i].lo,
+			  (unsigned long long)rb[i].n);
+	JS(j, "]");
+}
+
+/*
  * Sends one vkQueueSubmit of the command buffers, signalling the timeline
  * values `sig` and the fence f; under q_mu, in queue order.
  */
@@ -3630,6 +3746,7 @@ static void submit_send(struct kw_device *d, struct kw_cmdbuf *const *cbs, uint3
 	t0 = kw_now();
 	struct jb j = {0};
 	JS(&j, "{\"op\":\"vkQueueSubmit\",\"cmds\":[");
+	uint64_t seq = ++d->seq;
 	int any = 0;
 	int writes_mapped = 0; /* the GPU may write host-visible memory (the lists hold no device-only buffer) */
 	for (uint32_t k = 0; k < ncb; k++) {
@@ -3640,19 +3757,24 @@ static void submit_send(struct kw_device *d, struct kw_cmdbuf *const *cbs, uint3
 			jb_put(&j, cb->cmds.p, cb->cmds.n);
 			any = 1;
 		}
-		for (size_t w = 0; w < cb->nwritten; w++)
+		for (size_t w = 0; w < cb->nwritten; w++) {
 			for (int q = 0; q < cb->written[w].r.n; q++)
 				kw_ranges_add(&cb->written[w].buf->dirty, cb->written[w].r.lo[q], cb->written[w].r.hi[q]);
+			cb->written[w].buf->dirty_seq = seq;
+		}
 		writes_mapped |= cb->nwritten > 0;
 	}
-	JS(&j, "]}");
-	uint64_t seq = ++d->seq;
+	JS(&j, "]");
 	/* the rule fences have (vk/PROTOCOL.md, Amendments, "Fences at
 	 * submit"): what may write memory the app can read is done at its reply */
 	int slow = d->fence_sync || writes_mapped;
 	uint32_t fast = 0;
-	if (f)
+	if (f) {
 		f->seq = seq;
+		if (slow && d->pd->submit_readback)
+			submit_readback_list(d, f, &j);
+	}
+	JS(&j, "}");
 	if (f && slow) {
 		__atomic_store_n(&f->signaled, 0, __ATOMIC_RELAXED);
 		f->polls = 0;

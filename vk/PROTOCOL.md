@@ -67,7 +67,8 @@ processes requests strictly in order.
  "formats":{ "<VkFormat number>": caps, ... },
  "subgroupSize":S,
  "texelBuffers":{"formats":{ "<VkFormat number>": bits, ... },"maxElements":N},   (Amendments, "Texel buffers")
- "external":{"token":T}}   (only where the host offers external present: Amendments, "External present")
+ "external":{"token":T},   (only where the host offers external present: Amendments, "External present")
+ "submitReadback":1}   (Amendments, "Readback at submit")
 ```
 `subgroupSize`: the subgroup size the ICD reports, which the host
 translates compute shaders for (Amendments, "Subgroup size").
@@ -1060,3 +1061,21 @@ sides can (Amendments, "External present").
     not decorated NonWritable), GPU-written there for readback. The same
     scan recognizes plain storage buffers that the module never writes,
     so they are not read back after a fence wait.
+- Readback at submit (2026-12-27, ICD, host): the hello reply has
+  `submitReadback: 1`. A vkQueueSubmit whose fence signals at its reply
+  ("Fences at submit") then carries `readback`, when there is any:
+  `[{buffer, offset, size}]`, 4-aligned and within the buffer's size
+  rounded up to 4, the ranges a wait would read back now (every marked
+  range of buffers whose memory is mapped; none past 64 ranges or 16
+  MiB, or while another submit's is not merged yet). The host checks
+  them before anything of the submit runs (a bad one, more than 64 or 16
+  MiB, or one on a submit without a reply fails the submit: the device
+  is lost), copies them after its work into one staging buffer, and
+  replies once that is mapped, with their bytes back to back as the
+  reply's binary. The ICD merges them into the shadows when it takes the
+  reply, so a fence wait is one round trip instead of two (the reply,
+  then readBuffer). The ranges stay marked until then: a wait that comes
+  first reads them with readBuffer as before. A buffer that a newer read
+  covered keeps that read's bytes; one whose memory the ICD has sent
+  bytes of since the submit skips the reply's bytes and is read back by
+  readBuffer.

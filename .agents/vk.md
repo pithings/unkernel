@@ -26,7 +26,8 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   may read or write (vk/PROTOCOL.md, Amendments, "Submit flush"); the ranges of mapped buffers that
   submitted work may write (copy regions, storage buffers and storage
   texel buffers the bound pipeline's SPIR-V may write, as bound) are read
-  back at fence waits. Its physical device is an
+  back at fence waits, by the fence's submit itself where the host offers it
+  (vk/PROTOCOL.md, Amendments, "Readback at submit"). Its physical device is an
   integrated GPU whose limits, features and formats come from the host's
   hello reply (WebGPU's; texel buffer formats from its `texelBuffers`), as does its subgroup size (32; no subgroup
   operation, supportedStages 0, which Vulkan 1.1 does not allow: it wants
@@ -148,7 +149,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   the translator on `test/vk/guest/double.comp` (skipped without
   `kwvk-naga.wasm`).
 - `node test/vk/host/check.mjs`: the host renderer alone in headless Chrome
-  with a fake client (153 cases, the failures that must reach the guest
+  with a fake client (155 cases, the failures that must reach the guest
   included: refused and unusable pipelines, lost devices; a pipeline made
   with its read-only buffers kept and dispatched with them in a buffer it
   also writes; a 512-wide shared-memory reduction on 256 invocations;
@@ -156,7 +157,8 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   timestamps over
   several submits under a conversion that changes per resolve, and a
   sample that reads 0, never going backwards; descriptor copies
-  past a binding's end; uniform bindings of 252 bytes read by a 256-byte
+  past a binding's end; a submit's readback, and one refused before the
+  submit runs; uniform bindings of 252 bytes read by a 256-byte
   block; block-compressed copies ending mid-block (BC1, ASTC 6x6) and
   BC1 to and from R32G32_UINT; unwritten textures and samplers, unwritten
   immutable samplers; multi-draw indirect at strides past the record;
@@ -214,8 +216,10 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   sync request (counted in `KWVK_TRACE`), wait before signal held and
   released in order by another thread's vkSignalSemaphore or an earlier
   held submit, wait-idle across a release, wait any and all, timeouts,
-  device loss with a held submit, and the inter-stage limit per engine),
-  c (`vkcube --wsi wayland`
+  device loss with a held submit, and the inter-stage limit per engine;
+  readback: each fence wait sees its own submit's results and no CPU
+  write reverted, under frames in flight, two threads on one fence and a
+  second thread submitting), c (`vkcube --wsi wayland`
   under `weston --backend=headless --renderer=pixman --debug`, started by
   the page's `/usr/local/bin/kwvk-wl CMD`; then a running vkcube's frame
   taken by `weston-screenshooter` and judged: many colours, the LunarG
