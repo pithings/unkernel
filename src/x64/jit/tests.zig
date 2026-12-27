@@ -2945,7 +2945,7 @@ fn genRandomProgram(r: std.Random, buf: []u8, code_va: u64, data_va: u64, is_com
         const rex: u8 = 0x40 | (rex_w << 3) | ((s >> 3) << 2) | (d >> 3);
         const modrm: u8 = 0xc0 | (s_lo << 3) | d_lo;
 
-        switch (r.uintLessThan(u32, 18)) {
+        switch (r.uintLessThan(u32, 19)) {
             0 => {
                 const opk: u8 = @intCast(r.uintLessThan(u32, 8));
                 const opc: u8 = (opk << 3) | 1;
@@ -3145,6 +3145,37 @@ fn genRandomProgram(r: std.Random, buf: []u8, code_va: u64, data_va: u64, is_com
                 }
                 buf[pos..][0..4].* = .{ ([_]u8{ 0xa4, 0xa5, 0xaa, 0xab })[r.uintLessThan(usize, 4)], 0xfc, 0x5f, 0x59 };
                 pos += 4;
+            },
+            17 => {
+                // [cmp;] ROL, ROR, SHL, SHR or SAR of a byte or word, in a
+                // register or [rdi + d8], by an immediate, 1 or CL
+                if (r.boolean()) {
+                    buf[pos..][0..2].* = .{ 0x39, modrm };
+                    pos += 2;
+                }
+                const wide: u8 = @intFromBool(r.boolean());
+                if (wide != 0) {
+                    buf[pos] = 0x66;
+                    pos += 1;
+                }
+                const in_mem = r.boolean();
+                if (!is_compat and !in_mem and (d >= 8 or r.boolean())) {
+                    buf[pos] = 0x40 | (d >> 3);
+                    pos += 1;
+                }
+                const kind = ([_]u8{ 0, 1, 4, 5, 7 })[r.uintLessThan(usize, 5)] << 3;
+                const form = ([_]u8{ 0xc0, 0xd0, 0xd2 })[r.uintLessThan(usize, 3)];
+                buf[pos] = form | wide;
+                buf[pos + 1] = if (in_mem) 0x47 | kind else 0xc0 | kind | d_lo;
+                pos += 2;
+                if (in_mem) {
+                    buf[pos] = r.uintLessThan(u8, 128);
+                    pos += 1;
+                }
+                if (form == 0xc0) {
+                    buf[pos] = r.uintLessThan(u8, 40);
+                    pos += 1;
+                }
             },
             else => {
                 if (!is_compat) {
@@ -4960,6 +4991,24 @@ test "x64 jit: compatibility direct targets honor a CS limit lowered after compi
     }
 }
 
+/// As expectEqMachines, for a slice of a random program. The tiers take the
+/// charge of a REP MOVS or STOS (ctrl.zig `repCharge`) at different
+/// instructions, compiled code with the rest of its block still to run: a
+/// slice that a charge ends may end later in it. The reference then runs on
+/// to the same instruction.
+fn expectEqSlices(ms: *[2]Machine, prog: []const u8, ev_t: u32, ev_r: u32) !void {
+    const strings = std.mem.indexOf(u8, prog, &.{ 0xfc, 0x5f, 0x59 }) != null; // genRandomProgram's case 16
+    var ev = ev_r;
+    if (strings and ev == kw.KW_EV_BUDGET and ms[0].cpu.icount == ms[1].cpu.icount) {
+        for (0..tier.max_block) |_| {
+            if (ev != kw.KW_EV_BUDGET or (ev == ev_t and ms[0].regs.rip == ms[1].regs.rip)) break;
+            ev = ms[1].runRef(1);
+        }
+        ms[1].cpu.icount = ms[0].cpu.icount;
+    }
+    try expectEqMachines(&ms[0], &ms[1], ev_t, ev);
+}
+
 test "x64 jit: randomized 64-bit instruction fuzz vs reference in lockstep" {
     var prog: [512]u8 = undefined;
     for (1..121) |seed| {
@@ -4993,7 +5042,8 @@ test "x64 jit: randomized 64-bit instruction fuzz vs reference in lockstep" {
         const budget: u64 = 100 + (seed % 3) * 1000;
         const ev_t = ms[0].run(budget);
         const ev_r = ms[1].runRef(budget);
-        try expectEqMachines(&ms[0], &ms[1], ev_t, ev_r);
+        errdefer std.debug.print("seed {} code {x}\n", .{ seed, prog[0..len] });
+        try expectEqSlices(&ms, prog[0..len], ev_t, ev_r);
         if (jc.enabled) try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
     }
 }
@@ -5023,7 +5073,8 @@ test "x64 jit: randomized 32-bit compat instruction fuzz vs reference in lockste
         const budget: u64 = 100 + (seed % 3) * 1000;
         const ev_t = ms[0].run(budget);
         const ev_r = ms[1].runRef(budget);
-        try expectEqMachines(&ms[0], &ms[1], ev_t, ev_r);
+        errdefer std.debug.print("seed {} code {x}\n", .{ seed, prog[0..len] });
+        try expectEqSlices(&ms, prog[0..len], ev_t, ev_r);
         if (jc.enabled) try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
     }
 }
@@ -7370,7 +7421,11 @@ test "x64 jit: flags are dead only where nothing can see them" {
 
 test "x64 jit: every flag producer and condition at every width matches the reference" {
     // [producer][condition]; the condition is read by SETcc and by Jcc, the
-    // complete flags after it by INT3 (whose hand-back stores them).
+    // complete flags after it by INT3 (whose hand-back stores them). Every
+    // producer, on a register and in memory, also follows each kind of lazy
+    // state. A memory form may fault with that state's flags, so they are
+    // live until it replaces them; before a register form that replaces all
+    // six they are dead.
     const Producer = struct { op: u8, modrm: u8, imm: ?u8 = null };
     const producers = [_]Producer{
         .{ .op = 0x00, .modrm = 0xc8 }, // ADD
@@ -7391,28 +7446,38 @@ test "x64 jit: every flag producer and condition at every width matches the refe
         .{ .op = 0xd0, .modrm = 0xf8 }, // SAR 1
         .{ .op = 0xc0, .modrm = 0xe8, .imm = 3 }, // SHR 3
         .{ .op = 0xc0, .modrm = 0xe0, .imm = 7 }, // SHL 7
+        .{ .op = 0xc0, .modrm = 0xf8, .imm = 5 }, // SAR 5
+        .{ .op = 0xd2, .modrm = 0xe0 }, // SHL CL
+        .{ .op = 0xd2, .modrm = 0xe8 }, // SHR CL
+        .{ .op = 0xd2, .modrm = 0xf8 }, // SAR CL
+        .{ .op = 0xc0, .modrm = 0xc0, .imm = 3 }, // ROL 3
+        .{ .op = 0xd0, .modrm = 0xc8 }, // ROR 1
+    };
+    const before = [_]?Producer{
+        null,
+        .{ .op = 0x38, .modrm = 0xca }, // CMP EDX, ECX
+        .{ .op = 0x00, .modrm = 0xca }, // ADD
+        .{ .op = 0x18, .modrm = 0xca }, // SBB
+        .{ .op = 0x20, .modrm = 0xca }, // AND
+        .{ .op = 0xfe, .modrm = 0xca }, // DEC EDX
+        .{ .op = 0xc0, .modrm = 0xea, .imm = 3 }, // SHR EDX, 3
     };
     const values = [_]u64{ 0, 1, 0x7f, 0x80, 0xff, 0x7fff, 0x8000, 0xffff, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, 0xffff_ffff_ffff_ffff, 0x1234_5678_9abc_def0 };
     var ms: [2]Machine = .{ try Machine.init(t.allocator, false), try Machine.init(t.allocator, false) };
     defer for (&ms) |*m| m.deinit();
-    var pc: u64 = 0x10000;
-    for (producers) |p| for ([_]u8{ 8, 16, 32, 64 }) |size| for (0..16) |cc| for ([_]bool{ false, true }) |jump| {
+    for (&ms) |*m| m.mapData(0x20000, 1, PTE_R | PTE_W);
+    var pc: u64 = 0x100000;
+    var program: usize = 0;
+    for (before) |first| for (producers) |p| for ([_]u8{ 8, 16, 32, 64 }) |size| for (0..16) |cc| for ([_]bool{ false, true }) |jump| for ([_]bool{ false, true }) |mem| {
+        if (if (first == null) mem else jump == (cc & 4 != 0)) continue;
         var code: [24]u8 = undefined;
         var n: usize = 0;
-        if (size == 16) {
-            code[n] = 0x66;
-            n += 1;
-        } else if (size == 64) {
-            code[n] = 0x48;
-            n += 1;
-        }
-        // 83 /7 ib is CMP's immediate form of 80 at the other widths.
-        code[n] = p.op + @as(u8, if (size == 8) 0 else if (p.op == 0x80) 3 else 1);
-        code[n + 1] = p.modrm;
-        n += 2;
-        if (p.imm) |imm| {
-            code[n] = imm;
-            n += 1;
+        for ([_]?Producer{ first, p }, 0..) |maybe, k| {
+            const x = maybe orelse continue;
+            if (size == 16) pushInsn(&code, &n, &.{0x66}) else if (size == 64) pushInsn(&code, &n, &.{0x48});
+            // 83 /7 ib is CMP's immediate form of 80 at the other widths.
+            pushInsn(&code, &n, &.{ x.op + @as(u8, if (size == 8) 0 else if (x.op == 0x80) 3 else 1), if (mem and k == 1) x.modrm & 0x38 | 3 else x.modrm }); // [RBX]
+            if (x.imm) |imm| pushInsn(&code, &n, &.{imm});
         }
         const tail: []const u8 = if (jump)
             &.{ 0x70 | @as(u8, @intCast(cc)), 2, 0x89, 0xc7, 0xcc } // Jcc +2; MOV EDI, EAX; INT3
@@ -7421,23 +7486,28 @@ test "x64 jit: every flag producer and condition at every width matches the refe
         @memcpy(code[n..][0..tail.len], tail);
         for (&ms) |*m| m.code(pc, code[0 .. n + tail.len]);
         for (values, 0..) |a, i| for (values, 0..) |b, j| {
-            if ((i + j + cc) % 3 != 0) continue;
+            if (if (first == null) (i + j + cc) % 3 != 0 else (i * values.len + j + program) % 53 != 0) continue;
             for (&ms) |*m| {
                 m.regs.rip = pc;
                 m.regs.gpr[state.RAX] = a;
                 m.regs.gpr[state.RCX] = b;
-                m.regs.gpr[state.RDX] = 0x5555;
+                m.regs.gpr[state.RDX] = if (first == null or i & 1 != 0) 0x5555 else b;
+                m.regs.gpr[state.RBX] = 0x20000;
+                std.mem.writeInt(u64, m.mapPage(0x20000, 0)[0..8], a, .little);
                 m.regs.gpr[state.RDI] = 0;
                 m.regs.rflags = if ((i ^ j) & 1 != 0) 0xad7 else 0x202;
             }
             const x = ms[0].run(100);
-            expectEqMachines(&ms[0], &ms[1], x, ms[1].runRef(100)) catch |err| {
-                std.debug.print("producer {x} /{x} size {} cc {} jump {} a={x} b={x}\n", .{ p.op, p.modrm, size, cc, jump, a, b });
+            const y = ms[1].runRef(100);
+            expectEqMachines(&ms[0].used(), &ms[1].used(), x, y) catch |err| {
+                std.debug.print("after {any}: producer {x} /{x} size {} cc {} jump {} mem {} a={x} b={x}\n", .{ first, p.op, p.modrm, size, cc, jump, mem, a, b });
                 return err;
             };
         };
-        pc += 32;
+        program += 1;
+        pc = 0x100000 + (pc + 32) % 0x4000;
     };
+    try t.expectEqualSlices(u8, ms[1].mem, ms[0].mem);
     if (jc.enabled) {
         try t.expect(jitStats(&ms[0]).compiles != 0);
         try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
