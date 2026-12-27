@@ -67,7 +67,9 @@ pub const Priv = extern struct {
     mem_segment: u8 = 0,
     debug_changed: bool = false,
     avx_disabled: bool = false,
-    _mem_pad: [1]u8 = @splat(0),
+    /// Memory operands of a segment (`mem_segment`) below this need no check
+    /// but the TLB's in the decoded tier (`noteEasy`).
+    easy_seg: u8 = 0,
     stop_tier: u32 = 0,
     /// Low 32 bits of (start pc + 1) of the last instruction that began in
     /// an interrupt shadow (`beginInstruction`); a MOV SS or POP SS there
@@ -398,6 +400,23 @@ pub fn checkAlignment(s: St, va: u64, size: u64, writing: bool) Error!void {
     const access: core.Access = if (writing) .write else .read;
     try probeAccess(s, va, size, access);
     return error.AlignmentCheck;
+}
+
+/// Set `easy_seg` from the registers: when a run starts, and after the
+/// reference executor ran an instruction (nothing else changes EFLAGS.AC, the
+/// mode or a segment's cache). With AC clear, 64-bit mode checks nothing a
+/// TLB hit does not imply (`Cpu.beginLowRun`), and compatibility mode
+/// nothing while DS and SS are flat; an access past 4 GiB crosses a page.
+pub fn noteEasy(s: St) void {
+    const r = s.r;
+    var flat: u8 = 7;
+    if (r.is_compat != 0) {
+        flat = 5;
+        for ([_]u8{ 2, 3 }) |i| {
+            if ((r.seg_attr[i] & 0x8e00) != 0x8200 or r.seg_base[i] != 0 or r.seg_limit[i] != 0xffff_ffff) flat = 0;
+        }
+    }
+    s.priv().easy_seg = if (r.rflags & 0x40000 != 0) 0 else flat;
 }
 
 pub inline fn readMem(s: St, comptime T: type, va: u64) Error!T {

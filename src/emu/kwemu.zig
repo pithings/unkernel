@@ -1841,6 +1841,20 @@ pub const Cpu = extern struct {
         return self.loadSlow(T, va);
     }
 
+    /// `load` if the TLB has the address, else null.
+    pub inline fn loadHit(self: *Cpu, comptime T: type, va: u64) ?T {
+        const e = &self.priv.tlb_r[@intCast((va >> page_shift) & (dtlb_n - 1))];
+        return if (e.tag == (va +% (@sizeOf(T) - 1)) >> page_shift) hostLoad(T, va +% e.add) else null;
+    }
+
+    /// `store` if the TLB has the address, else false.
+    pub inline fn storeHit(self: *Cpu, comptime T: type, va: u64, v: T) bool {
+        const e = &self.priv.tlb_w[@intCast((va >> page_shift) & (dtlb_n - 1))];
+        if (e.tag != (va +% (@sizeOf(T) - 1)) >> page_shift) return false;
+        hostStore(T, va +% e.add, v);
+        return true;
+    }
+
     noinline fn loadSlow(self: *Cpu, comptime T: type, va: u64) core.Error!T {
         if ((va & page_mask) + @sizeOf(T) <= page_size) return hostLoad(T, try self.readHost(va));
         const b0 = try self.readHost(va);

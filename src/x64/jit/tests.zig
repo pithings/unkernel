@@ -4310,6 +4310,33 @@ test "x64 jit: decoded INC, DEC and NEG leave the reference's flags" {
     };
 }
 
+test "x64 jit: a decoded access is not served by another page's TLB entry" {
+    // Two hits, then the same TLB set by a non-canonical address, an
+    // unmapped page and a read-only one.
+    for ([_]bool{ false, true }) |compat| for ([_]bool{ false, true }) |store| for ([_]u64{ 1 << 47, 1 << 52, 1 << 63, 0x100_0000, 0x200_0000 }) |bit| {
+        if (compat and bit > 0xffff_ffff) continue;
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            if (jc.enabled) m.cpu.priv.jit.threshold = std.math.maxInt(u16);
+            // mov eax, [rbx]; mov eax, [rbx+4]; mov eax, [rcx] or mov [rcx], eax; int3
+            m.code(0x10000, &.{ 0x8b, 0x03, 0x8b, 0x43, 0x04, if (store) 0x89 else 0x8b, 0x01, 0xcc });
+            _ = m.mapPage(0x20000, PTE_R | PTE_W);
+            if (bit == 0x200_0000) _ = m.mapPage(0x20000 | bit, PTE_R);
+        }
+        for (0..3) |_| {
+            for (&ms) |*m| {
+                m.regs.rip = 0x10000;
+                m.regs.gpr[state.RBX] = 0x20000;
+                m.regs.gpr[state.RCX] = 0x20000 | bit;
+            }
+            const a = ms[0].run(8);
+            try expectEqMachines(&ms[0], &ms[1], a, ms[1].runRef(8));
+            try t.expect((a == kw.KW_EV_BREAKPOINT) == (bit == 0x200_0000 and !store));
+        }
+    };
+}
+
 test "x64 jit: INC/DEC/NEG/NOT, IMUL and MUL with memory operands match the reference" {
     // forms[i]: the instruction bytes after optional 66/REX.W prefixes; the
     // operand is [rbx+8] (or [ebx+8]).

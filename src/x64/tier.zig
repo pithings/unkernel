@@ -421,6 +421,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
     const x: [*]u64 = @ptrCast(&regs.gpr);
     const h = &cpu.priv.hart;
     const s: c.St = .{ .r = regs, .h = h, .m = cpu };
+    c.noteEasy(s);
     var arena = cpu.opArena(Op);
     var xs: u32 = 0;
     var left_region = false;
@@ -467,6 +468,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                 return event(cpu, .fault, cpu.priv.fault_access, cpu.priv.fault_addr, 0);
             };
             cpu.finishSmc();
+            c.noteEasy(s);
             switch (e) {
                 .next => left -= 1,
                 .jump => {
