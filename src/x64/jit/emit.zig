@@ -542,6 +542,8 @@ pub const l_npc = cm.l_npc;
 pub const l_code = cm.l_code;
 pub const l_va = cm.l_va;
 pub const l_e = cm.l_e;
+pub const l_e32 = cm.l_e32;
+pub const l_x32 = cm.l_x32;
 pub const l_region = cm.l_region;
 
 pub fn ops(cpu: *Cpu, b: *const Block) []const Op {
@@ -666,7 +668,9 @@ pub fn warmHelpers(e: *Emit) void {
 
 pub fn locals(e: *Emit, region: bool) void {
     _ = region;
-    e.op(if (e.simd) 0x03 else 0x01);
+    e.op(if (e.simd) 0x04 else 0x02);
+    e.uleb(cm.n_a32);
+    e.op(W.i32_t);
     e.x.locals_at = e.reserve();
     e.op(W.i64_t);
     if (!e.simd) return;
@@ -686,8 +690,8 @@ fn patchCount(e: *Emit, at: usize, n: u32) void {
 
 pub fn finishLocals(e: *Emit) void {
     if (!e.ok) return;
-    const first = jc.l_jl + 1;
-    const end = @max(e.top + 1, jc.l_jl + 2);
+    const first = cm.l_npc;
+    const end = @max(e.top + 1, first + 1);
     if (!e.simd) {
         patchCount(e, e.x.locals_at, end - first);
     } else {
@@ -738,6 +742,11 @@ fn loadRegs(e: *Emit, use: Use) void {
 }
 
 pub fn prologue(e: *Emit, use: Use) void {
+    if (e.mem32) {
+        e.get(jc.l_x);
+        e.op(W.i32_wrap);
+        e.set(cm.l_x32);
+    }
     // The entered block's first instruction begins in the shadow of an SS
     // load: note its pc (rip here) for ctrl.ssLoadChained, as
     // state.beginInstruction does in the interpreter.

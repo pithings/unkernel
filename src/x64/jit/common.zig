@@ -9,15 +9,22 @@ const Use = jit.Use;
 const Emit = jit.Emit;
 const W = jc.W;
 
-pub const l_npc: u32 = 4;
-pub const l_code: u32 = 5;
-pub const l_va: u32 = 6;
-pub const l_e: u32 = 7;
-pub const l_region: u32 = 8;
-pub const l_rflags: u32 = 12;
-pub const l_t: u32 = 13;
+/// i32 locals, before the i64 ones: on a memory32 kernel the low half of
+/// `x` (set by the prologue) and the core's entry offset (jitcore.zig).
+pub const l_a32: u32 = 4;
+pub const n_a32 = 2;
+pub const l_x32: u32 = l_a32;
+pub const l_e32: u32 = l_a32 + 1;
+
+pub const l_npc: u32 = l_a32 + n_a32;
+pub const l_code: u32 = l_npc + 1;
+pub const l_va: u32 = l_npc + 2;
+pub const l_e: u32 = l_npc + 3;
+pub const l_region: u32 = l_npc + 4;
+pub const l_rflags: u32 = l_region + jc.n_region_locals;
+pub const l_t: u32 = l_rflags + 1;
 pub const n_t = 8;
-pub const l_alu: u32 = 21;
+pub const l_alu: u32 = l_t + n_t;
 pub const n_alu = 5;
 pub const l_flag_kind: u32 = l_alu + n_alu;
 pub const l_flag_lhs: u32 = l_flag_kind + 1;
@@ -49,7 +56,7 @@ pub const l_mxcsr: u32 = l_w + n_w;
 pub const n_locals_simd: u32 = l_mxcsr + 1;
 
 comptime {
-    std.debug.assert(l_region + jc.n_region_locals == l_rflags);
+    std.debug.assert(l_a32 == jc.l_jl + 1);
     std.debug.assert(l_t + n_t == l_alu and l_alu + n_alu == l_flag_kind and l_flag_res + 1 == l_mem and l_mem + n_mem == l_xbase);
     std.debug.assert(l_xbase + 16 == l_fsbase and l_fsbase + 1 == l_u);
 }

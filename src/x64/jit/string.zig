@@ -105,8 +105,12 @@ fn operand(e: *Emit, f: Form, r: u8, tlb_off: u64, host: u32) void {
         e.op(W.i64_gt_u);
         brIf(e, 0);
     }
-    e.get(cm.l_e);
-    e.addr();
+    if (e.mem32) {
+        e.get(cm.l_e32);
+    } else {
+        e.get(cm.l_e);
+        e.addr();
+    }
     e.mem(W.i64_load, 3, e.tlbAt(tlb_off) + 8);
     e.get(cm.l_va);
     e.op(W.i64_add);
