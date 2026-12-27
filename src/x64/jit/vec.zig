@@ -629,8 +629,7 @@ pub fn mxcsrFast(e: *Emit) void {
         e.k32(1);
         return;
     }
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.mem(W.i32_load, 2, mxcsr_off);
     e.tee(fp_mxcsr);
     // FTZ (bit 15) and DAZ (bit 6) are ignored: every compiled FP path

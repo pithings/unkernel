@@ -487,8 +487,7 @@ pub fn genericResult(e: *Emit, o: Op, at: At, ret: u32) void {
     }
     e.site = 0;
     sync(e);
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.mem(W.i64_load, 3, cm.rip_off);
     if (branch.isCompatBlock(at.b)) {
         e.k64(@as(u64, 1) << 63);
@@ -713,15 +712,13 @@ pub fn emitHelpers(e: *Emit) void {
 }
 
 fn load(e: *Emit, opc: u8, alignment: u8, byte_off: u64, l: u32) void {
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.mem(opc, alignment, byte_off);
     e.set(l);
 }
 
 fn store(e: *Emit, opc: u8, alignment: u8, byte_off: u64, l: u32) void {
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.get(l);
     e.mem(opc, alignment, byte_off);
 }
@@ -750,32 +747,27 @@ pub fn prologue(e: *Emit, use: Use) void {
     // The entered block's first instruction begins in the shadow of an SS
     // load: note its pc (rip here) for ctrl.ssLoadChained, as
     // state.beginInstruction does in the interpreter.
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.mem(W.i64_load, 3, @offsetOf(state.Regs, "interrupt_shadow"));
     e.op(W.i64_eqz);
     e.op(W.i32_eqz);
     e.open(W.@"if", W.void_t);
     e.get(jc.l_cpu);
     e.addr();
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.mem(W.i64_load, 3, cm.rip_off);
     e.k64(1);
     e.op(W.i64_add);
     e.op(W.i32_wrap);
     e.mem(W.i32_store, 2, x64_off + @offsetOf(state.Priv, "shadow_pc"));
     e.close();
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.k64(0);
     e.mem(W.i64_store, 3, @offsetOf(state.Regs, "interrupt_shadow"));
     // RF only inhibits the resumed instruction. No specialized op sets RF;
     // IRET executes through the generic control-transfer path.
-    e.get(jc.l_x);
-    e.addr();
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
+    cm.xAddr(e);
     e.mem(W.i64_load, 3, cm.rflags_off);
     e.k64(~@as(u64, 0x10000));
     e.op(W.i64_and);
@@ -797,8 +789,7 @@ pub fn epilogue(e: *Emit, use: Use) void {
 }
 
 pub fn storePc(e: *Emit) void {
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.get(l_npc);
     if (e.x.is_compat) {
         e.k64(0xffff_ffff);
@@ -829,13 +820,11 @@ const x64_off = jc.priv_off + @offsetOf(@FieldType(Cpu, "priv"), "x64");
 // clears RF/shadow in its prologue.
 pub fn chainPoll(e: *Emit) void {
     poll(e);
-    e.get(jc.l_cpu);
-    e.addr();
-    e.mem(W.i64_load8_u, 0, x64_off + @offsetOf(state.Priv, "debug_changed"));
+    const debug_changed_off = e.cpuAddr(x64_off + @offsetOf(state.Priv, "debug_changed"));
+    e.mem(W.i64_load8_u, 0, debug_changed_off);
     e.op(W.i32_wrap);
     e.op(W.i32_or);
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.mem(W.i64_load, 3, @offsetOf(state.Regs, "interrupt_shadow"));
     e.op(W.i64_eqz);
     e.op(W.i32_eqz);
@@ -845,14 +834,12 @@ pub fn chainPoll(e: *Emit) void {
 pub fn poll(e: *Emit) void {
     e.irqWord();
     if (!tier.multi_cpu) return;
-    e.get(jc.l_cpu);
-    e.addr();
-    e.mem(W.i64_load, 3, x64_off + @offsetOf(state.Priv, "epoch_ptr"));
+    const epoch_ptr_off = e.cpuAddr(x64_off + @offsetOf(state.Priv, "epoch_ptr"));
+    e.mem(W.i64_load, 3, epoch_ptr_off);
     e.addr();
     e.mem(W.i64_load, 3, 0);
-    e.get(jc.l_cpu);
-    e.addr();
-    e.mem(W.i64_load, 3, x64_off + @offsetOf(state.Priv, "seen_epoch"));
+    const seen_epoch_off = e.cpuAddr(x64_off + @offsetOf(state.Priv, "seen_epoch"));
+    e.mem(W.i64_load, 3, seen_epoch_off);
     e.op(W.i64_ne);
     e.op(W.i32_or);
     // Another CPU published a page of x86 code: leave, so that the run loop
@@ -861,9 +848,8 @@ pub fn poll(e: *Emit) void {
     e.k64(@intFromPtr(&kwemu.x64_mark_epoch.v));
     e.addr();
     e.mem(W.i64_load, 3, 0);
-    e.get(jc.l_cpu);
-    e.addr();
-    e.mem(W.i64_load, 3, x64_off + @offsetOf(state.Priv, "seen_mark_epoch"));
+    const seen_mark_epoch_off = e.cpuAddr(x64_off + @offsetOf(state.Priv, "seen_mark_epoch"));
+    e.mem(W.i64_load, 3, seen_mark_epoch_off);
     e.op(W.i64_ne);
     e.op(W.i32_or);
 }

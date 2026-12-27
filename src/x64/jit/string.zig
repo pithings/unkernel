@@ -304,15 +304,13 @@ fn slow(e: *Emit, o: Op, at: At, f: Form, raw_off: u16) void {
     const all = regs(f) | (if (f.store_only) cm.xbit(state.RAX) else 0);
     for (0..16) |r| {
         if (all & u.write & cm.xbit(@intCast(r)) == 0) continue;
-        e.get(jc.l_x);
-        e.addr();
+        cm.xAddr(e);
         e.get(cm.localGpr(@intCast(r)));
         e.mem(W.i64_store, 3, cm.gprOff(@intCast(r)));
     }
     if (u.flags_write) {
         // (DF and AC; the epilogue stores the exact flags)
-        e.get(jc.l_x);
-        e.addr();
+        cm.xAddr(e);
         e.get(cm.l_rflags);
         e.mem(W.i64_store, 3, cm.rflags_off);
     }
@@ -320,8 +318,7 @@ fn slow(e: *Emit, o: Op, at: At, f: Form, raw_off: u16) void {
     e.set(l_ret);
     for (0..16) |r| {
         if (regs(f) & cm.xbit(@intCast(r)) == 0) continue;
-        e.get(jc.l_x);
-        e.addr();
+        cm.xAddr(e);
         e.mem(W.i64_load, 3, cm.gprOff(@intCast(r)));
         e.set(cm.localGpr(@intCast(r)));
     }

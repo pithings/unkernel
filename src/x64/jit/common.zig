@@ -165,16 +165,24 @@ pub fn k128(e: *Emit, lo: u64, hi: u64) void {
     for (0..8) |i| e.op(@truncate(hi >> @intCast(i * 8)));
 }
 
+/// The memory operand `x` (struct kw_x64_regs).
+pub fn xAddr(e: *Emit) void {
+    if (e.mem32) {
+        e.get(l_x32);
+    } else {
+        e.get(jc.l_x);
+        e.addr();
+    }
+}
+
 pub fn loadV(e: *Emit, n: u8) void {
-    e.get(jc.l_x);
-    e.addr();
+    xAddr(e);
     e.vop(S.v128_load);
     e.uleb(4);
     e.uleb(vloOff(n));
     e.set(vloLoc(n));
 
-    e.get(jc.l_x);
-    e.addr();
+    xAddr(e);
     e.vop(S.v128_load);
     e.uleb(4);
     e.uleb(vhiOff(n));
@@ -182,15 +190,13 @@ pub fn loadV(e: *Emit, n: u8) void {
 }
 
 pub fn storeV(e: *Emit, n: u8) void {
-    e.get(jc.l_x);
-    e.addr();
+    xAddr(e);
     e.get(vloLoc(n));
     e.vop(S.v128_store);
     e.uleb(4);
     e.uleb(vloOff(n));
 
-    e.get(jc.l_x);
-    e.addr();
+    xAddr(e);
     e.get(vhiLoc(n));
     e.vop(S.v128_store);
     e.uleb(4);

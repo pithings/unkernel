@@ -424,8 +424,7 @@ pub fn segmentsChanged(e: *Emit) void {
 }
 
 fn segmentField(e: *Emit, comptime field: []const u8, slot: u8) void {
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.mem(W.i64_load32_u, 2, @offsetOf(state.Regs, field) + @as(u64, slot) * 4);
 }
 
@@ -463,8 +462,7 @@ pub fn segmentCheck(e: *Emit, at: At, segment: u8, size: u64, writing: bool) voi
     e.set(attr);
     e.get(cm.l_va);
     if (segment <= 4) segmentField(e, "seg_base", segment - 1) else {
-        e.get(jc.l_x);
-        e.addr();
+        cm.xAddr(e);
         e.mem(W.i64_load, 3, if (segment == 5) @offsetOf(state.Regs, "fs_base") else @offsetOf(state.Regs, "gs_base"));
     }
     e.op(W.i64_sub);
@@ -641,8 +639,7 @@ pub fn emitVaRaw(e: *Emit, o: Op, dest_local: u32) void {
         e.get(cm.l_fsbase);
         e.op(W.i64_add);
     } else if (gs_seg) {
-        e.get(jc.l_x);
-        e.addr();
+        cm.xAddr(e);
         e.mem(W.i64_load, 3, @offsetOf(state.Regs, "gs_base"));
         e.op(W.i64_add);
     }

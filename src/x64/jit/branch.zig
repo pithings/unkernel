@@ -73,8 +73,7 @@ fn checkTarget(e: *Emit, at: At, local: u32) void {
         e.get(local);
         e.k64(0xffff_ffff);
         e.op(W.i64_and);
-        e.get(jc.l_x);
-        e.addr();
+        cm.xAddr(e);
         e.mem(W.i64_load32_u, 2, @offsetOf(state.Regs, "seg_limit") + 4);
         e.op(W.i64_gt_u);
         e.open(W.@"if", W.void_t);

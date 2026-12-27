@@ -64,15 +64,13 @@ fn masked(k: oh.Kind) bool {
 }
 
 fn storeGpr(e: *Emit, n: u8) void {
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.get(cm.localGpr(n));
     e.mem(W.i64_store, 3, cm.gprOff(n));
 }
 
 fn loadGpr(e: *Emit, n: u8) void {
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
     e.mem(W.i64_load, 3, cm.gprOff(n));
     e.set(cm.localGpr(n));
 }
@@ -94,8 +92,7 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
             e.open(W.@"if", W.void_t);
             e.handBack(at.k, at.pc);
             e.close();
-            e.get(jc.l_x);
-            e.addr();
+            cm.xAddr(e);
             e.get(cm.l_t);
             e.mem(W.i64_store32, 2, mxcsr_off);
             e.x.vec.mxcsr_cached = false;
@@ -103,8 +100,7 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
         },
         .stmxcsr => {
             const off = jit.mem.storeOperand(e, address, at, 4);
-            e.get(jc.l_x);
-            e.addr();
+            cm.xAddr(e);
             e.mem(W.i64_load32_u, 2, mxcsr_off);
             e.mem(W.i64_store32, 0, off);
             return;
@@ -129,8 +125,7 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
     if (u.flags_write) {
         // The reference reads and writes RFLAGS in memory.
         jit.alu.exactNow(e);
-        e.get(jc.l_x);
-        e.addr();
+        cm.xAddr(e);
         e.get(cm.l_rflags);
         e.mem(W.i64_store, 3, cm.rflags_off);
     }
@@ -163,8 +158,7 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
     }
     if (u.write & cm.xbit(state.RCX) != 0) loadGpr(e, state.RCX);
     if (u.flags_write) {
-        e.get(jc.l_x);
-        e.addr();
+        cm.xAddr(e);
         e.mem(W.i64_load, 3, cm.rflags_off);
         e.set(cm.l_rflags);
     }

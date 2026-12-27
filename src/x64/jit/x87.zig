@@ -175,8 +175,7 @@ pub fn cwChanged(e: *Emit) void {
 }
 
 fn base(e: *Emit) void {
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
 }
 
 /// Hand back unless every x87 exception is masked.
@@ -579,10 +578,12 @@ fn tagEmpty(e: *Emit) void {
 }
 
 fn regAddr(e: *Emit, p: u32) void {
-    e.get(jc.l_x);
+    cm.xAddr(e);
     e.get(p);
-    e.op(W.i64_add);
-    e.addr();
+    if (e.mem32) {
+        e.op(W.i32_wrap);
+        e.op(W.i32_add);
+    } else e.op(W.i64_add);
 }
 
 fn loadReg(e: *Emit, p: u32, sig: u32, exp: u32) void {

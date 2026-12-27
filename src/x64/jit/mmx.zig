@@ -60,8 +60,7 @@ pub fn usage(o: Op) Use {
 }
 
 fn base(e: *Emit) void {
-    e.get(jc.l_x);
-    e.addr();
+    cm.xAddr(e);
 }
 
 fn loadMm(e: *Emit, n: u8) void {

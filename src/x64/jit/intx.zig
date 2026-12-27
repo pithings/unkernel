@@ -414,8 +414,7 @@ fn emitDiv64(e: *Emit, at: At, signed: bool) void {
         e.handBack(at.k, at.pc);
     } else {
         for ([_]u8{ state.RAX, state.RDX }) |reg| {
-            e.get(jc.l_x);
-            e.addr();
+            cm.xAddr(e);
             e.get(cm.localGpr(reg));
             e.mem(W.i64_store, 3, cm.gprOff(reg));
         }
@@ -427,8 +426,7 @@ fn emitDiv64(e: *Emit, at: At, signed: bool) void {
         e.op(W.i64_eqz);
         handBackIf(e, at);
         for ([_]u8{ state.RAX, state.RDX }) |reg| {
-            e.get(jc.l_x);
-            e.addr();
+            cm.xAddr(e);
             e.mem(W.i64_load, 3, cm.gprOff(reg));
             e.set(cm.localGpr(reg));
         }
