@@ -2621,7 +2621,7 @@ pub fn Jit(comptime I: type) type {
                 e.op(W.i64_lt_u);
                 e.op(W.br_if);
                 e.uleb(0);
-                if (@hasDecl(I, "chainPoll")) I.chainPoll(e) else I.poll(e);
+                I.poll(e);
                 e.op(W.br_if);
                 e.uleb(0);
                 // charge, cur, cur_slot, tail-call target table slot

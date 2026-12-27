@@ -440,8 +440,11 @@ pub fn callGeneric(e: *Emit, o: Op, at: At, raw_off: u16) void {
     e.callTable(@intFromPtr(&opexec.jitGeneric));
 }
 
-/// After the call, with its result in local `ret`: go on (0), hand back (1)
-/// or leave at the next instruction (2) or at rip (3).
+/// After the call, with its result (opexec.jitGeneric's) in local `ret`: go
+/// on (0), hand back (1), or leave with the rest of the block refunded: stop
+/// at the next instruction (2), go on at rip (3: a jump, which may chain)
+/// or stop there (4). A stop never chains: `run` must see an interrupt
+/// shadow or a debug change.
 pub fn genericResult(e: *Emit, o: Op, at: At, ret: u32) void {
     e.get(ret);
     e.op(W.i64_eqz);
@@ -455,36 +458,21 @@ pub fn genericResult(e: *Emit, o: Op, at: At, ret: u32) void {
     e.handBack(at.k, at.pc);
     e.close();
 
+    const refund = at.b.ninsn - (at.k + 1);
+    if (refund > 0) {
+        e.get(jc.l_jl);
+        e.k64(refund);
+        e.op(W.i64_add);
+        e.set(jc.l_jl);
+    }
     e.get(ret);
     e.k64(2);
     e.op(W.i64_eq);
     e.open(W.@"if", W.void_t);
-    const nxt_key = nextPc(o, at.pc);
-    if (e.rg != null) {
-        const refund = at.b.ninsn - (at.k + 1);
-        if (refund > 0) {
-            e.get(jc.l_jl);
-            e.k64(refund);
-            e.op(W.i64_add);
-            e.set(jc.l_jl);
-        }
-        e.exit(nxt_key, jc.code_done_side);
-        e.brExit();
-    } else {
-        e.exit(nxt_key, jc.code_side + at.k);
-        e.brExit();
-    }
+    e.exit(nextPc(o, at.pc), jc.code_done_stop);
+    e.brExit();
     e.close();
 
-    if (e.rg != null) {
-        const refund = at.b.ninsn - (at.k + 1);
-        if (refund > 0) {
-            e.get(jc.l_jl);
-            e.k64(refund);
-            e.op(W.i64_add);
-            e.set(jc.l_jl);
-        }
-    }
     e.site = 0;
     sync(e);
     cm.xAddr(e);
@@ -494,7 +482,10 @@ pub fn genericResult(e: *Emit, o: Op, at: At, ret: u32) void {
         e.op(W.i64_or);
     }
     e.set(l_npc);
-    e.k64(if (e.rg != null) jc.code_done_side else jc.code_side + at.k);
+    comptime std.debug.assert(jc.code_done_stop == jc.code_done_side + 1);
+    e.get(ret);
+    e.k64(jc.code_done_side - 3);
+    e.op(W.i64_add);
     e.set(l_code);
     e.brExit();
 
@@ -744,35 +735,6 @@ pub fn prologue(e: *Emit, use: Use) void {
         e.op(W.i32_wrap);
         e.set(cm.l_x32);
     }
-    // The entered block's first instruction begins in the shadow of an SS
-    // load: note its pc (rip here) for ctrl.ssLoadChained, as
-    // state.beginInstruction does in the interpreter.
-    cm.xAddr(e);
-    e.mem(W.i64_load, 3, @offsetOf(state.Regs, "interrupt_shadow"));
-    e.op(W.i64_eqz);
-    e.op(W.i32_eqz);
-    e.open(W.@"if", W.void_t);
-    e.get(jc.l_cpu);
-    e.addr();
-    cm.xAddr(e);
-    e.mem(W.i64_load, 3, cm.rip_off);
-    e.k64(1);
-    e.op(W.i64_add);
-    e.op(W.i32_wrap);
-    e.mem(W.i32_store, 2, x64_off + @offsetOf(state.Priv, "shadow_pc"));
-    e.close();
-    cm.xAddr(e);
-    e.k64(0);
-    e.mem(W.i64_store, 3, @offsetOf(state.Regs, "interrupt_shadow"));
-    // RF only inhibits the resumed instruction. No specialized op sets RF;
-    // IRET executes through the generic control-transfer path.
-    cm.xAddr(e);
-    cm.xAddr(e);
-    e.mem(W.i64_load, 3, cm.rflags_off);
-    e.k64(~@as(u64, 0x10000));
-    e.op(W.i64_and);
-    e.mem(W.i64_store, 3, cm.rflags_off);
-
     loadRegs(e, use);
 }
 
@@ -814,22 +776,6 @@ pub const memberTail = branch.memberTail;
 pub const indirect = branch.indirect;
 
 const x64_off = jc.priv_off + @offsetOf(@FieldType(Cpu, "priv"), "x64");
-
-// A generic instruction can leave an interrupt shadow or change debug
-// state. The outer loop must process that boundary before another module
-// clears RF/shadow in its prologue.
-pub fn chainPoll(e: *Emit) void {
-    poll(e);
-    const debug_changed_off = e.cpuAddr(x64_off + @offsetOf(state.Priv, "debug_changed"));
-    e.mem(W.i64_load8_u, 0, debug_changed_off);
-    e.op(W.i32_wrap);
-    e.op(W.i32_or);
-    cm.xAddr(e);
-    e.mem(W.i64_load, 3, @offsetOf(state.Regs, "interrupt_shadow"));
-    e.op(W.i64_eqz);
-    e.op(W.i32_eqz);
-    e.op(W.i32_or);
-}
 
 pub fn poll(e: *Emit) void {
     e.irqWord();

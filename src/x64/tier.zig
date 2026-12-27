@@ -506,6 +506,9 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                 // moved the mark epoch too: catch up, or the compiled poll
                 // (jit/emit.zig) leaves at its first back edge.
                 markCheck(cpu);
+                // The first instruction may begin in a shadow or with RF
+                // set; compiled code stops after an op that leaves either.
+                c.beginInstruction(s);
                 const jl = @min(left, jc.max_jl);
                 const ret = jc.enter(cpu, blk, x, jl);
                 // The module that returned (with chaining, maybe not blk's):

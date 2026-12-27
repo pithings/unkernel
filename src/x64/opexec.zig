@@ -2390,6 +2390,9 @@ pub fn runOps(
 /// Tests: calls of jitGeneric.
 pub var generic_calls: u64 = 0;
 
+/// A generic op called from compiled code. Returns 0 to go on, 1 to hand the
+/// op back, or how to leave (jit/emit.zig genericResult): 2 to stop at the
+/// next instruction, 3 to go on at rip, 4 to stop there.
 pub fn jitGeneric(regs_ptr: u64, cpu_ptr: u64, meta: u64, pc_va: u64) callconv(.c) u64 {
     if (builtin.is_test) generic_calls += 1;
     const r: *Regs = @ptrFromInt(@as(usize, @intCast(regs_ptr)));
@@ -2435,7 +2438,7 @@ pub fn jitGeneric(regs_ptr: u64, cpu_ptr: u64, meta: u64, pc_va: u64) callconv(.
         .next => {
             if (r.interrupt_shadow != 0) {
                 r.rip = next_va;
-                return 3;
+                return 4;
             }
             if (cpu.priv.smc != 0 or cpu.priv.x64.debug_changed) {
                 cpu.finishSmc();
@@ -2445,7 +2448,10 @@ pub fn jitGeneric(regs_ptr: u64, cpu_ptr: u64, meta: u64, pc_va: u64) callconv(.
         },
         .jump => {
             cpu.finishSmc();
-            return 3;
+            // A plain jump may chain. A chained SS load is a jump too, and
+            // that and a REP's progress owe `run` budget (rep_charge).
+            const p = &cpu.priv.x64;
+            return if (p.debug_changed or p.rep_charge != 0 or r.interrupt_shadow != 0) 4 else 3;
         },
         .trap => {
             cpu.finishSmc();

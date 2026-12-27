@@ -4248,6 +4248,63 @@ test "x64 jit: alignment checking follows AC set or cleared inside compiled code
     };
 }
 
+test "x64 jit: a loop closed by LOOP or left by JECXZ chains" {
+    // The branch runs in the reference executor and jumps: that is no stop.
+    for ([_]bool{ false, true }) |compat| for ([_][]const u8{
+        &.{ 0x83, 0xc3, 0x01, 0xe2, 0xfb }, // add ebx, 1; loop
+        &.{ 0x83, 0xc3, 0x01, 0xff, 0xc9, 0x67, 0xe3, 0x02, 0xeb, 0xf6 }, // add ebx, 1; dec ecx; jecxz +2; jmp
+    }) |body| {
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.code(0x10000, body);
+            m.code(0x10000 + body.len, &.{0xcc});
+            m.regs.rip = 0x10000;
+            m.regs.gpr[state.RCX] = 2000;
+        }
+        const a = ms[0].run(1 << 20);
+        try expectEqMachines(&ms[0], &ms[1], a, ms[1].runRef(1 << 20));
+        try t.expectEqual(@as(u32, kw.KW_EV_BREAKPOINT), a);
+        if (jc.enabled) {
+            const st = jitStats(&ms[0]);
+            try t.expect(st.entries != 0);
+            if (st.chain) try t.expect(st.entries < 200); // (not v2 without tail calls)
+        }
+    };
+}
+
+test "x64 jit: a run entered in a shadow or with RF set goes on past its first instruction" {
+    for ([_]bool{ false, true }) |compat| for ([_][]const u8{
+        &.{ 0x90, 0xff, 0xe5 }, // nop; jmp rbp
+        &.{ 0x8e, 0xd0, 0x90, 0xff, 0xe5 }, // mov ss, eax first
+        &.{ 0x9c, 0x5a, 0xff, 0xe5 }, // pushf; pop rdx; jmp rbp
+    }) |first| for (0..4) |how| {
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.code(0x10000, first);
+            // mov ss, eax; nop; pushf; pop rcx; add ebx, 1; int3
+            m.code(0x20000, &.{ 0x8e, 0xd0, 0x90, 0x9c, 0x59, 0x83, 0xc3, 0x01, 0xcc });
+            m.setupStack(0x40000);
+        }
+        for (1..14) |budget| for (0..3) |_| {
+            for (&ms) |*m| {
+                m.regs.rip = 0x10000;
+                m.regs.gpr[state.RSP] = 0x40000 - 0x100;
+                m.regs.gpr[state.RAX] = 0x2b;
+                m.regs.gpr[state.RBP] = 0x20000;
+                m.regs.rflags = 0x202 | (if (how & 1 != 0) @as(u64, 0x10000) else 0);
+                m.regs.interrupt_shadow = how >> 1;
+            }
+            const a = ms[0].run(budget);
+            try expectEqMachines(&ms[0], &ms[1], a, ms[1].runRef(budget));
+            const c = ms[0].run(20);
+            try expectEqMachines(&ms[0], &ms[1], c, ms[1].runRef(20));
+        };
+        if (jc.enabled) try t.expect(jitStats(&ms[0]).entries != 0);
+    };
+}
+
 test "x64 jit: IRET and POPF load RF and TF before a warm block" {
     for ([_]bool{ false, true }) |compat| for ([_]bool{ false, true }) |iret| for ([_]u32{ 0x202, 0x10202, 0x302, 0x10302, 0x50202 }) |flags| {
         var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
