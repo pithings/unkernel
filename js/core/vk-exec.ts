@@ -547,6 +547,40 @@ class Exec {
 		return { buf: c.fanIndex.buf, offset: 0, format: "uint32" };
 	}
 
+	/** Sequential uint32 indices 0..n-1, for draws made indexed (vertexPastEnd). */
+	seqIndices(n: number): { buf: any; offset: number; format: string } {
+		const c = this.c;
+		if (!c.seqIndex || c.seqIndex.count < n) {
+			const count = Math.max(1024, 2 ** Math.ceil(Math.log2(n || 1)));
+			const buf = this.dev.createBuffer({ size: count * 4, usage: BU.INDEX, mappedAtCreation: true, label: "kwvk sequential indices" });
+			const a = new Uint32Array(buf.getMappedRange());
+			for (let i = 0; i < count; i++) a[i] = i;
+			buf.unmap();
+			c.seqIndex = { buf, count };
+		}
+		return { buf: c.seqIndex.buf, offset: 0, format: "uint32" };
+	}
+
+	/**
+	 * Whether a vkCmdDraw fetches vertex-rate attributes past the end of a
+	 * bound vertex buffer, as WebGPU's draw() validation counts. Vulkan leaves
+	 * such fetches undefined (robustBufferAccess: values of the buffer, or
+	 * zeros with a w of 0 or 1); WebGPU refuses the draw() but keeps an
+	 * indexed draw's fetches in bounds, so the draw goes as one of sequential
+	 * indices (seqIndices).
+	 */
+	vertexPastEnd(firstVertex: number, vertexCount: number): boolean {
+		const p = this.gfx.pipeline;
+		if (!p || !(vertexCount > 0)) return false;
+		const strides = effectiveExt(p, this.ext).strides;
+		return p.buffers.some((b: any) => {
+			const vb = this.vbs.get(b.binding);
+			if (!vb || b.desc.stepMode !== "vertex") return false;
+			const stride = strides?.[b.binding] ?? b.desc.arrayStride;
+			return (firstVertex + vertexCount - 1) * stride + b.lastStride > vb.buf.size - vb.offset;
+		});
+	}
+
 	flushDraw(indexed: boolean, ibOverride?: { buf: any; offset: number; format: string }): boolean {
 		if (this.passKind !== "render") throw new Error("draw outside a render pass");
 		const p0 = this.gfx.pipeline;
@@ -1221,6 +1255,9 @@ class Exec {
 					if (this.flushDraw(true, this.fanIndices(k.vertexCount))) {
 						this.pass.drawIndexed(3 * Math.max(0, k.vertexCount - 2), k.instanceCount ?? 1, 0, k.firstVertex || 0, k.firstInstance || 0);
 					}
+				} else if ((k.firstVertex || 0) <= 0x7fffffff && k.vertexCount <= 1 << 22 && this.vertexPastEnd(k.firstVertex || 0, k.vertexCount)) {
+					// (where it can: drawIndexed's baseVertex is a signed 32-bit value; at most 2^22 vertices, as for fans)
+					if (this.flushDraw(true, this.seqIndices(k.vertexCount))) this.pass.drawIndexed(k.vertexCount, k.instanceCount ?? 1, 0, k.firstVertex || 0, k.firstInstance || 0);
 				} else if (this.flushDraw(false)) this.pass.draw(k.vertexCount, k.instanceCount ?? 1, k.firstVertex || 0, k.firstInstance || 0);
 				break;
 			case "vkCmdDrawIndexed":

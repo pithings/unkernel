@@ -353,8 +353,8 @@ sides can (Amendments, "External present").
   {messages, submits, draws, dispatches, presents, bytesWritten,
   bytesRead, translations, translateMs, pipelines, errors}.
   `VK_FEATURES` includes `clip-distances`.
-- Translator: descriptor arrays of constant size (sampled images,
-  samplers, combined image samplers, uniform and storage buffers) are
+- Translator: descriptor arrays of constant size (sampled and storage
+  images, samplers, combined image samplers, uniform and storage buffers) are
   flattened to one WGSL binding per element, numbered by the host through
   `opts.arrays["set.binding"] = { base, count }`: element i at
   `wgslBinding base + 2*i`, a combined image sampler's sampler half at
@@ -363,9 +363,9 @@ sides can (Amendments, "External present").
   it ("descriptor array at set S binding B (N elements): the host must pass
   it in opts.arrays"). Reflection entries of elements carry `arrayIndex`
   (and the Vulkan `binding`). Constant and dynamic indices both work
-  (dynamic: a switch over the elements, index out of range reads element
-  0), so the ICD may report shader{Sampled,UniformBuffer,StorageBuffer}
-  ArrayDynamicIndexing. Runtime-sized arrays and two dynamic indices in one
+  (dynamic: a switch over the elements, index out of range reads or
+  writes element 0), so the ICD may report shader{SampledImage,StorageImage,UniformBuffer,
+  StorageBuffer}ArrayDynamicIndexing. Runtime-sized arrays and two dynamic indices in one
   expression (`sampler2D(tex[i], smp[j])`) are rejected.
 - Translator: input attachments (`subpassInput`) are `texture_2d` (or
   multisampled) bindings like sampled images (`kind: "texture"`), read with
@@ -431,8 +431,8 @@ sides can (Amendments, "External present").
     its flags guest-side; with WAIT send it after the fence/submit, values
     of queries not yet ended read 0 with available 0).
   - Descriptor arrays: set layout bindings with descriptorCount > 1 work
-    for what the translator flattens (sampled images, samplers, combined
-    image samplers, uniform and storage buffers, constant size). The host
+    for what the translator flattens (sampled and storage images, samplers,
+    combined image samplers, uniform and storage buffers, constant size). The host
     numbers them per set layout: array bindings in binding order get WGSL
     bindings from `2 * (highest binding + 1)` up, `2 * count` each (WebGPU
     allows binding numbers < 1000). vkUpdateDescriptorSets honours
@@ -491,8 +491,8 @@ sides can (Amendments, "External present").
   host lists them, `vkResetQueryPool`, `getQueryPoolResults` formatted
   guest-side per the flags; timestampValidBits 64 and
   timestampComputeAndGraphics when the hello features have
-  `timestamp-query`); shader{SampledImage,UniformBuffer,StorageBuffer}
-  ArrayDynamicIndexing reported; input attachments allowed (4 per stage).
+  `timestamp-query`); shader{SampledImage,StorageImage,UniformBuffer,
+  StorageBuffer}ArrayDynamicIndexing reported; input attachments allowed (4 per stage).
   The ICD sends with MSG_NOSIGNAL; once the stream ends every wait,
   submit, acquire, present and query returns VK_ERROR_DEVICE_LOST.
   Finite fence timeouts are honoured (waits poll the stream in slices of
@@ -1060,3 +1060,10 @@ sides can (Amendments, "External present").
     not decorated NonWritable), GPU-written there for readback. The same
     scan recognizes plain storage buffers that the module never writes,
     so they are not read back after a fence wait.
+- Draws past a vertex buffer's end (2026-12-27, host): a vkCmdDraw whose
+  vertex-rate attributes reach past the end of a bound vertex buffer, which
+  WebGPU refuses as draw(), is drawn as drawIndexed over sequential indices
+  (WebGPU keeps an indexed draw's fetches in bounds), unless its firstVertex
+  is past 2^31 - 1 or it draws more than 2^22 vertices. Those, and
+  instance-rate attributes past the end, are still refused (the device is
+  lost).

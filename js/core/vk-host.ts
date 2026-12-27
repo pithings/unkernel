@@ -370,6 +370,8 @@ export class VkRenderer {
 	pushBGL: any;
 	/** indices 0,i,i+1 for drawing triangle fans as lists */
 	fanIndex?: { buf: any; count: number };
+	/** indices 0,1,2,... for draws past the end of a vertex buffer (vk-exec.ts vertexPastEnd) */
+	seqIndex?: { buf: any; count: number };
 	/** resolves when the device is lost (every connection is then failed and closed); the SDK makes a new device and renderer for new programs */
 	lost: Promise<{ reason?: string; message?: string }>;
 	isLost = false;
@@ -609,6 +611,12 @@ export class Conn implements VkConnection {
 	}
 	set fanIndex(v: { buf: any; count: number } | undefined) {
 		this.r.fanIndex = v;
+	}
+	get seqIndex(): { buf: any; count: number } | undefined {
+		return this.r.seqIndex;
+	}
+	set seqIndex(v: { buf: any; count: number } | undefined) {
+		this.r.seqIndex = v;
 	}
 
 	/** Fail the connection (device loss, protocol abuse): say why ({"lost"}), answer what is pending with err, drop everything, end the stream. */
@@ -2280,12 +2288,14 @@ function graphicsPipeline(c: Conn, msg: any): any {
 	const layout = c.pipelineLayout(msg.layout, stages);
 	const vi = msg.vertexInputState || {};
 	const bindings = (vi.vertexBindingDescriptions || []).slice().sort((a: any, b: any) => a.binding - b.binding);
+	const attrs = vi.vertexAttributeDescriptions || [];
 	const buffers = bindings.map((b: any) => ({
 		binding: b.binding,
+		lastStride: Math.max(0, ...attrs.filter((a: any) => a.binding === b.binding).map((a: any) => a.offset + (vkFormat(a.format)?.bpb ?? 0))),
 		desc: {
 			arrayStride: b.stride,
 			stepMode: b.inputRate === 1 ? "instance" : "vertex",
-			attributes: (vi.vertexAttributeDescriptions || [])
+			attributes: attrs
 				.filter((a: any) => a.binding === b.binding)
 				.map((a: any) => {
 					const f = vkFormat(a.format)?.vtx;
