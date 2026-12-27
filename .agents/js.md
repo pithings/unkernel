@@ -1066,8 +1066,8 @@ parts that are easy to get wrong.
 - The owner (`wasi-exec.ts`) is wherever `vm.vsock`'s VsockHost runs: the
   kernel's thread inline, the owner's thread in worker mode and with
   several CPUs. It parses START, gets the module (below), checks its
-  imports (WASI preview 1 and 0; the Linux module and the embedder's,
-  below; for wasi-threads `wasi.thread-spawn` and `env.memory`; any other
+  imports (WASI preview 1 and 0; the process module, the Linux module and
+  the embedder's, below; for wasi-threads `wasi.thread-spawn` and `env.memory`; any other
   exits 126) and gives each running program (each of its
   threads, below) a worker of its own, started by the owner, not by the
   kernel worker, since the connection is the owner's (one thread boundary
@@ -1226,23 +1226,42 @@ parts that are easy to get wrong.
   uses std.Thread, with the no_panic handler (the default one does not
   build for threaded wasm32-wasi) and a page-aligned allocator buffer
   (std.Thread aligns relative to its allocation's start).
-- The Linux module (import module `unkernel_linux_v0`; kwwasi.c's top has
-  the design and its reasons, `test/wasi/unkernel-linux.h` the C
-  declarations, `Program`'s `#linuxCalls()` this side): `syscall` (arm64
-  numbers and structs; each argument a number, or an in, out or inout
-  buffer), `sendmsg` and `recvmsg` (a wasm32 msghdr with iovecs), `spawn`
-  (kwwasi's posix_spawn: argv, environment, cwd, file actions, session,
-  process group, uid, gid, groups, signal mask),
-  `sigaction` and `sigtake` (a caught signal is a bit taken, by mask, at a
-  poll point), `sigfd` (a descriptor that is readable while one is not
-  taken), and `start_info` (pid, ppid, uid, euid, gid, egid; new fields go
-  at the end) and `start_cwd`, as they were at START. Errors are negative Linux errnos. The name is not `unkernel`, the module of the
-  kernel's own host imports, and has a version, as preview 1's; `v0` may
-  still change without another name.
+- The process module and the Linux module: what preview 1 lacks, as two
+  import modules (`HOST_FUNCTIONS`), of which a program may import either or
+  both; kwwasi.c's top has the design and its reasons. The names have a
+  version, as preview 1's; `v0` may still change without another name.
+  - `posix_proc_v0` (`test/wasi/posix-proc.h` is its specification,
+    `Program`'s `#posixCalls()` this side): `start_info` (pid, ppid, uid,
+    euid, gid, egid; new fields go at the end) and `start_cwd`, as they were
+    at START, `spawn` (kwwasi's posix_spawn: argv, environment, cwd, file
+    actions, session, process group, uid, gid, groups, signal mask), `wait`,
+    `kill`, `sigaction` and `sigtake` (a caught signal is a bit taken, by
+    mask, at a poll point), `sigfd` (a descriptor that is readable while one
+    is not taken), `pipe`, `dup` and `dup2`. The rule for it: a function
+    belongs here only if it can be specified without citing Linux. So it
+    has preview 1's conventions (a WASI errno as the result, results
+    through pointers, which are checked before the request), flags and a wait
+    status of its own, wasi-libc's signal numbers (its `<signal.h>`'s, which
+    are arm64 Linux's too, so nothing translates them), and paths that are
+    the new process's, not a preopen's. `wait`, `kill`, `pipe`, `dup` and
+    `dup2` are R_SYSCALLs that the worker makes and whose results it turns
+    into the module's.
+  - `unkernel_linux_v0` (`test/wasi/unkernel-linux.h`, `#linuxCalls()`; not
+    `unkernel`, the module of the kernel's own host imports): `syscall`
+    (arm64 numbers and structs; each argument a number, or an in, out or
+    inout buffer), `sendmsg` and `recvmsg` (a wasm32 msghdr with iovecs),
+    and `has_syscall` (is a number, for ioctl and fcntl with its command,
+    in `rules[]`). Errors are negative Linux errnos.
+  - Importing either sends OP_EXTEND, which turns on one mode in kwwasi:
+    paths from "/", its requests, SIGCHLD's handler for wait4. Only the
+    process module can catch a signal, so only with it is the connection
+    read ahead and a sleep a request (below), and only it gets START's ids
+    and cwd.
   - kwwasi does the calls of its `rules[]` table only, else ENOSYS: a call
     is done with real pointers into kwwasi's buffers, so each needs a rule
     that says what its arguments are and how large. Add a call with a rule
-    there and a check in `test/wasi/linux.c` or `linux-io.c`; one that may
+    there and a check in `test/wasi/linux.c` or `linux-io.c` (`posix.c` has
+    the process module's, and imports no other); one that may
     block also needs a case in `do_syscall()` that waits in `wait_fds()`. At
     most 1 MiB of buffers a call, and no pointers inside a struct: sendmsg
     and recvmsg are imports of their own (ENOSYS in `syscall`), whose msghdr
@@ -1255,10 +1274,12 @@ parts that are easy to get wrong.
   - A spawned process's groups, gid and uid are set in posix_spawn's child
     right before the exec, through musl's private `__fn` of the attribute
     (`exec_as()`): check it when the libc kwwasi is built with changes.
-  - Descriptors are WASI's, number for number; kwwasi's own are EBADF.
+  - Descriptors are WASI's, number for number, in both; kwwasi's own are EBADF.
     `KWWASI_CWD` does not apply: descriptor 3 is "/" and paths on it are from
     "/"; the program makes relative ones absolute (`chdir()` in wasi-libc to
-    start_cwd's first), or uses AT_FDCWD (-100), the process's cwd.
+    start_cwd's first), or in system calls uses AT_FDCWD (-100), the
+    process's cwd. What the program opens is close-on-exec, but for a
+    descriptor that `dup2` or `fd_renumber` puts at 0, 1 or 2.
   - Signals: kwwasi sends EV_SIGNAL when a caught one comes, also between
     requests, so the owner reads such a program's connection ahead
     (`Link.watch()`) and sets CH_SIGNAL in the channel, where `sigtake` sees
@@ -1310,7 +1331,7 @@ parts that are easy to get wrong.
   header kept in front of the payload), buffers kept between requests and
   no copies of the program's data (kwwasi.c's top).
 - `test/wasi-binfmt.ts` (`--messages` forces the fallback; state and
-  numbers in status.md). `test/wasi-bench.ts` times the Linux module's calls
+  numbers in status.md). `test/wasi-bench.ts` times both modules' calls
   beside the nearest WASI ones, and with `--against DIR` this checkout by
   turns with another.
 
