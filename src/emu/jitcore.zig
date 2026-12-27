@@ -54,7 +54,8 @@
 //! a miss (fault, straddle, store into a page holding code, ...) hands the op
 //! back to the interpreter. The code depends only on pc and the raw
 //! instruction bits (via the ops), never on host addresses (but its CPU's,
-//! `tlbAt`) or generations, so a block that is revalidated keeps its slot.
+//! `tlbAt`, `cpuAddr`) or generations, so a block that is revalidated keeps
+//! its slot.
 //!
 //! A module may hold a region of several blocks, also of several pages (see
 //! "regions" below); the code then refers to the block it left from, which
@@ -83,7 +84,8 @@ const xfer_log_cap = 256;
 pub const Xfer = extern struct {
     pc: u64,
     /// bits 0..23: target Block offset from cpu; bits 24..31: ninsn;
-    /// bits 32..47: pool slot index; bits 48..63: wasm table index.
+    /// bits 32..43: pool slot index; bits 44..47: the block's member index
+    /// in that slot's region; bits 48..63: wasm table index.
     info: u64,
 };
 /// Module emit buffer.
@@ -363,9 +365,10 @@ pub const State = if (enabled) extern struct {
     /// KiB of the region's module, after which that block joins the region
     /// (`noteHot`; -Dkwemu-jit-grow, tests change it).
     grow_threshold: u32,
-    /// Pool entry of the module that runs (or ran last): set by `enter` and
-    /// by `chainOut`. The v1 loop in `enter` reads it to call the next module,
-    /// and `noteExit` uses it to identify the last one.
+    /// The module that runs (or ran last): its pool entry in bits 0..11 and
+    /// the entered block's member index in bits 12..15 (region prologues
+    /// dispatch on it). Set by `enter` and by `chainOut`. The v1 loop in
+    /// `enter` reads it to call the next module, and `noteExit` uses it to identify the last one.
     cur_slot: u32,
     /// Dirty set count in `xfer` (0 = empty, <= xfer_log_cap = listed in `xfer_log`, > = full clear).
     xfer_log_n: u32,
@@ -1643,6 +1646,9 @@ fn addMember(rg: *Region, i: u32) void {
 ///                               (`Emit.x`), default-initialised
 ///   l_npc, l_code, l_va, l_e    i64 locals the core uses: next pc, result
 ///                               code, a data address and its TLB entry
+///   l_x32, l_e32                i32 locals for a memory32 kernel: the low
+///                               half of `x` (set by `prologue`) and the
+///                               TLB entry's or transfer-cache set's offset
 ///   l_region                    first of `n_region_locals` i64 locals,
 ///                               declared by `locals` when `region`
 ///   ops(cpu, b) []const Op      b's ops (b.n of them, terminator last)
@@ -2353,8 +2359,9 @@ pub fn Jit(comptime I: type) type {
                 e.brExit();
             }
 
-            /// At a function's single exit (registers stored, x[32] = l_npc,
-            /// cpu.jit.cur named), with cap_chain: if the code is "done" (not
+            /// At a function's single exit (registers stored, x[32] = l_npc),
+            /// before `regionExit` names the member in cpu.jit.cur (l_cur must
+            /// survive this code), with cap_chain: if the code is "done" (not
             /// code_syscall) and the transfer cache (`State.xfer`) has l_npc,
             /// go on to its block without returning to `run`: the region need
             /// not grow, the budget covers the block, `I.poll` (interrupts,
@@ -2479,7 +2486,7 @@ pub fn Jit(comptime I: type) type {
                     e.set(lt);
                     e.close(); // hit
                 }
-                // Hit: lt holds packed target info (boff:24 | ninsn:8 | slot:16 | tidx:16)
+                // Hit: lt holds packed target info (boff:24 | ninsn:8 | slot:12 | member:4 | tidx:16)
                 e.get(lt);
                 e.k64(24);
                 e.op(W.i64_shr_u);

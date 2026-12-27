@@ -298,7 +298,9 @@ cores, 5 rounds: kbench `interp` -6%, `int` and `cb-int` -5%, `axpy`
 From 2 GiB on the check adds the `cpu` instead: V8 moves such an offset
 into a register of its own, which measured slower than the add (a 3 GiB
 guest, where CPU 0's `kw_cpu` lies above 2 GiB: `cb-nbody` +6%, `chol`
-+3%).
++3%). On a memory32 kernel most accesses at a fixed offset in `kw_cpu`
+do the same (`Emit.cpuAddr`: `i32.const 0` and the absolute address as
+the offset immediate, or `cpu` and the offset from 2 GiB on).
 
 - Handed back before anything is written: every data-TLB miss (unmapped,
   no permission, not in the TLB yet, a straddle, one that wraps past
