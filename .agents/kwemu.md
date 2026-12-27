@@ -83,8 +83,8 @@ block is shaped is the ISA's (a64/tier.md).
   a64/performance.md, Exec TLB), and every fill gets a fresh 64-bit
   generation. Both the 2-way exec TLB and that hash are needed: a 1-way
   exec TLB or a `pc >> 16` hash made an ash loop vary between 3 and 5 s
-  (riscv64 guest). Five hot blocks in one set still thrash (Numbers,
-  Variance between runs).
+  (riscv64 guest). Five hot blocks in one set still thrash; compiled
+  blocks that no longer run give way (Numbers, Variance between runs).
 - **Coherence.** A block is trusted only under the generation it was
   validated with. Flushes, `kw_set_pgd` and instruction-cache invalidation
   (A64 IC IVAU, `Cpu.icInvalidate`) retire generations. A stale block is
@@ -1127,9 +1127,9 @@ kernel's thread (not measured).
 
 **Variance between runs.** The same bundle runs the same command with
 very different counters from one process to the next when the guest's
-address randomisation is on (`kw.aslr=1`), through two mechanisms that
-it decides per process (with `randomize_va_space` 0, the default, the
-counts repeat). The counts below are
+address randomisation is on (`kw.aslr=1`), through the first two
+mechanisms below, which it decides per process (with
+`randomize_va_space` 0, the default, the counts repeat). Their counts are
 from 2026-12-03 with 1024-entry data TLBs; the data-TLB ones are not
 measured again at 16384 entries, where fewer pages share an index:
 
@@ -1155,8 +1155,22 @@ measured again at 16384 entries, where fewer pages share an index:
   M stale entries per run, an estimated 7-8% of their cycles (the C
   build, python and claude 2.5-4.5%).
 
-Neither fix tried in compiled code or the block table is free on every
-row (Rejected designs: victim way, taking back the tenured copy).
+- *Compiled code that no longer runs.* Not decided by the layout, but by
+  what ran before in the boot: caches that have grown keep the compiled
+  blocks of programs that exited (2,700 to 2,900 live modules after a few
+  Node runs), and a counting block never replaced a compiled one. Two hot
+  blocks left with one way of a set between them evicted each other at
+  every turn, were decoded each time and never got compiled, in every
+  later run of that program: 36 M decodes in an i386 Python loop, 3 M in
+  i386 CoreMark, 2 M in the arm64 Python loop. The table now lets the
+  block that has gone without a validation for longest go when a set is
+  that busy (`jc.victim`, `crowded`): 29 K decodes, 1 to 3 K and 8 to
+  20 K (2026-12-27, the workloads of x64.md's speed table, their i386
+  x87 builds included, in one boot; the second run of each).
+
+Neither fix tried in compiled code for the first, or in the block table
+for live members, is free on every row (Rejected designs: victim way,
+taking back the tenured copy).
 
 ## Rejected designs
 

@@ -739,12 +739,20 @@ pub inline fn newBlock(cpu: *Cpu) BlockState {
 
 /// Block-table replacement (kwemu lookupSlow): of a set's ways, the one
 /// with less to lose: an empty way, else the one with least countdown
-/// progress (compiled counts as more than any); `alt` breaks ties by rotating
-/// through the ways. On a real eviction (all ways occupied), surviving
+/// progress (compiled counts as more than any); ties go to the next way in
+/// rotation. On a real eviction (all ways occupied), surviving
 /// counting ways lose half their progress, so a block that stopped running
-/// does not keep its way for ever.
-pub fn victim(cpu: *Cpu, ways: *[kwemu.block_ways]Block, alt: u8) usize {
-    const start: usize = alt & (kwemu.block_ways - 1);
+/// does not keep its way for ever. Nor does a compiled one: where counting
+/// blocks keep evicting each other (`crowded`), or every way is compiled, the
+/// one that has gone without a validation for longest goes (`staleWay`).
+/// Compiled code outlives its process, and in caches that have grown neither
+/// the ring nor the pool may ever drop it: two hot blocks left with one way
+/// between them then ran decoded, and were decoded again at every turn, until
+/// the next boot.
+/// `state` is the set's byte: the rotation in the low bits, `crowded`'s
+/// count above them.
+pub fn victim(cpu: *Cpu, ways: *[kwemu.block_ways]Block, state: *u8) usize {
+    const start: usize = state.* & (kwemu.block_ways - 1);
     var w: usize = start;
     var min_h: u32 = std.math.maxInt(u32);
     var any_compiled = false;
@@ -759,12 +767,18 @@ pub fn victim(cpu: *Cpu, ways: *[kwemu.block_ways]Block, alt: u8) usize {
     }
     if (min_h == std.math.maxInt(u32)) {
         if (kwemu.stats_on) kwemu.gx(cpu, kwemu.Gx.v_both_compiled, 1);
-        return start;
+        return staleWay(cpu, ways) orelse start;
     }
     if (ways[w].pc == std.math.maxInt(u64)) return w; // empty way: not an eviction
     if (kwemu.stats_on and any_compiled and min_h != 0) {
         kwemu.gx(cpu, kwemu.Gx.v_by_compiled, 1);
         kwemu.gx(cpu, kwemu.Gx.v_by_compiled_lost, min_h);
+    }
+    if (any_compiled and crowded(cpu, state)) {
+        if (staleWay(cpu, ways)) |i| {
+            kwemu.gx(cpu, kwemu.Gx.v_stale, 1);
+            return i;
+        }
     }
     const thresh = cpu.priv.jit.threshold;
     // Halve only one surviving counting way (matching 2-way's 1-block decay
@@ -780,6 +794,45 @@ pub fn victim(cpu: *Cpu, ways: *[kwemu.block_ways]Block, alt: u8) usize {
         }
     }
     return w;
+}
+
+/// Evictions of a counting block from one set, beside compiled ones, within
+/// `crowd_window` such evictions in the whole table, at which a stale
+/// compiled block gives way. Hot blocks that share a way get there within
+/// microseconds; cold code (npm: 7 such evictions per set and run) spreads
+/// over the sets and does not push out what a later process runs again.
+pub const crowd_limit = 32;
+pub const crowd_window = 8192;
+
+/// Counts such an eviction in the set's byte; true at every `crowd_limit`-th
+/// of a window.
+fn crowded(cpu: *Cpu, state: *u8) bool {
+    const one = kwemu.block_ways;
+    comptime std.debug.assert(crowd_limit * one <= 256);
+    const n = &cpu.priv.grow.crowd;
+    n.* += 1;
+    if (n.* >= crowd_window) {
+        n.* = 0;
+        cpu.clearCrowds();
+    }
+    if (state.* / one < crowd_limit - 1) {
+        state.* += one;
+        return false;
+    }
+    state.* &= one - 1;
+    return true;
+}
+
+/// Of a set's compiled blocks whose page has no exec-TLB entry of the
+/// generation they were last validated under (another process's, or not run
+/// since the last flush), the one validated longest ago.
+fn staleWay(cpu: *Cpu, ways: *[kwemu.block_ways]Block) ?usize {
+    var way: ?usize = null;
+    for (ways, 0..) |*b, i| {
+        if (b.jx.st < compiled or current(cpu, b)) continue;
+        if (way == null or b.tgen < ways[way.?].tgen) way = i;
+    }
+    return way;
 }
 
 fn heatOf(cpu: *Cpu, b: *const Block) u32 {

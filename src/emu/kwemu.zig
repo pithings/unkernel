@@ -488,7 +488,10 @@ pub const Gx = struct {
     pub const window_regens_max = ring_regens + 1;
     pub const grows = window_regens_max + 1;
     pub const grow_icount = grows + 1;
-    pub const end = grow_icount + 1;
+    /// Block-table replacement: stale compiled blocks replaced in a crowded
+    /// set (jitcore `crowded`).
+    pub const v_stale = grow_icount + 1;
+    pub const end = v_stale + 1;
 };
 
 pub inline fn gx(cpu: *Cpu, i: usize, n: u64) void {
@@ -639,7 +642,9 @@ pub const Grow = extern struct {
     regens: u32,
     /// A window reached `regens_to_grow`: `grow` at the next compile.
     due: u32,
-    _: u32 = 0,
+    /// Not growth, but it fills the padding: evictions in the block table's
+    /// current window (jitcore.zig `crowded`).
+    crowd: u32 = 0,
 
     pub const window = 256;
     pub const regens_to_grow = window / 4;
@@ -1597,6 +1602,15 @@ pub const Cpu = extern struct {
         g.regens = 0;
     }
 
+    /// A new window of block-table evictions: every set counts from 0
+    /// (jitcore.zig `crowded`), and keeps its rotation.
+    pub fn clearCrowds(self: *Cpu) void {
+        const nsets = @as(usize, self.priv.lay.set_mask) + 1;
+        // Volatile, eight sets at a time: no memset import in the wasm object.
+        const w: [*]align(1) volatile u64 = @ptrCast(self.after(u8, self.priv.lay.victim));
+        for (0..nsets / 8) |i| w[i] &= 0x0101_0101_0101_0101 * @as(u64, block_ways - 1);
+    }
+
     /// b's ops are copied to the tenured ring.
     fn noteTenured(self: *Cpu, b: *const Block) void {
         const g = &self.priv.grow;
@@ -2055,8 +2069,8 @@ pub const Cpu = extern struct {
         const way: usize = for (ways, 0..) |*b, i| {
             if (b.pc == pc) break i;
         } else blk: {
-            const w = if (jc.enabled) jc.victim(self, ways, v.*) else v.*;
-            v.* = (v.* + 1) & (block_ways - 1);
+            const w = if (jc.enabled) jc.victim(self, ways, v) else v.*;
+            v.* = (v.* & ~@as(u8, block_ways - 1)) | ((v.* + 1) & (block_ways - 1));
             break :blk w;
         };
         const b = &self.blocks().ptr[set + way];

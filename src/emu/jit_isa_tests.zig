@@ -9,6 +9,7 @@ const kwemu = @import("kwemu.zig");
 const jc = @import("jitcore.zig");
 const xrun = @import("../x64/run.zig");
 const XRegs = @import("../x64/state.zig").Regs;
+const core = @import("../cpu/core.zig");
 
 fn x86Block(cpu: *kwemu.Cpu, index: usize) bool {
     return cpu.blockSetFor(true, cpu.blocks()[index].pc) == (index & ~@as(usize, kwemu.block_ways - 1));
@@ -631,4 +632,118 @@ test "a64 jit: an x86 note leaves an A64 module that has taken its pool entry al
     _ = m.run(100);
     try t.expectEqual(@as(u32, 0), st.fp_again);
     try t.expectEqual(compiles + 1, st.compiles);
+}
+
+/// `out.len` pcs of one block-table set, each in a page of its own.
+fn sameSet(cpu: *kwemu.Cpu, comptime x86: bool, out: []u64) !void {
+    var n: usize = 0;
+    var pc: u64 = 0x40040;
+    const set = cpu.blockSetFor(x86, pc);
+    while (n < out.len) : (pc += 4) {
+        if (cpu.blockSetFor(x86, pc) != set or pc & 4095 > 4000) continue;
+        if (n != 0 and pc >> 12 == out[n - 1] >> 12) continue;
+        out[n] = pc;
+        n += 1;
+    }
+}
+
+/// A block at `at` that adds 1 to X0/RAX and goes to `to`, or (`loop`) one that
+/// takes 1 from X1/RCX, goes to `to` unless that leaves 0, and then traps.
+fn putBlock(m: *mach.Machine, comptime x86: bool, at: u64, to: u64, loop: bool) void {
+    m.code(at & ~@as(u64, 4095), &.{0xd503201f});
+    if (x86) {
+        var c: [12]u8 = @splat(0xcc);
+        c[0..3].* = if (loop) .{ 0x48, 0xff, 0xc9 } else .{ 0x48, 0xff, 0xc0 }; // dec rcx / inc rax
+        const len: usize = if (loop) 6 else 5;
+        if (loop) c[3..5].* = .{ 0x0f, 0x85 } else c[3] = 0xe9; // jnz / jmp
+        std.mem.writeInt(u32, c[3 + len - 4 ..][0..4], @truncate(to -% (at + 3 + len)), .little);
+        @memcpy(m.at(at)[0..c.len], &c);
+    } else {
+        const d: u32 = @truncate((to -% (at + 4)) >> 2);
+        const w: [3]u32 = if (loop)
+            .{ 0xf100_0421, 0x5400_0001 | (d & 0x7ffff) << 5, mach.svc0 } // subs x1, x1, #1; b.ne
+        else
+            .{ 0x9100_0400, 0x1400_0000 | (d & 0x3ff_ffff), mach.svc0 }; // add x0, x0, #1; b
+        for (w, 0..) |x, i| std.mem.writeInt(u32, m.at(at + 4 * i)[0..4], x, .little);
+    }
+}
+
+fn runAt(m: *mach.Machine, comptime x86: bool, pc: u64, count: u64) !u64 {
+    if (x86) {
+        var r: XRegs = .{};
+        r.rip = pc;
+        r.gpr[1] = count;
+        m.cpu.budget = 1 << 30;
+        try t.expectEqual(@intFromEnum(core.Kind.breakpoint), xrun.run(m.cpu, &r));
+        return r.gpr[0];
+    }
+    m.regs.x[0] = 0;
+    m.regs.x[1] = count;
+    m.regs.pc = pc;
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(1 << 30));
+    return m.regs.x[0];
+}
+
+fn compiledAt(cpu: *kwemu.Cpu, x86: bool, pc: u64) bool {
+    return if (blockAt(cpu, x86, pc)) |i| jc.slotOf(&cpu.blocks()[i]) != 0 else false;
+}
+
+test "a64 jit: hot blocks get a way from compiled code that no longer runs" {
+    if (!jc.enabled) return error.SkipZigTest;
+    inline for (.{ false, true }) |x86| {
+        var m = try mach.Machine.init(t.allocator);
+        defer m.deinit();
+        const st = &m.cpu.priv.jit;
+        var pcs: [kwemu.block_ways + 1]u64 = undefined;
+        try sameSet(m.cpu, x86, &pcs);
+        const old = pcs[0 .. kwemu.block_ways - 1];
+        // A process whose compiled code takes all ways but one ...
+        st.threshold = 1;
+        for (old) |pc| {
+            putBlock(&m, x86, pc, pc + 0x20, true);
+            _ = try runAt(&m, x86, pc, 1);
+            try t.expect(compiledAt(m.cpu, x86, pc));
+        }
+        // ... is gone, and a loop of two blocks shares the last one.
+        m.cpu.flushAll();
+        st.threshold = 1000;
+        const a = pcs[pcs.len - 2];
+        const b = pcs[pcs.len - 1];
+        putBlock(&m, x86, a, b, false);
+        putBlock(&m, x86, b, a, true);
+        const passes = 5000;
+        try t.expectEqual(@as(u64, passes), try runAt(&m, x86, a, passes));
+        try t.expect(compiledAt(m.cpu, x86, a) and compiledAt(m.cpu, x86, b));
+        // The one validated longest ago went, and no other.
+        for (old, 0..) |pc, i| try t.expectEqual(i != 0, compiledAt(m.cpu, x86, pc));
+    }
+}
+
+test "a64 jit: evictions spread over time leave compiled code alone" {
+    if (!jc.enabled) return error.SkipZigTest;
+    inline for (.{ false, true }) |x86| {
+        var m = try mach.Machine.init(t.allocator);
+        defer m.deinit();
+        const st = &m.cpu.priv.jit;
+        const n = kwemu.block_ways - 1;
+        var pcs: [n + 1 + 2 * jc.crowd_limit]u64 = undefined;
+        try sameSet(m.cpu, x86, &pcs);
+        for (pcs) |pc| putBlock(&m, x86, pc, pc + 0x20, true);
+        st.threshold = 1;
+        for (pcs[0..n]) |pc| _ = try runAt(&m, x86, pc, 1);
+        m.cpu.flushAll();
+        st.threshold = 1000;
+        // The last way changes hands crowd_limit - 1 times in one window ...
+        for (pcs[n..][0..jc.crowd_limit]) |pc| _ = try runAt(&m, x86, pc, 1);
+        for (pcs[0..n]) |pc| try t.expect(compiledAt(m.cpu, x86, pc));
+        // ... and as often in the next one (the first of these opens it).
+        m.cpu.priv.grow.crowd = jc.crowd_window - 1;
+        for (pcs[n + jc.crowd_limit ..][0 .. jc.crowd_limit - 1]) |pc| _ = try runAt(&m, x86, pc, 1);
+        for (pcs[0..n]) |pc| try t.expect(compiledAt(m.cpu, x86, pc));
+        // Once more takes one of the three.
+        _ = try runAt(&m, x86, pcs[pcs.len - 1], 1);
+        var left: usize = 0;
+        for (pcs[0..n]) |pc| left += @intFromBool(compiledAt(m.cpu, x86, pc));
+        try t.expectEqual(n - 1, left);
+    }
 }
