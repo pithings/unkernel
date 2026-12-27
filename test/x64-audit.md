@@ -40,6 +40,7 @@ proves nothing.
 | `integer-audit.c` | 2,359,296 exhaustive byte ALU cases per mode; 442,368 wider ALU and 225,792 shift cases in x64; 294,912 and 150,528 in i386 |
 | `x87-audit.c` | aliases, tiny log1p inputs, 1,330 binary80 bounds across 12 precision/rounding settings (15,960 cases per mode), remainder/quotient flags, multi-step large-exponent reductions |
 | `x87-fp-audit.c` | all 65,536 control words plus precision, rounding, masks, stack, NaN, denormal, environment, conversion, BCD and range boundaries |
+| `xstate-audit.c` | XSAVEC and XRSTOR round trips in loops: all 64 pairs of component masks, areas at every 64-byte offset across a page end; the restored x87, vector and MXCSR state |
 | `ed25519test.zig` | three RFC 8032 vectors, strict and cofactored verification, rejection of corrupted input, 32 generated key/message cases, a SHA-512 digest |
 | fault, control, descriptor, RNG audits | signal frames and vectors, permissions and page boundaries, precise state, privilege, mode transitions, descriptors and TLS, entropy properties |
 

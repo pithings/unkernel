@@ -163,7 +163,7 @@ pub const Machine = struct {
     }
 };
 
-fn expectEqMachines(a: *const Machine, b: *const Machine, ev_a: u32, ev_b: u32) !void {
+pub fn expectEqMachines(a: *const Machine, b: *const Machine, ev_a: u32, ev_b: u32) !void {
     if (ev_a != ev_b or a.cpu.ev.access != b.cpu.ev.access or a.cpu.ev.addr != b.cpu.ev.addr or a.cpu.ev.insn != b.cpu.ev.insn or a.cpu.icount != b.cpu.icount) {
         std.debug.print("ev/icount mismatch: tier=({},{},{x},insn={x},ic={}) ref=({},{},{x},insn={x},ic={}) rip=({x},{x})\n", .{
             ev_a,       a.cpu.ev.access, a.cpu.ev.addr, a.cpu.ev.insn, a.cpu.icount,
@@ -2937,7 +2937,7 @@ fn genRandomProgram(r: std.Random, buf: []u8, code_va: u64, data_va: u64, is_com
         const rex: u8 = 0x40 | (rex_w << 3) | ((s >> 3) << 2) | (d >> 3);
         const modrm: u8 = 0xc0 | (s_lo << 3) | d_lo;
 
-        switch (r.uintLessThan(u32, 16)) {
+        switch (r.uintLessThan(u32, 17)) {
             0 => {
                 const opk: u8 = @intCast(r.uintLessThan(u32, 8));
                 const opc: u8 = (opk << 3) | 1;
@@ -3100,6 +3100,12 @@ fn genRandomProgram(r: std.Random, buf: []u8, code_va: u64, data_va: u64, is_com
                     buf[pos..][0..5].* = .{ 0xc5, 0xfd ^ (xs << 3), 0xfe, 0xc0 | (xd << 3) | xs, 0x90 };
                     pos += 5;
                 }
+            },
+            15 => {
+                // XSAVEC or XRSTOR [rdi + 0x400], RFBM whatever EAX holds
+                const enc: [3]u8 = if (r.boolean()) .{ 0x0f, 0xc7, 0xa7 } else .{ 0x0f, 0xae, 0xaf };
+                buf[pos..][0..7].* = enc ++ [4]u8{ 0, 4, 0, 0 };
+                pos += 7;
             },
             else => {
                 if (!is_compat) {

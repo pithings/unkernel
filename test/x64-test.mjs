@@ -192,6 +192,7 @@ if (!isMainThread) {
     { dir: "x64", guest: "x87-fp-audit", args: [], status: 0 },
     { dir: "x64", guest: "fpscalar", args: ["60"], status: 0 },
     { dir: "x64", guest: "intmem", args: ["40"], status: 0 },
+    { dir: "x64", guest: "xstate-audit", args: [], status: 0 },
     { dir: "i386", guest: "hello32", args: ["a", "b c"], status: 7 },
     { dir: "i386", guest: "ia32test", args: [], status: 0 },
     { dir: "i386", guest: "isa-audit", args: [], status: 0 },
@@ -204,6 +205,7 @@ if (!isMainThread) {
     { dir: "i386", guest: "control-audit", args: [], status: 0 },
     { dir: "i386", guest: "x87-audit", args: [], status: 0 },
     { dir: "i386", guest: "x87-fp-audit", args: [], status: 0 },
+    { dir: "i386", guest: "xstate-audit", args: [], status: 0 },
   ].filter((c) => !process.env.KWEMU_X64_TEST_FILTER || c.guest.includes(process.env.KWEMU_X64_TEST_FILTER));
   if (!cases.length) throw new Error("KWEMU_X64_TEST_FILTER selected no guests");
 

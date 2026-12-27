@@ -8,6 +8,7 @@ const sse_avx = @import("sse_avx.zig");
 const x87 = @import("x87.zig");
 const segments = @import("segment.zig");
 const core = @import("../cpu/core.zig");
+const Cpu = @import("../emu/kwemu.zig").Cpu;
 
 // Every x86 locked RMW participates, including aligned host atomics. Otherwise
 // an unaligned software RMW can overwrite an overlapping aligned host RMW.
@@ -1381,36 +1382,84 @@ fn abridgedTw(r: *const c.Regs) u8 {
     return ab;
 }
 
-fn saveX87(s: c.St, va: u64, is_64: bool) c.Error!void {
-    try c.writeMem(s, u16, va, s.r.fpu_cw);
-    try c.writeMem(s, u16, va +% 2, s.r.fpu_sw);
-    try c.writeMem(s, u16, va +% 4, abridgedTw(s.r));
-    try c.writeMem(s, u16, va +% 6, s.r.fpu_fop);
+/// An FXSAVE/XSAVE area at linear address `va`, each access checked and
+/// translated as the instruction's.
+const GuestArea = struct {
+    s: c.St,
+    va: u64,
+    const Err = c.Error;
+    inline fn rd(a: GuestArea, comptime T: type, off: u64) Err!T {
+        return c.readMem(a.s, T, a.va +% off);
+    }
+    inline fn wr(a: GuestArea, comptime T: type, off: u64, v: T) Err!void {
+        return c.writeMem(a.s, T, a.va +% off, v);
+    }
+    inline fn rd128(a: GuestArea, off: u64) Err![2]u64 {
+        return c.readMem128(a.s, a.va +% off);
+    }
+    inline fn wr128(a: GuestArea, off: u64, v: [2]u64) Err!void {
+        return c.writeMem128(a.s, a.va +% off, v);
+    }
+};
+
+/// The same area when the TLB maps all of it (`hostArea`): offsets below
+/// `split` at host address `first` + offset, the others at `next` + offset.
+/// The area is 64-byte aligned, so no access crosses the page end.
+const HostArea = struct {
+    first: u64,
+    next: u64,
+    split: u64,
+    const Err = error{};
+    inline fn at(a: HostArea, off: u64) u64 {
+        return (if (off < a.split) a.first else a.next) +% off;
+    }
+    inline fn rd(a: HostArea, comptime T: type, off: u64) Err!T {
+        return Cpu.hostRead(T, a.at(off));
+    }
+    inline fn wr(a: HostArea, comptime T: type, off: u64, v: T) Err!void {
+        Cpu.hostWrite(T, a.at(off), v);
+    }
+    inline fn rd128(a: HostArea, off: u64) Err![2]u64 {
+        const p = a.at(off);
+        return .{ Cpu.hostRead(u64, p), Cpu.hostRead(u64, p +% 8) };
+    }
+    inline fn wr128(a: HostArea, off: u64, v: [2]u64) Err!void {
+        const p = a.at(off);
+        Cpu.hostWrite(u64, p, v[0]);
+        Cpu.hostWrite(u64, p +% 8, v[1]);
+    }
+};
+
+fn saveX87(a: anytype, r: *const c.Regs, is_64: bool) @TypeOf(a).Err!void {
+    try a.wr(u16, 0, r.fpu_cw);
+    try a.wr(u16, 2, r.fpu_sw);
+    try a.wr(u16, 4, abridgedTw(r));
+    try a.wr(u16, 6, r.fpu_fop);
     if (is_64) {
-        try c.writeMem(s, u64, va +% 8, s.r.fpu_rip);
-        try c.writeMem(s, u64, va +% 16, s.r.fpu_rdp);
+        try a.wr(u64, 8, r.fpu_rip);
+        try a.wr(u64, 16, r.fpu_rdp);
     } else {
-        try c.writeMem(s, u32, va +% 8, @truncate(s.r.fpu_rip));
-        try c.writeMem(s, u32, va +% 12, s.r.cs);
-        try c.writeMem(s, u32, va +% 16, @truncate(s.r.fpu_rdp));
-        try c.writeMem(s, u32, va +% 20, s.r.ds);
+        try a.wr(u32, 8, @truncate(r.fpu_rip));
+        try a.wr(u32, 12, r.cs);
+        try a.wr(u32, 16, @truncate(r.fpu_rdp));
+        try a.wr(u32, 20, r.ds);
     }
     for (0..8) |i| {
-        const phys = c.x87Phys(s.r, @intCast(i));
-        const off = va +% 32 +% i * 16;
-        try c.writeMem(s, u64, off, s.r.st[phys].sig);
-        try c.writeMem(s, u16, off +% 8, s.r.st[phys].exp);
+        const phys = c.x87Phys(r, @intCast(i));
+        const off = 32 + i * 16;
+        try a.wr(u64, off, r.st[phys].sig);
+        try a.wr(u16, off + 8, r.st[phys].exp);
     }
 }
 
-fn saveXmm(s: c.St, va: u64) c.Error!void {
-    const nxmm: usize = if (s.r.is_compat == 0) 16 else 8;
-    for (0..nxmm) |i| try c.writeMem128(s, va +% 160 +% i * 16, .{ s.r.ymm[i][0], s.r.ymm[i][1] });
+fn saveXmm(a: anytype, r: *const c.Regs) @TypeOf(a).Err!void {
+    const nxmm: usize = if (r.is_compat == 0) 16 else 8;
+    for (0..nxmm) |i| try a.wr128(160 + i * 16, .{ r.ymm[i][0], r.ymm[i][1] });
 }
 
-fn saveMxcsr(s: c.St, va: u64) c.Error!void {
-    try c.writeMem(s, u32, va +% 24, s.r.mxcsr);
-    try c.writeMem(s, u32, va +% 28, 0xffff);
+fn saveMxcsr(a: anytype, r: *const c.Regs) @TypeOf(a).Err!void {
+    try a.wr(u32, 24, r.mxcsr);
+    try a.wr(u32, 28, 0xffff);
 }
 
 fn fxsave(s: c.St, va: u64, is_64: bool) c.Error!void {
@@ -1418,34 +1467,35 @@ fn fxsave(s: c.St, va: u64, is_64: bool) c.Error!void {
     _ = try c.checkAccessRange(s, va, 512);
     try s.m.probe(va, .write);
     try s.m.probe(va +% 511, .write);
-    try saveX87(s, va, is_64);
-    try saveMxcsr(s, va);
-    try saveXmm(s, va);
+    const a: GuestArea = .{ .s = s, .va = va };
+    try saveX87(a, s.r, is_64);
+    try saveMxcsr(a, s.r);
+    try saveXmm(a, s.r);
 }
 
-fn restoreX87(s: c.St, va: u64, is_64: bool) c.Error!void {
-    s.r.fpu_cw = try c.readMem(s, u16, va);
-    s.r.fpu_sw = try c.readMem(s, u16, va +% 2);
-    const ab = try c.readMem(s, u8, va +% 4);
-    s.r.fpu_fop = try c.readMem(s, u16, va +% 6) & 0x7ff;
-    s.r.fpu_rip = if (is_64) try c.readMem(s, u64, va +% 8) else try c.readMem(s, u32, va +% 8);
-    s.r.fpu_rdp = if (is_64) try c.readMem(s, u64, va +% 16) else try c.readMem(s, u32, va +% 16);
+fn restoreX87(a: anytype, r: *c.Regs, is_64: bool) @TypeOf(a).Err!void {
+    r.fpu_cw = try a.rd(u16, 0);
+    r.fpu_sw = try a.rd(u16, 2);
+    const ab = try a.rd(u8, 4);
+    r.fpu_fop = try a.rd(u16, 6) & 0x7ff;
+    r.fpu_rip = if (is_64) try a.rd(u64, 8) else try a.rd(u32, 8);
+    r.fpu_rdp = if (is_64) try a.rd(u64, 16) else try a.rd(u32, 16);
     for (0..8) |i| {
-        const phys = c.x87Phys(s.r, @intCast(i));
-        const off = va +% 32 +% i * 16;
-        s.r.st[phys].sig = try c.readMem(s, u64, off);
-        s.r.st[phys].exp = try c.readMem(s, u16, off +% 8);
+        const phys = c.x87Phys(r, @intCast(i));
+        const off = 32 + i * 16;
+        r.st[phys].sig = try a.rd(u64, off);
+        r.st[phys].exp = try a.rd(u16, off + 8);
         const present = ((ab >> @intCast(phys)) & 1) != 0;
-        c.x87SetTag(s.r, phys, if (!present) 3 else x87.classifyTag(s.r.st[phys].sig, s.r.st[phys].exp));
+        c.x87SetTag(r, phys, if (!present) 3 else x87.classifyTag(r.st[phys].sig, r.st[phys].exp));
     }
 }
 
-fn restoreXmm(s: c.St, va: u64) c.Error!void {
-    const nxmm: usize = if (s.r.is_compat == 0) 16 else 8;
+fn restoreXmm(a: anytype, r: *c.Regs) @TypeOf(a).Err!void {
+    const nxmm: usize = if (r.is_compat == 0) 16 else 8;
     for (0..nxmm) |i| {
-        const v = try c.readMem128(s, va +% 160 +% i * 16);
-        s.r.ymm[i][0] = v[0];
-        s.r.ymm[i][1] = v[1];
+        const v = try a.rd128(160 + i * 16);
+        r.ymm[i][0] = v[0];
+        r.ymm[i][1] = v[1];
     }
 }
 
@@ -1453,9 +1503,9 @@ fn fxrstor(s: c.St, va: u64, is_64: bool) c.Error!c.Exit {
     const mxcsr = try c.readMem(s, u32, va +% 24);
     if ((mxcsr & 0xffff_0000) != 0) return c.gpf(s);
     var regs = s.r.*;
-    const st: c.St = .{ .r = &regs, .h = s.h, .m = s.m };
-    try restoreX87(st, va, is_64);
-    try restoreXmm(st, va);
+    const a: GuestArea = .{ .s = s, .va = va };
+    try restoreX87(a, &regs, is_64);
+    try restoreXmm(a, &regs);
     regs.mxcsr = mxcsr;
     s.r.* = regs;
     return .next;
@@ -1465,13 +1515,13 @@ fn requestedState(s: c.St) u64 {
     return (((s.r.gpr[c.RDX] & 0xffff_ffff) << 32) | (s.r.gpr[c.RAX] & 0xffff_ffff)) & s.r.xcr0;
 }
 
-fn saveComponents(s: c.St, va: u64, is_64: bool, rfbm: u64, compact: bool) c.Error!void {
-    if ((rfbm & 1) != 0) try saveX87(s, va, is_64);
-    if ((rfbm & 2) != 0) try saveXmm(s, va);
-    if ((rfbm & (if (compact) @as(u64, 2) else 6)) != 0) try saveMxcsr(s, va);
+fn saveComponents(a: anytype, r: *const c.Regs, is_64: bool, rfbm: u64, compact: bool) @TypeOf(a).Err!void {
+    if ((rfbm & 1) != 0) try saveX87(a, r, is_64);
+    if ((rfbm & 2) != 0) try saveXmm(a, r);
+    if ((rfbm & (if (compact) @as(u64, 2) else 6)) != 0) try saveMxcsr(a, r);
     if ((rfbm & 4) != 0) {
-        const ny: usize = if (s.r.is_compat == 0) 16 else 8;
-        for (0..ny) |i| try c.writeMem128(s, va +% 576 +% i * 16, .{ s.r.ymm[i][2], s.r.ymm[i][3] });
+        const ny: usize = if (r.is_compat == 0) 16 else 8;
+        for (0..ny) |i| try a.wr128(576 + i * 16, .{ r.ymm[i][2], r.ymm[i][3] });
     }
 }
 
@@ -1491,7 +1541,7 @@ fn xsave(s: c.St, va: u64, is_opt: bool, is_64: bool) c.Error!void {
     const rfbm = requestedState(s);
     const old_bv = try c.readMem(s, u64, va +% 512);
     try xsaveCheck(s, va, rfbm);
-    try saveComponents(s, va, is_64, rfbm, false);
+    try saveComponents(GuestArea{ .s = s, .va = va }, s.r, is_64, rfbm, false);
     // Conservatively track every requested component as in use. Unrequested
     // XSTATE_BV bits and all other header bytes belong to the caller.
     try c.writeMem(s, u64, va +% 512, old_bv | rfbm);
@@ -1500,49 +1550,118 @@ fn xsave(s: c.St, va: u64, is_opt: bool, is_64: bool) c.Error!void {
 pub fn execXsavec(s: c.St, va: u64, is_64: bool) c.Error!void {
     const rfbm = requestedState(s);
     try xsaveCheck(s, va, rfbm);
-    try saveComponents(s, va, is_64, rfbm, true);
-    try c.writeMem(s, u64, va +% 512, rfbm);
-    try c.writeMem(s, u64, va +% 520, rfbm | (@as(u64, 1) << 63));
-    for (0..6) |i| try c.writeMem(s, u64, va +% 528 +% i * 8, 0);
+    try writeXsavec(GuestArea{ .s = s, .va = va }, s.r, is_64, rfbm);
 }
+
+fn writeXsavec(a: anytype, r: *const c.Regs, is_64: bool, rfbm: u64) @TypeOf(a).Err!void {
+    try saveComponents(a, r, is_64, rfbm, true);
+    try a.wr(u64, 512, rfbm);
+    try a.wr(u64, 520, rfbm | (@as(u64, 1) << 63));
+    for (0..6) |i| try a.wr(u64, 528 + i * 8, 0);
+}
+
+/// What XRSTOR does with the state components of its area.
+const XrstorPlan = struct {
+    rfbm: u64,
+    /// The components it loads; the other requested ones get their initial
+    /// values.
+    active: u64,
+    compact: bool,
+
+    /// From the area's header; null: #GP.
+    fn read(a: anytype, s: c.St, rfbm: u64) @TypeOf(a).Err!?XrstorPlan {
+        const bv = try a.rd(u64, 512);
+        const comp = try a.rd(u64, 520);
+        const compact = (comp >> 63) != 0;
+        if (compact) {
+            const format = comp & ~(@as(u64, 1) << 63);
+            if (!c.has(s, .xsavec) or (format & ~s.r.xcr0) != 0 or (bv & ~format) != 0) return null;
+            for (0..6) |i| if (try a.rd(u64, 528 + i * 8) != 0) return null;
+        } else {
+            if (comp != 0 or (bv & ~s.r.xcr0) != 0 or try a.rd(u64, 528) != 0) return null;
+        }
+        return .{ .rfbm = rfbm, .active = rfbm & bv, .compact = compact };
+    }
+
+    fn loadsMxcsr(p: XrstorPlan) bool {
+        return if (p.compact) (p.active & 2) != 0 else (p.rfbm & 6) != 0;
+    }
+
+    /// False, with `r` partly changed: reserved MXCSR bits (#GP).
+    fn load(p: XrstorPlan, a: anytype, r: *c.Regs, is_64: bool) @TypeOf(a).Err!bool {
+        if ((p.active & 1) != 0) try restoreX87(a, r, is_64) else if ((p.rfbm & 1) != 0) x87.initState(r);
+        if (p.loadsMxcsr()) {
+            const mxcsr = try a.rd(u32, 24);
+            if ((mxcsr & 0xffff_0000) != 0) return false;
+            r.mxcsr = mxcsr;
+        } else if (p.compact and (p.rfbm & 2) != 0) r.mxcsr = 0x1f80;
+        const ny: usize = if (r.is_compat == 0) 16 else 8;
+        if ((p.active & 2) != 0) {
+            try restoreXmm(a, r);
+        } else if ((p.rfbm & 2) != 0) {
+            for (0..ny) |i| {
+                r.ymm[i][0] = 0;
+                r.ymm[i][1] = 0;
+            }
+        }
+        if ((p.rfbm & 4) != 0) {
+            for (0..ny) |i| {
+                const hi = if ((p.active & 4) != 0) try a.rd128(576 + i * 16) else [2]u64{ 0, 0 };
+                r.ymm[i][2] = hi[0];
+                r.ymm[i][3] = hi[1];
+            }
+        }
+        return true;
+    }
+};
 
 fn xrstor(s: c.St, va: u64, is_64: bool) c.Error!c.Exit {
     const rfbm = requestedState(s);
-    const bv = try c.readMem(s, u64, va +% 512);
-    const comp = try c.readMem(s, u64, va +% 520);
-    const compact = (comp >> 63) != 0;
-    if (compact) {
-        const format = comp & ~(@as(u64, 1) << 63);
-        if (!c.has(s, .xsavec) or (format & ~s.r.xcr0) != 0 or (bv & ~format) != 0) return c.gpf(s);
-        for (0..6) |i| if (try c.readMem(s, u64, va +% 528 +% i * 8) != 0) return c.gpf(s);
-    } else {
-        if (comp != 0 or (bv & ~s.r.xcr0) != 0 or try c.readMem(s, u64, va +% 528) != 0) return c.gpf(s);
-    }
+    const a: GuestArea = .{ .s = s, .va = va };
+    const plan = try XrstorPlan.read(a, s, rfbm) orelse return c.gpf(s);
     var regs = s.r.*;
-    const st: c.St = .{ .r = &regs, .h = s.h, .m = s.m };
-    const active = rfbm & bv;
-    if ((active & 1) != 0) try restoreX87(st, va, is_64) else if ((rfbm & 1) != 0) x87.initState(&regs);
-    if ((!compact and (rfbm & 6) != 0) or (compact and (active & 2) != 0)) {
-        const mxcsr = try c.readMem(s, u32, va +% 24);
-        if ((mxcsr & 0xffff_0000) != 0) return c.gpf(s);
-        regs.mxcsr = mxcsr;
-    } else if (compact and (rfbm & 2) != 0) regs.mxcsr = 0x1f80;
-    const ny: usize = if (s.r.is_compat == 0) 16 else 8;
-    if ((active & 2) != 0) {
-        try restoreXmm(st, va);
-    } else if ((rfbm & 2) != 0) {
-        for (0..ny) |i| {
-            regs.ymm[i][0] = 0;
-            regs.ymm[i][1] = 0;
-        }
-    }
-    if ((rfbm & 4) != 0) {
-        for (0..ny) |i| {
-            const hi = if ((active & 4) != 0) try c.readMem128(s, va +% 576 +% i * 16) else [2]u64{ 0, 0 };
-            regs.ymm[i][2] = hi[0];
-            regs.ymm[i][3] = hi[1];
-        }
-    }
+    if (!try plan.load(a, &regs, is_64)) return c.gpf(s);
     s.r.* = regs;
     return .next;
+}
+
+/// The `size` bytes at 64-byte aligned `va` (at most two pages) through the
+/// data TLB (`writing`: the write TLB, which misses on a page that holds
+/// decoded code), or null: a non-canonical address, the end of the 32-bit
+/// address space or a miss.
+fn hostArea(s: c.St, va: u64, size: u64, writing: bool) ?HostArea {
+    const mva = c.checkAccessRange(s, va, size) catch return null;
+    const first = (if (writing) s.m.writeFast(mva, 64) else s.m.readFast(mva, 64)) orelse return null;
+    const split = 4096 - (mva & 0xfff);
+    if (split >= size) return .{ .first = first, .next = first, .split = split };
+    const mva2 = c.maskVa(s.r, mva +% split);
+    if (mva2 < mva) return null;
+    const second = (if (writing) s.m.writeFast(mva2, 64) else s.m.readFast(mva2, 64)) orelse return null;
+    return .{ .first = first, .next = second -% split, .split = split };
+}
+
+/// XSAVEC and XRSTOR from compiled code (jit/xstate.zig): meta bit 0
+/// XSAVEC, bit 1 REX.W; `va` the operand's linear address, its segment
+/// checked. EDX:EAX and the vector registers are in memory. Returns 1 for
+/// what the reference executor must run, with nothing changed: a TLB miss or
+/// any fault; else 0.
+pub fn jitXstate(regs_ptr: u64, cpu_ptr: u64, meta: u64, va_raw: u64) callconv(.c) u64 {
+    const cpu: *Cpu = @ptrFromInt(@as(usize, @intCast(cpu_ptr)));
+    const s: c.St = .{ .r = @ptrFromInt(@as(usize, @intCast(regs_ptr))), .h = &cpu.priv.hart, .m = cpu };
+    const save = meta & 1 != 0;
+    const is_64 = meta & 2 != 0;
+    if (!(if (save) c.has(s, .xsavec) else c.has(s, .xsave))) return 1;
+    const va = c.maskVa(s.r, va_raw);
+    if ((va & 63) != 0) return 1;
+    const rfbm = requestedState(s);
+    const a = hostArea(s, va, if ((rfbm & 4) != 0) 832 else 576, save) orelse return 1;
+    if (save) {
+        writeXsavec(a, s.r, is_64, rfbm) catch unreachable;
+        return 0;
+    }
+    const plan = (XrstorPlan.read(a, s, rfbm) catch unreachable) orelse return 1;
+    if (plan.loadsMxcsr() and ((a.rd(u32, 24) catch unreachable) & 0xffff_0000) != 0) return 1;
+    const ok = plan.load(a, s.r, is_64) catch unreachable;
+    std.debug.assert(ok);
+    return 0;
 }

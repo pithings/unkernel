@@ -45,6 +45,7 @@ const x64_guests = [_][]const u8{
     "x87-fp-audit",
     "fpscalar",
     "intmem",
+    "xstate-audit",
 };
 const i386_guests = [_][]const u8{
     "hello32",
@@ -203,6 +204,7 @@ pub fn build(b: *std.Build) void {
         addX64Guest(b, x64_install, i386_target, "i386", "fault-audit32", "test/guest/x64/fault-audit32.c");
         addX64Guest(b, x64_install, i386_target, "i386", "control-audit", "test/guest/x64/control-audit.c");
         addX64Guest(b, x64_install, i386_target, "i386", "x87-fp-audit", "test/guest/x64/x87-fp-audit.c");
+        addX64Guest(b, x64_install, i386_target, "i386", "xstate-audit", "test/guest/x64/xstate-audit.c");
         addX64Guest(b, x64_install, i386_target, "i386", "integer-audit", "test/guest/x64/integer-audit.c");
         addEd25519Guest(b, x64_install, i386_target, "i386");
     }

@@ -21,6 +21,7 @@ pub const branch = @import("branch.zig");
 pub const vec = @import("vec.zig");
 pub const x87 = @import("x87.zig");
 pub const intx = @import("intx.zig");
+pub const xstate = @import("xstate.zig");
 
 pub const Op = O.Op;
 pub const C = jc.Jit(@This());
@@ -159,7 +160,7 @@ pub fn usage(o: Op) Use {
         .mem => mem.usage(o),
         .branch => branch.usage(o),
         .vec => vec.usage(o),
-        .none => if (o.h == .cross) crossUse(o) else x87.usage(o) orelse vec.mmx.genericUsage(o) orelse .{},
+        .none => if (o.h == .cross) crossUse(o) else x87.usage(o) orelse vec.mmx.genericUsage(o) orelse xstate.usage(o) orelse .{},
         .intx => intx.usage(o),
     };
 }
@@ -284,6 +285,14 @@ pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bo
         }
         const raw: [*]const u8 = @ptrCast(ops(e.cpu(), b).ptr + b.n);
         return vec.mmx.emitGeneric(e, o, at, f, raw + cur_raw_off);
+    };
+    if (o.h == .generic and e.table) if (xstate.form(o)) |f| {
+        if (e.x.stale.any()) {
+            reload(e);
+            e.x.stale = .{};
+        }
+        const raw: [*]const u8 = @ptrCast(ops(e.cpu(), b).ptr + b.n);
+        return xstate.emit(e, o, at, f, raw + cur_raw_off);
     };
     if ((fam == .none and o.h != .cross) or (is_simd_op and !e.simd)) {
         if (e.table) {
@@ -487,7 +496,7 @@ fn generic(e: *Emit, o: Op, at: At, raw_off: u16) void {
 /// or write (a partial write keeps the rest), unless memory already holds
 /// it (stale after an earlier call). Flags become exact only for a call that
 /// reads or writes them; otherwise their lazy state stays in locals.
-fn spill(e: *Emit, u: Use, eff: Effects) void {
+pub fn spill(e: *Emit, u: Use, eff: Effects) void {
     e.site = 4;
     const st = e.x.stale;
     if (eff.fr or eff.fw or eff.other) alu.exactNow(e);
