@@ -5531,7 +5531,6 @@ static void smp_unpin_self(unsigned long old)
 		syscall(SYS_sched_setaffinity, 0, sizeof(old), &old);
 }
 
-#ifdef __aarch64__
 /*
  * CLOCK_MONOTONIC across CPUs (more than one online): one thread per CPU
  * (2 to 4, each pinned to its own, smp_pin_self) reads it for 200 ms and
@@ -5613,6 +5612,7 @@ static void clock_smp_checks(void)
 	      made, cpus, (unsigned long)clk_sh.reads, (unsigned long)clk_sh.back, (long long)clk_sh.worst);
 }
 
+#ifdef __aarch64__
 /*
  * LSE atomics on several CPUs (also run on one, where preemption
  * interleaves the threads): one thread per CPU (2 to 4), each pinned to
