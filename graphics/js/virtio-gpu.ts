@@ -129,7 +129,6 @@ interface Resource {
 	/** The guest pages behind it (ATTACH_BACKING, contiguous runs merged), with each entry's start offset. */
 	backing: GxVirtqBuffer[] | null;
 	starts: number[];
-	backingLen: number;
 	/** XRGB8888 copy, width * 4 bytes per row; made when it is first scanned out. */
 	host: Uint8Array | null;
 	hostU32: Uint32Array | null;
@@ -438,7 +437,7 @@ export class VirtioGpu implements GxVirtioDevice {
 				if (!id || this.#resources.has(id)) throw new GpuError(GPU_RESP.ERR_INVALID_RESOURCE_ID, "create_2d");
 				if (!FORMATS[format] || !width || !height || width > 16384 || height > 16384)
 					throw new GpuError(GPU_RESP.ERR_INVALID_PARAMETER, "create_2d");
-				this.#resources.set(id, { id, format, width, height, backing: null, starts: [], backingLen: 0, host: null, hostU32: null });
+				this.#resources.set(id, { id, format, width, height, backing: null, starts: [], host: null, hostU32: null });
 				return resp(GPU_RESP.OK_NODATA);
 			}
 			case GPU_CMD.RESOURCE_UNREF: {
@@ -478,7 +477,6 @@ export class VirtioGpu implements GxVirtioDevice {
 				}
 				res.backing = backing;
 				res.starts = starts;
-				res.backingLen = total;
 				return resp(GPU_RESP.OK_NODATA);
 			}
 			case GPU_CMD.RESOURCE_DETACH_BACKING: {
@@ -487,7 +485,6 @@ export class VirtioGpu implements GxVirtioDevice {
 				if (!res) return this.#toBackend(req, GPU_RESP.ERR_INVALID_RESOURCE_ID);
 				res.backing = null;
 				res.starts = [];
-				res.backingLen = 0;
 				return resp(GPU_RESP.OK_NODATA);
 			}
 			case GPU_CMD.SET_SCANOUT: {
