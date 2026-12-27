@@ -95,11 +95,21 @@ fn signedOperand(e: *Emit, local: u32, size: u8) void {
     }
 }
 
+/// The ops of a block: `max_block` instructions and a closing goto.
+const OpSet = std.StaticBitSet(@import("../tier.zig").max_block + 1);
+
 pub const Ext = struct {
     kind: FlagKind = .exact,
     cf_kept: bool = false,
     head_dead: bool = false,
+    /// Bit k: nothing can see the arithmetic flags op k leaves (`liveness`).
+    dead_ops: OpSet = .initEmpty(),
+    /// The op being emitted is one of them: it neither reads the flags it
+    /// would keep nor writes any (`beginOp`).
+    dead: bool = false,
 };
+
+const i32_mul = 0x6c;
 
 const l_lhs = cm.l_alu;
 const l_rhs = cm.l_alu + 1;
@@ -195,28 +205,53 @@ pub fn usage(o: Op) Use {
 
 pub fn beginMember(e: *Emit, o: []const Op) void {
     e.x.alu = .{};
-    for (o) |x| {
-        const u = jit.usage(x);
-        if (u.flags_read) break;
-        if (u.flags_write and writesAll6(x)) {
-            e.x.alu.head_dead = true;
-            break;
-        }
-        if (u.flags_write) break;
-        const safe = switch (x.h) {
-            .nop, .mov_rr, .mov_ri, .movzx_rr, .movsx_rr, .lea_m => true,
-            .neg_not_r => x.aux == 0,
-            .bit_r => switch (@as(ops.BitKind, @enumFromInt(x.aux))) {
-                .bswap, .shlx, .shrx, .sarx, .rorx => true,
-                else => false,
-            },
-            // A later generic op can change MXCSR before the next pass.
-            // A vector guard before the overwrite still needs old flags.
-            .vec_op => false,
-            else => false,
+    if (o.len == 0) return;
+    const l = liveness(o);
+    e.x.alu.dead_ops = l.dead;
+    e.x.alu.head_dead = l.head_dead;
+}
+
+/// Backward over a member's ops: can the arithmetic flags still be seen
+/// after op k (`dead`: no), and those the member starts with? The member's
+/// end can see them (its successor, `run`, or the op it hands back), and so
+/// can every op that may leave.
+pub fn liveness(o: []const Op) struct { dead: OpSet, head_dead: bool } {
+    var dead: OpSet = .initEmpty();
+    var live = true;
+    var k = o.len;
+    while (k > 0) {
+        k -= 1;
+        if (!live) dead.set(k);
+        live = switch (flagEffect(o[k])) {
+            .none, .partial => live,
+            .write => false,
+            .use => true,
         };
-        if (!safe) break;
     }
+    return .{ .dead = dead, .head_dead = !live };
+}
+
+/// What an op does with CF, PF, AF, ZF, SF and OF, for liveness: `none`;
+/// `partial`, writes some and keeps the others (they are needed only if the
+/// result is); `write`, all six whatever they were; `use`, reads them or
+/// may leave the compiled code, whose exits need the exact flags.
+const FlagEffect = enum { none, partial, write, use };
+
+fn flagEffect(o: Op) FlagEffect {
+    // The other families' ops may hand back or call the interpreter.
+    if (o.h == .lea_m) return .none;
+    if (jit.family(o.h) != .alu) return .use;
+    if (writesAll6(o)) return .write;
+    return switch (o.h) {
+        .nop, .mov_rr, .mov_ri, .movzx_rr, .movsx_rr => .none,
+        .neg_not_r => .none, // NOT; NEG writes all
+        .inc_dec_r, .shift_ri, .shift_rc, .imul_rr, .imul_ri, .mul_r, .shd_r, .bscan_r => .partial,
+        .bit_r => switch (@as(ops.BitKind, @enumFromInt(o.aux))) {
+            .bswap, .mulx, .shlx, .shrx, .sarx, .rorx, .pdep, .pext => .none,
+            else => .partial,
+        },
+        else => .use, // ADC, SBB, CMOVcc, SETcc
+    };
 }
 
 fn writesAll6(o: Op) bool {
@@ -227,6 +262,19 @@ fn writesAll6(o: Op) bool {
         .neg_not_r => o.aux != 0,
         else => false,
     };
+}
+
+/// Before op k of a member.
+pub fn beginOp(e: *Emit, k: usize) void {
+    e.x.alu.dead = e.x.alu.dead_ops.isSet(k);
+}
+
+/// After an op: dead flags are not lazy state either.
+pub fn endOp(e: *Emit) void {
+    if (!e.x.alu.dead) return;
+    e.x.alu.kind = .exact;
+    e.x.alu.cf_kept = false;
+    e.x.alu.dead = false;
 }
 
 pub fn sync(e: *Emit) void {
@@ -359,6 +407,12 @@ pub fn emitFlagValue(e: *Emit, kind: FlagKind, cf_kept: bool, locals_: [4]u32) v
 pub fn syncHead(e: *Emit) void {
     if (e.x.alu.head_dead) return;
     sync(e);
+}
+
+/// Before an op that keeps some flags, or reuses the lazy state's locals:
+/// the incoming flags in l_rflags, unless nothing sees them.
+fn keepFlags(e: *Emit) void {
+    if (!e.x.alu.dead) exactNow(e);
 }
 
 pub fn exactNow(e: *Emit) void {
@@ -772,11 +826,52 @@ fn narrowOverflow(e: *Emit, kind: u8, size: u8) void {
     e.op(W.i64_shl);
 }
 
+/// A shift or rotate whose flags nothing sees. A count of zero needs no
+/// care: the value stays, and a 32-bit register is zero-extended.
+fn emitShiftOnly(e: *Emit, dst: AluDest, kind: u8, size: u8, immediate: ?u64) void {
+    const wide = size == 64;
+    getAluDest(e, dst, size);
+    if (!wide) e.op(W.i32_wrap);
+    if (kind == 2 and size < 32) {
+        e.k32(32 - size);
+        e.op(W.i32_shl);
+        e.k32(32 - size);
+        e.op(W.i32_shr_s);
+    }
+    // The count, below 32 (64 for a 64-bit value) as x86 masks it.
+    if (immediate) |count| {
+        if (wide) e.k64(count & 63) else e.k32(@intCast(count & 31));
+    } else {
+        e.get(cm.localGpr(state.RCX));
+        if (!wide) e.op(W.i32_wrap);
+    }
+    // Wasm masks a count as x86 does.
+    e.op(if (wide) switch (kind) {
+        0 => W.i64_shl,
+        1 => W.i64_shr_u,
+        2 => W.i64_shr_s,
+        3 => W.i64_rotl,
+        else => W.i64_rotr,
+    } else switch (kind) {
+        0 => W.i32_shl,
+        1 => W.i32_shr_u,
+        2 => W.i32_shr_s,
+        3 => W.i32_rotl,
+        else => W.i32_rotr,
+    });
+    if (!wide) e.op(W.i64_ext_u);
+    if (size < 32) {
+        e.k64(widthMask(size));
+        e.op(W.i64_and);
+    }
+    if (size >= 32 and dst == .gpr) e.set(cm.localGpr(dst.gpr)) else setAluDest(e, dst, size);
+}
+
 fn emitNarrowShift(e: *Emit, dst: AluDest, kind: u8, size: u8, immediate: ?u64) void {
     std.debug.assert(size == 8 or size == 16);
     // Rotates retain SZAP. A variable zero count retains all flags, so
     // materialize the incoming state before either path can reuse locals.
-    if (kind >= 3 or immediate == null) exactNow(e);
+    if (kind >= 3 or immediate == null) keepFlags(e);
     if (immediate == null) {
         e.get(cm.localGpr(state.RCX));
         e.k64(31);
@@ -892,6 +987,8 @@ pub fn emitShiftValue(e: *Emit, value: u32, kind: u8, size: u8, cnt_imm: ?u64) v
 }
 
 fn emitShiftDest(e: *Emit, dst: AluDest, kind: u8, size: u8, cnt_imm: ?u64) void {
+    // A narrow rotate has no Wasm counterpart.
+    if (e.x.alu.dead and (kind < 3 or size >= 32)) return emitShiftOnly(e, dst, kind, size, cnt_imm);
     if (size < 32) return emitNarrowShift(e, dst, kind, size, cnt_imm);
     if (kind >= 3) return emitRotate(e, dst, kind == 4, size, cnt_imm);
     const is_32 = size == 32;
@@ -1195,6 +1292,7 @@ fn emitRotate(e: *Emit, dst: AluDest, right: bool, size: u8, immediate: ?u64) vo
 
 /// Before INC or DEC: the current CF into l_rflags, where the op keeps it.
 pub fn keepCf(e: *Emit) void {
+    if (e.x.alu.dead) return;
     if (e.x.alu.kind == .dynamic) return jit.flags.carryOnly(e);
     if (!e.x.alu.cf_kept and e.x.alu.kind != .exact) {
         pushCf(e);
@@ -1294,7 +1392,7 @@ fn mulWide64(e: *Emit, signed: bool) void {
 /// (opexec.zig execBitScan): only ZF changes.
 pub fn emitBitScan(e: *Emit, d_rev: u8, src: u32, size: u8) void {
     const dst = cm.localGpr(d_rev & 15);
-    exactNow(e);
+    keepFlags(e);
     e.get(src);
     if (size == 32) {
         e.k64(0xffff_ffff);
@@ -1334,7 +1432,7 @@ pub fn emitBitScan(e: *Emit, d_rev: u8, src: u32, size: u8) void {
 /// MULX: hi_reg, lo_reg = RDX * local b_local (hi written last), flags
 /// kept (made exact first: the product uses their locals).
 pub fn emitMulx(e: *Emit, hi_reg: u8, lo_reg: u8, b_local: u32, size: u8) void {
-    exactNow(e);
+    keepFlags(e);
     const m = widthMask(size);
     e.get(cm.localGpr(state.RDX));
     if (size == 32) {
@@ -1366,7 +1464,7 @@ pub fn emitMulx(e: *Emit, hi_reg: u8, lo_reg: u8, b_local: u32, size: u8) void {
 }
 
 pub fn emitMulAcc(e: *Emit, signed: bool, size: u8, b_local: u32) void {
-    exactNow(e);
+    keepFlags(e);
     const rax = cm.localGpr(state.RAX);
     const rdx = cm.localGpr(state.RDX);
     if (size == 32) {
@@ -1389,6 +1487,7 @@ pub fn emitMulAcc(e: *Emit, signed: bool, size: u8, b_local: u32) void {
         e.k64(32);
         e.op(W.i64_shr_u);
         e.set(rdx);
+        if (e.x.alu.dead) return;
         e.get(lt0);
         if (signed) {
             e.get(lt0);
@@ -1407,6 +1506,12 @@ pub fn emitMulAcc(e: *Emit, signed: bool, size: u8, b_local: u32) void {
         e.get(b_local);
         e.set(lt1);
         mulWide64(e, signed);
+        if (e.x.alu.dead) {
+            e.set(rdx);
+            e.get(l_res);
+            e.set(rax);
+            return;
+        }
         e.tee(rdx);
         if (signed) {
             e.get(l_res);
@@ -1444,6 +1549,20 @@ pub fn emitImulFrom(e: *Emit, dst_reg: u8, a_reg: u8, b_imm: ?u64, b_local: u32,
 
 /// IMUL of local `a_local` by b_imm or local `b_local` into dst_reg.
 pub fn emitImulLocal(e: *Emit, dst_reg: u8, a_local: u32, b_imm: ?u64, b_local: u32, size: u8) void {
+    if (e.x.alu.dead) {
+        e.get(a_local);
+        if (size == 32) e.op(W.i32_wrap);
+        if (b_imm) |iv| {
+            if (size == 32) e.k32(@truncate(@as(i64, @bitCast(iv)))) else e.k64(iv);
+        } else {
+            e.get(b_local);
+            if (size == 32) e.op(W.i32_wrap);
+        }
+        e.op(if (size == 32) i32_mul else W.i64_mul);
+        if (size == 32) e.op(W.i64_ext_u);
+        e.set(cm.localGpr(dst_reg));
+        return;
+    }
     exactNow(e);
     if (size == 32) {
         e.get(a_local);
@@ -1610,7 +1729,7 @@ fn emitShd(e: *Emit, o: Op) void {
     const shrd = o.aux & 1 != 0;
     const cl = o.aux & 2 != 0;
     const cnt = lt2;
-    exactNow(e);
+    keepFlags(e);
     if (cl) {
         e.get(cm.localGpr(state.RCX));
         e.k64(if (size == 64) 63 else 31);
@@ -1657,6 +1776,10 @@ fn emitShd(e: *Emit, o: Op) void {
     }
     e.tee(l_res);
     e.set(cm.localGpr(o.d));
+    if (e.x.alu.dead) {
+        if (cl) e.close();
+        return;
+    }
     // CF: the last bit shifted out of dst
     e.get(cm.l_rflags);
     e.k64(mask_6flags);
@@ -1783,7 +1906,7 @@ fn emitIncDec(e: *Emit, o: Op) void {
 /// BEXTR (opexec.zig execBitSrc): (src >> start) & ((1 << len) - 1), 0
 /// when start >= the size; ZF from the result, CF and OF clear.
 fn emitBextr(e: *Emit, o: Op, src: u32) void {
-    exactNow(e);
+    keepFlags(e);
     const size: u64 = o.sz;
     const m = widthMask(o.sz);
     // lt0 start, lt1 length, lt2 result (src read before any write)
@@ -1822,6 +1945,7 @@ fn emitBextr(e: *Emit, o: Op, src: u32) void {
     e.op(W.select);
     e.tee(lt2);
     e.set(cm.localGpr(o.d));
+    if (e.x.alu.dead) return;
 
     e.get(cm.l_rflags);
     e.k64(~(state.CF | state.OF | state.ZF));
@@ -1954,7 +2078,7 @@ pub fn emitBitSrc(e: *Emit, o: Op, src: u32) void {
             }
         },
         .popcnt => {
-            exactNow(e);
+            keepFlags(e);
             e.get(src);
             if (is_32) {
                 e.op(W.i32_wrap);
@@ -1965,6 +2089,7 @@ pub fn emitBitSrc(e: *Emit, o: Op, src: u32) void {
             }
             e.tee(lt0);
             e.set(cm.localGpr(o.d));
+            if (e.x.alu.dead) return;
 
             e.get(cm.l_rflags);
             e.k64(mask_6flags);
@@ -1978,7 +2103,7 @@ pub fn emitBitSrc(e: *Emit, o: Op, src: u32) void {
             e.set(cm.l_rflags);
         },
         .lzcnt, .tzcnt => {
-            exactNow(e);
+            keepFlags(e);
             e.get(src);
             if (is_32) {
                 e.k64(0xffff_ffff);
@@ -1994,6 +2119,7 @@ pub fn emitBitSrc(e: *Emit, o: Op, src: u32) void {
             }
             e.tee(lt1);
             e.set(cm.localGpr(o.d));
+            if (e.x.alu.dead) return;
 
             e.get(cm.l_rflags);
             e.k64(~(state.CF | state.ZF));
@@ -2011,7 +2137,7 @@ pub fn emitBitSrc(e: *Emit, o: Op, src: u32) void {
             e.set(cm.l_rflags);
         },
         .andn => {
-            exactNow(e);
+            keepFlags(e);
             e.get(cm.localGpr(s1_reg));
             e.k64(std.math.maxInt(u64));
             e.op(W.i64_xor);
@@ -2023,6 +2149,7 @@ pub fn emitBitSrc(e: *Emit, o: Op, src: u32) void {
             }
             e.tee(lt0);
             e.set(cm.localGpr(o.d));
+            if (e.x.alu.dead) return;
 
             e.get(cm.l_rflags);
             e.k64(~(state.CF | state.OF | state.ZF | state.SF));
@@ -2047,7 +2174,7 @@ pub fn emitBitSrc(e: *Emit, o: Op, src: u32) void {
         .bzhi => {
             // res = src & (index < size ? (1 << index) - 1 : ~0), CF when
             // index >= size (opexec.zig execBit).
-            exactNow(e);
+            keepFlags(e);
             e.get(cm.localGpr(s1_reg));
             e.k64(0xff);
             e.op(W.i64_and);
@@ -2070,6 +2197,7 @@ pub fn emitBitSrc(e: *Emit, o: Op, src: u32) void {
             }
             e.tee(lt1);
             e.set(cm.localGpr(o.d));
+            if (e.x.alu.dead) return;
 
             e.get(cm.l_rflags);
             e.k64(~(state.CF | state.OF | state.ZF | state.SF));
@@ -2121,7 +2249,7 @@ pub fn emitBitSrc(e: *Emit, o: Op, src: u32) void {
             e.set(cm.localGpr(o.d));
         },
         .blsi, .blsmsk, .blsr => {
-            exactNow(e);
+            keepFlags(e);
             e.get(src);
             if (is_32) {
                 e.k64(0xffff_ffff);
@@ -2150,6 +2278,7 @@ pub fn emitBitSrc(e: *Emit, o: Op, src: u32) void {
             }
             e.tee(lt1);
             e.set(cm.localGpr(o.d));
+            if (e.x.alu.dead) return;
 
             e.get(cm.l_rflags);
             e.k64(~(state.CF | state.OF | state.ZF | state.SF));

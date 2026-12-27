@@ -7289,3 +7289,42 @@ test "x64 jit: PUSHA and POPA fault as eight accesses" {
         }
     };
 }
+
+test "x64 jit: flags are dead only where nothing can see them" {
+    const Blocks = @import("../tier.zig").Blocks;
+    const alu = @import("alu.zig");
+    const Case = struct { code: []const u8, dead: []const usize, head_dead: bool };
+    for ([_]Case{
+        // ADD; ADD; INT3: only the first one's
+        .{ .code = &.{ 0x01, 0xc1, 0x01, 0xd3, 0xcc }, .dead = &.{0}, .head_dead = true },
+        // SHL 3; IMUL; LEA; TEST: moves, products and shifts in between see nothing
+        .{ .code = &.{ 0xc1, 0xe0, 3, 0x0f, 0xaf, 0xc1, 0x8d, 0x04, 0x01, 0x85, 0xc0, 0xcc }, .dead = &.{ 0, 1, 2 }, .head_dead = true },
+        // INC keeps CF, which its reader needs from the ADD
+        .{ .code = &.{ 0x01, 0xc1, 0xff, 0xc3, 0xcc }, .dead = &.{}, .head_dead = true },
+        // INC; ADD: all of INC's, and the incoming CF
+        .{ .code = &.{ 0xff, 0xc3, 0x01, 0xc1, 0xcc }, .dead = &.{0}, .head_dead = true },
+        // A load may fault with the ADD's flags
+        .{ .code = &.{ 0x01, 0xc1, 0x8b, 0x03, 0x01, 0xc1, 0xcc }, .dead = &.{1}, .head_dead = true },
+        // SBB reads CF
+        .{ .code = &.{ 0x01, 0xc1, 0x19, 0xc0, 0x01, 0xc1, 0xcc }, .dead = &.{1}, .head_dead = true },
+        // SHL CL may keep all of them
+        .{ .code = &.{ 0xd3, 0xe0, 0xcc }, .dead = &.{}, .head_dead = false },
+    }) |case| {
+        var m = try Machine.init(t.allocator, false);
+        defer m.deinit();
+        m.code(0x10000, case.code);
+        const b = try m.cpu.lookupIn(Blocks, 0x10000);
+        const l = alu.liveness(emit_mod.ops(m.cpu, b));
+        try t.expectEqual(case.dead.len, l.dead.count());
+        for (case.dead) |k| try t.expect(l.dead.isSet(k));
+        try t.expectEqual(case.head_dead, l.head_dead);
+    }
+    // The longest block: its last instruction and the goto are ops 63 and 64.
+    var m = try Machine.init(t.allocator, false);
+    defer m.deinit();
+    m.code(0x10000, &(([_]u8{ 0x01, 0xc1 } ** 70) ++ .{0xcc}));
+    const b = try m.cpu.lookupIn(Blocks, 0x10000);
+    const l = alu.liveness(emit_mod.ops(m.cpu, b));
+    try t.expectEqual(@as(usize, 63), l.dead.count());
+    try t.expect(!l.dead.isSet(63) and !l.dead.isSet(64));
+}

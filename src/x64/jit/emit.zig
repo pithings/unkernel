@@ -268,6 +268,8 @@ pub fn emitOp(e: *Emit, o: Op, k: usize, pc: u64, b: *const Block, self_loop: bo
     // A region's hoisted checks do not outlive a barrier op or a write of
     // their registers.
     mem.beforeOp(e, o);
+    alu.beginOp(e, k);
+    defer alu.endOp(e);
     const is_simd_op = o.h == .load_v or o.h == .store_v or vec.isSimd(o.h);
     const fam = family(o.h);
     if (o.h == .generic and e.table) if (x87.form(o)) |f| {
