@@ -2334,10 +2334,10 @@ static void cv_wait_ns(pthread_cond_t *cv, pthread_mutex_t *mu, int64_t ns);
 /* waits for f's pending submit (if any) and marks it signaled */
 static void fence_complete(struct kw_device *d, struct kw_fence *f)
 {
-	while (f->r && !f->signaled && !fence_wait_slice(d, f, 20000000))
+	while (__atomic_load_n(&f->r, __ATOMIC_ACQUIRE) && !__atomic_load_n(&f->signaled, __ATOMIC_ACQUIRE) && !fence_wait_slice(d, f, 20000000))
 		;
-	f->r = 0;
-	f->signaled = 1;
+	__atomic_store_n(&f->signaled, 1, __ATOMIC_RELEASE);
+	__atomic_store_n(&f->r, 0, __ATOMIC_RELEASE);
 }
 
 static API void CALL kw_vkDestroyFence(VkDevice dh, VkFence fh, const VkAllocationCallbacks *a)
@@ -2370,7 +2370,8 @@ static API VkResult CALL kw_vkGetFenceStatus(VkDevice dh, VkFence fh)
 	struct kw_fence *f = HANDLE(struct kw_fence, fh);
 	if (d->link->dead)
 		return VK_ERROR_DEVICE_LOST;
-	if (f->signaled) {
+	uint32_t r = __atomic_load_n(&f->r, __ATOMIC_ACQUIRE); /* before signaled (fence_wait_slice) */
+	if (__atomic_load_n(&f->signaled, __ATOMIC_ACQUIRE)) {
 		/* signaled at submit: GPU writes to mapped memory come back now */
 		inflight_reap(d, KW_INFLIGHT);
 		kw_readback(d, NULL);
@@ -2381,7 +2382,6 @@ static API VkResult CALL kw_vkGetFenceStatus(VkDevice dh, VkFence fh)
 	 * an inline-mode host runs only when the guest's kernel idles or yields
 	 * (every 20 ms): from the second poll of the same submit on, wait up to
 	 * 1 ms for the reply in the kernel instead (it ends at the reply). */
-	uint32_t r = f->r;
 	if (r && ((link_poll(d->link, r) && fence_wait_slice(d, f, 0)) ||
 		  (__atomic_add_fetch(&f->polls, 1, __ATOMIC_RELAXED) > 1 && fence_wait_slice(d, f, 1000000)))) {
 		kw_readback(d, NULL);
@@ -2416,9 +2416,12 @@ static int fence_wait_slice(struct kw_device *d, struct kw_fence *f, int64_t sli
 		if (rep && !kw_reply_lost(d->link, rep, "vkQueueSubmit"))
 			tl_reached(d, seq); /* timeline values of its submit and earlier ones */
 		reply_free(rep);
+		/* signaled before the reply id is cleared, so a thread that reads
+		 * the id and then signaled always sees one of them (seeing neither,
+		 * kw_vkWaitForFences would take the fence for one never submitted) */
+		__atomic_store_n(&f->signaled, 1, __ATOMIC_RELEASE);
 		uint32_t exp = r;
 		__atomic_compare_exchange_n(&f->r, &exp, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-		__atomic_store_n(&f->signaled, 1, __ATOMIC_RELEASE);
 		return 1;
 	}
 	return __atomic_load_n(&f->signaled, __ATOMIC_ACQUIRE);
@@ -2435,11 +2438,17 @@ static API VkResult CALL kw_vkWaitForFences(VkDevice dh, uint32_t n, const VkFen
 		uint32_t ready = 0, pending = 0, held = 0;
 		for (uint32_t i = 0; i < n; i++) {
 			struct kw_fence *f = HANDLE(struct kw_fence, fs[i]);
-			if (f->signaled || (f->r && link_poll(d->link, f->r) && fence_wait_slice(d, f, 0)))
+			/* held, then the reply id, then signaled: the reverse of the
+			 * order their writers change them in (submit_send, held_pump,
+			 * held_drop_locked, fence_wait_slice, fence_complete), so a fence
+			 * is never seen as none of the three in between */
+			int was_held = __atomic_load_n(&f->held, __ATOMIC_ACQUIRE);
+			uint32_t r = __atomic_load_n(&f->r, __ATOMIC_ACQUIRE);
+			if (__atomic_load_n(&f->signaled, __ATOMIC_ACQUIRE) || (r && link_poll(d->link, r) && fence_wait_slice(d, f, 0)))
 				ready++;
-			else if (f->r)
+			else if (r)
 				pending++;
-			else if (__atomic_load_n(&f->held, __ATOMIC_ACQUIRE))
+			else if (was_held)
 				held++;
 		}
 		if (all ? ready == n : ready > 0) {
@@ -2479,7 +2488,8 @@ static API VkResult CALL kw_vkWaitForFences(VkDevice dh, uint32_t n, const VkFen
 		int64_t slice = left < 20000000 ? left : 20000000;
 		for (uint32_t i = 0; i < n; i++) {
 			struct kw_fence *f = HANDLE(struct kw_fence, fs[i]);
-			if (!f->signaled && f->r) {
+			uint32_t r = __atomic_load_n(&f->r, __ATOMIC_ACQUIRE);
+			if (r && !__atomic_load_n(&f->signaled, __ATOMIC_ACQUIRE)) {
 				waited |= fence_wait_slice(d, f, slice);
 				break;
 			}
@@ -3556,7 +3566,7 @@ static void held_drop_locked(struct kw_device *d)
 		struct kw_held *h = d->held;
 		d->held = h->next;
 		if (h->fence) {
-			h->fence->signaled = 1;
+			__atomic_store_n(&h->fence->signaled, 1, __ATOMIC_RELEASE);
 			__atomic_store_n(&h->fence->held, 0, __ATOMIC_RELEASE);
 		}
 		free(h);
@@ -3644,17 +3654,16 @@ static void submit_send(struct kw_device *d, struct kw_cmdbuf *const *cbs, uint3
 	if (f)
 		f->seq = seq;
 	if (f && slow) {
-		f->signaled = 0;
+		__atomic_store_n(&f->signaled, 0, __ATOMIC_RELAXED);
 		f->polls = 0;
-		f->r = link_send(d->link, &j, NULL, 0, 1);
+		__atomic_store_n(&f->r, link_send(d->link, &j, NULL, 0, 1), __ATOMIC_RELEASE);
 	} else if (f) {
 		/* nothing the app can read changes: the fence signals now (mapped
 		 * memory that earlier work wrote is read back after the wait by
 		 * requests the host answers in order, after this work, once its
 		 * validation is known) */
 		fast = link_send(d->link, &j, NULL, 0, 1);
-		f->r = 0;
-		f->signaled = 1;
+		__atomic_store_n(&f->signaled, 1, __ATOMIC_RELEASE); /* f->r is 0 here (fence_complete, hold_batches) */
 	} else {
 		link_send(d->link, &j, NULL, 0, 0);
 	}
