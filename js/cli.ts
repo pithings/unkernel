@@ -358,10 +358,14 @@ const FLAG_OPTIONS = new Set(["aslr", "stats", "snapshot", "no-net", "no-jit", "
 	"tailscale-rewrite", "sound", "sound-in", "no-vsock", "shm", "serial", "bluetooth", "usb", "wasi"]);
 // --name or --name=VALUE
 const EQ_OPTIONS = new Set(["display", "camera", "worker", "zram", "zswap"]);
+// Options with a value whose own check, further down, reports a missing one.
+const CHECKED_OPTIONS = new Set(["run", "cwd", "data-size"]);
 for (let i = positionalAt(args) ? 1 : 0; i < args.length; i++) {
 	const a = args[i]!;
 	const name = a.startsWith("--") ? a.slice(2) : undefined;
-	if (name !== undefined && VALUE_OPTIONS.has(name)) {
+	if (name !== undefined && CHECKED_OPTIONS.has(name)) {
+		i++;
+	} else if (name !== undefined && VALUE_OPTIONS.has(name)) {
 		if (i + 1 >= args.length) {
 			process.stderr.write(`[host] ${a} needs a value (unkernel --help)\n`);
 			process.exit(1);
