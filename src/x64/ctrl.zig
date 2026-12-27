@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Jeremy Su
 const std = @import("std");
+const builtin = @import("builtin");
 const c = @import("state.zig");
 const d = @import("decode.zig");
 const alu = @import("alu.zig");
@@ -737,10 +738,19 @@ fn moveBatch(s: c.St, insn: d.Insn, comptime store_only: bool, cnt: u64, source_
     return n;
 }
 
+/// Cleared by the native harness's lockstep run: the tiers take a charge at
+/// different instructions (after the block, or after the instruction), so a
+/// slice that ends within one would end at different places.
+var rep_charges: bool = true;
+comptime {
+    if (!builtin.cpu.arch.isWasm()) @export(&rep_charges, .{ .name = "kwemu_x64_rep_charges" });
+}
+
 /// Adds the work of a REP string instruction beyond the one instruction
 /// its loop charges to the budget (`Priv.rep_charge`).
 fn repCharge(s: c.St, units: u64) void {
     if (units <= 1) return;
+    if (comptime !builtin.cpu.arch.isWasm()) if (!rep_charges) return;
     const p = s.priv();
     p.rep_charge = @intCast(@min(@as(u64, p.rep_charge) + (units - 1), std.math.maxInt(u32)));
 }

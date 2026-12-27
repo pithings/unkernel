@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Jeremy Su
 const std = @import("std");
+const builtin = @import("builtin");
 const kw = @import("kw_h");
 
 pub const Host = struct {
@@ -867,6 +868,7 @@ pub fn lockstep(t: *Machine, r: *Machine, seed: u64) u8 {
     var rng: u64 = seed *% 2 +% 1;
     var events: u64 = 0;
     r.opt.ref = true;
+    if (comptime !builtin.cpu.arch.isWasm()) @extern(*bool, .{ .name = "kwemu_x64_rep_charges" }).* = false;
     t.opt.fake_time = true;
     r.opt.fake_time = true;
     while (t.exit_code == null) {
