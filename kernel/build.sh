@@ -92,6 +92,8 @@
 #                  (default: vendor/build/kwemu-smp/lib/libkwemu.a, rebuilt on every run).
 #                  Libraries given here count as built from this checkout with the
 #                  default options (the build id hashes the sources, not the library)
+#   KWEMU_PAIR=dir matching JIT-enabled UP and SMP archives and their header
+#                  (kernel/README.md). Both archives enter the build id.
 #   KWEMU_JIT=0    build those libraries without the JIT tier (-Dkwemu-jit=false; the
 #                  kernel then imports no unkernel.kw_host_jit_*; ignored with KWEMU=).
 #                  Default 1
@@ -308,6 +310,7 @@ kernel_stamps() {
 			git -C "$ksrc" --no-optional-locks diff --binary HEAD
 			(cd "$ksrc" && git --no-optional-locks ls-files -z -o --exclude-standard | xargs -0r sha256sum)
 			digest_files "$root" src include build.zig build.zig.zon kernel/patches/llvm kernel/tools/fake-llvm
+			if [ -n "$kwemu_pair_id" ]; then echo "kwemu $kwemu_pair_id"; fi
 			echo "zig $("$zig" version 2>/dev/null || echo "$ZIG_VERSION") jit ${KWEMU_JIT:-1} stats ${KWEMU_STATS:-0}"
 		} | sha256sum | cut -c1-12
 	)"
@@ -351,11 +354,17 @@ check_config() {
 	fi
 }
 
+kwemu_pair_id=
+
 # build_kernel [up|smp]: the UP kernel (kw_defconfig) into KOUT, or the SMP
 # kernel (kw_defconfig + kw_smp.config, kwemu with atomics) into KOUT_SMP,
 # from the same tree, then lowered (vmlinux32.wasm).
 build_kernel() {
 	local variant="${1:-up}" out="$kout" frags=(kw_defconfig) f stale= kwemu
+	if [ -n "${KWEMU_PAIR:-}" ] && [ -z "$kwemu_pair_id" ]; then
+		. "$root/kernel/tools/kwemu-pair.sh"
+		kwemu_pair "$KWEMU_PAIR" "$root/include/kw_emu.h" || exit 1
+	fi
 	if [ "$variant" = smp ]; then
 		out="$kout_smp"
 		frags+=(kw_smp.config)
