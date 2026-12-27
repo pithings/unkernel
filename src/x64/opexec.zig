@@ -1633,8 +1633,10 @@ pub fn runOps(
     const s: c.St = .{ .r = r, .h = h, .m = cpu };
     const block_key = block_pc | (@as(u64, @intFromBool(is_compat)) << 63);
 
+    // Only the first instruction can begin in a shadow or with RF set: every
+    // op that leaves either ends the block (genericOp).
+    c.beginInstruction(s);
     while (true) {
-        c.beginInstruction(s);
         if (kwemu.stats_on) cpu.priv.stats.op_hist[@intFromEnum(o[0].h)] += 1;
         switch (o[0].h) {
             .nop => {},

@@ -192,6 +192,11 @@ pub fn expectEqMachines(a: *const Machine, b: *const Machine, ev_a: u32, ev_b: u
                 std.debug.print("  ymm[{}]: tier={any} ref={any}\n", .{ i, a.regs.ymm[i], b.regs.ymm[i] });
             }
         }
+        inline for (@typeInfo(state.Regs).@"struct".fields) |f| {
+            const x = &@field(a.regs, f.name);
+            const y = &@field(b.regs, f.name);
+            if (!std.mem.eql(u8, std.mem.asBytes(x), std.mem.asBytes(y))) std.debug.print("  {s}: tier={any} ref={any}\n", .{ f.name, x.*, y.* });
+        }
         return error.TestUnexpectedResult;
     }
     if (!std.mem.eql(u8, a.mem, b.mem)) {
@@ -4239,6 +4244,36 @@ test "x64 jit: alignment checking follows AC set or cleared inside compiled code
                 return err;
             };
             if (jc.enabled) try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+        }
+    };
+}
+
+test "x64 jit: IRET and POPF load RF and TF before a warm block" {
+    for ([_]bool{ false, true }) |compat| for ([_]bool{ false, true }) |iret| for ([_]u32{ 0x202, 0x10202, 0x302, 0x10302, 0x50202 }) |flags| {
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.code(0x10000, if (!iret) &.{ 0x9d, 0xeb, 0x0d } else if (compat) &.{0xcf} else &.{ 0x48, 0xcf });
+            // nop; pushf; pop rcx; add ebx, 1; int3
+            m.code(0x10010, &.{ 0x90, 0x9c, 0x59, 0x83, 0xc3, 0x01, 0xcc });
+            m.setupStack(0x40000);
+        }
+        for (0..12) |i| {
+            for (&ms) |*m| {
+                m.regs.rip = if (i < 4) 0x10010 else 0x10000; // (warm first)
+                m.regs.rflags = 0x202;
+                m.regs.gpr[state.RSP] = 0x40000 - 0x100;
+                const frame = if (iret) [_]u64{ 0x10010, if (compat) 0x23 else 0x33, flags, 0x40000 - 0x200, 0x2b } else [_]u64{flags} ** 5;
+                for (frame, 0..) |v, k| {
+                    if (compat) try m.cpu.store(u32, 0x40000 - 0x100 + k * 4, @truncate(v)) else try m.cpu.store(u64, 0x40000 - 0x100 + k * 8, v);
+                }
+                m.cpu.finishSmc();
+            }
+            for (0..8) |_| {
+                const a = ms[0].run(if (i & 1 == 0) 50 else 3);
+                try expectEqMachines(&ms[0], &ms[1], a, ms[1].runRef(if (i & 1 == 0) 50 else 3));
+                if (a == kw.KW_EV_BREAKPOINT) break;
+            }
         }
     };
 }
