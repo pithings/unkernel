@@ -169,6 +169,94 @@ pub inline fn writeGprSized(r: *Regs, idx: u8, size: u8, val: u64) void {
     }
 }
 
+// The decoded tier's flags: the reference executor's results (alu.zig),
+// without branches on the size or the condition (the test compares them).
+const fast = struct {
+    const arith = c.CF | c.OF | c.SF | c.ZF | c.PF | c.AF;
+
+    inline fn mask(size: u8) u64 {
+        return @as(u64, std.math.maxInt(u64)) >> @truncate(64 - size);
+    }
+
+    /// PF, ZF and SF of the masked result `res`.
+    inline fn pzs(res: u64, size: u8) u64 {
+        // Bit 6 of the leading zeros' count is set only for zero.
+        return (@as(u64, ~@popCount(@as(u8, @truncate(res))) & 1) << 2) | (@as(u64, @clz(res)) & c.ZF) | ((res >> @truncate(size - 8)) & c.SF);
+    }
+
+    inline fn logic(r: *Regs, v: u64, size: u8) u64 {
+        const res = v & mask(size);
+        r.rflags = (r.rflags & ~arith) | pzs(res, size);
+        return res;
+    }
+
+    inline fn add(r: *Regs, a: u64, b: u64, carry_in: u64, size: u8) u64 {
+        const res = (a +% b +% carry_in) & mask(size);
+        // Bit size - 1: the carry out of it and the signed overflow.
+        const top: u6 = @truncate(size - 1);
+        const carry = ((a & b) | ((a | b) & ~res)) >> top;
+        const over = ((a ^ res) & (b ^ res)) >> top;
+        r.rflags = (r.rflags & ~arith) | (carry & 1) | ((over & 1) << 11) | ((a ^ b ^ res) & c.AF) | pzs(res, size);
+        return res;
+    }
+
+    inline fn sub(r: *Regs, a: u64, b: u64, borrow_in: u64, size: u8) u64 {
+        const res = (a -% b -% borrow_in) & mask(size);
+        const top: u6 = @truncate(size - 1);
+        const borrow = ((~a & b) | (~(a ^ b) & res)) >> top;
+        const over = ((a ^ b) & (a ^ res)) >> top;
+        r.rflags = (r.rflags & ~arith) | (borrow & 1) | ((over & 1) << 11) | ((a ^ b ^ res) & c.AF) | pzs(res, size);
+        return res;
+    }
+
+    const Alu = struct { val: u64, write: bool };
+    inline fn aluOp(r: *Regs, op: u3, a: u64, b: u64, size: u8) Alu {
+        return switch (op) {
+            0 => .{ .val = add(r, a, b, 0, size), .write = true },
+            1 => .{ .val = logic(r, a | b, size), .write = true },
+            2 => .{ .val = add(r, a, b, r.rflags & 1, size), .write = true },
+            3 => .{ .val = sub(r, a, b, r.rflags & 1, size), .write = true },
+            4 => .{ .val = logic(r, a & b, size), .write = true },
+            5 => .{ .val = sub(r, a, b, 0, size), .write = true },
+            6 => .{ .val = logic(r, a ^ b, size), .write = true },
+            7 => .{ .val = sub(r, a, b, 0, size), .write = false },
+        };
+    }
+
+    inline fn cond(rflags: u64, cc: u4) bool {
+        // One mask per condition pair, with SF != OF in bit 12.
+        const f: u32 = @as(u32, @truncate(rflags)) & 0x8c5;
+        const x = f | ((((f >> 4) ^ f) & 0x80) << 5);
+        const masks = [8]u16{ 0x800, 0x1, 0x40, 0x41, 0x80, 0x4, 0x1000, 0x1040 };
+        return ((x & masks[cc >> 1]) != 0) != (cc & 1 != 0);
+    }
+
+    inline fn setGpr(r: *Regs, code: u8, size: u8, val: u64) void {
+        if (size >= 32) {
+            r.gpr[code] = val & mask(size);
+        } else writeGprSized(r, code, size, val);
+    }
+};
+
+test "x64 decoded: flags as the reference's" {
+    for (0..0x1000) |f| {
+        for (0..16) |cc| try std.testing.expectEqual(c.evalCc(f, @intCast(cc)), fast.cond(f, @intCast(cc)));
+    }
+    const vals = [_]u64{ 0, 1, 2, 0xf, 0x10, 0x7f, 0x80, 0x81, 0xff, 0x100, 0x7fff, 0x8000, 0xffff, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x1_0000_0000, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, 0xffff_ffff_ffff_ff80, 0xffff_ffff_ffff_ffff, 0x1234_5678_9abc_def0 };
+    var a: Regs = .{};
+    var b: Regs = .{};
+    for (0..8) |op| for ([_]u8{ 8, 16, 32, 64 }) |size| for (vals) |x| for (vals) |y| for ([_]u64{ 0x202, 0xad7 }) |f| {
+        a.rflags = f;
+        b.rflags = f;
+        const m = widthMask(size);
+        const p = alu.aluOp(&a, @intCast(op), x, y, size);
+        const q = fast.aluOp(&b, @intCast(op), x, y, size);
+        try std.testing.expectEqual(p.val & m, q.val & m);
+        try std.testing.expectEqual(p.write, q.write);
+        try std.testing.expectEqual(a.rflags, b.rflags);
+    };
+}
+
 pub inline fn calcEa(s: c.St, op: Op) u64 {
     const r = s.r;
     const base_code: u8 = op.e & 0x1f;
@@ -1641,36 +1729,36 @@ pub fn runOps(
         switch (o[0].h) {
             .nop => {},
             .mov_rr => {
-                writeGprSized(r, o[0].d, o[0].sz, readGprCode(r, o[0].e));
+                fast.setGpr(r, o[0].d, o[0].sz, readGprCode(r, o[0].e));
             },
             .mov_ri => {
-                writeGprSized(r, o[0].d, o[0].sz, o[0].imm);
+                fast.setGpr(r, o[0].d, o[0].sz, o[0].imm);
             },
             .movzx_rr => {
                 const raw = readGprCode(r, o[0].e);
                 const val = if (o[0].aux == 8) (raw & 0xff) else (raw & 0xffff);
-                writeGprSized(r, o[0].d, o[0].sz, val);
+                fast.setGpr(r, o[0].d, o[0].sz, val);
             },
             .movsx_rr => {
                 const raw = readGprCode(r, o[0].e);
                 const val = sextVal(raw, o[0].aux);
-                writeGprSized(r, o[0].d, o[0].sz, val);
+                fast.setGpr(r, o[0].d, o[0].sz, val);
             },
             .alu_rr => {
-                const res = alu.aluOp(r, @truncate(o[0].aux), readGprCode(r, o[0].d), readGprCode(r, o[0].e), o[0].sz);
-                if (res.write) writeGprSized(r, o[0].d, o[0].sz, res.val);
+                const res = fast.aluOp(r, @truncate(o[0].aux), readGprCode(r, o[0].d), readGprCode(r, o[0].e), o[0].sz);
+                if (res.write) fast.setGpr(r, o[0].d, o[0].sz, res.val);
             },
             .alu_ri => {
-                const res = alu.aluOp(r, @truncate(o[0].aux), readGprCode(r, o[0].d), o[0].imm, o[0].sz);
-                if (res.write) writeGprSized(r, o[0].d, o[0].sz, res.val);
+                const res = fast.aluOp(r, @truncate(o[0].aux), readGprCode(r, o[0].d), o[0].imm, o[0].sz);
+                if (res.write) fast.setGpr(r, o[0].d, o[0].sz, res.val);
             },
             .alu_m => {
                 const op = o[0];
                 const va = calcEa(s, op);
                 const value = readScalar(s, va, op.sz) catch |err| return accessError(s, err, o, cap);
                 const dst = op.d & 31;
-                const result = alu.aluOp(r, @truncate(op.d >> 5), readGprCode(r, dst), value, op.sz);
-                if (result.write) writeGprSized(r, dst, op.sz, result.val);
+                const result = fast.aluOp(r, @truncate(op.d >> 5), readGprCode(r, dst), value, op.sz);
+                if (result.write) fast.setGpr(r, dst, op.sz, result.val);
             },
             .alu_mem => {
                 const op = o[0];
@@ -1682,10 +1770,10 @@ pub fn runOps(
                 };
                 const rhs = if (op.aux & 0x80 != 0) ops.memoryImmediate(op) else readGprCode(r, op.d & 31);
                 if (op.aux & 0x40 != 0) {
-                    alu.setLogicFlags(r, lhs & rhs, op.sz);
+                    _ = fast.logic(r, lhs & rhs, op.sz);
                 } else {
                     const old_flags = r.rflags;
-                    const result = alu.aluOp(r, @truncate(op.d >> 5), lhs, rhs, op.sz);
+                    const result = fast.aluOp(r, @truncate(op.d >> 5), lhs, rhs, op.sz);
                     if (result.write) writeScalar(s, va, op.sz, result.val) catch |err| {
                         r.rflags = old_flags;
                         return accessError(s, err, o, cap);
@@ -1704,10 +1792,10 @@ pub fn runOps(
                 const lhs = readScalar(s, va, op.sz) catch |err| return accessError(s, c.rmwReadError(s, err), o, cap);
                 const old_flags = r.rflags;
                 const res = switch (op.d) {
-                    0 => alu.addWithCarry(r, lhs, 1, 0, op.sz),
-                    1 => alu.subWithBorrow(r, lhs, 1, 0, op.sz),
+                    0 => fast.add(r, lhs, 1, 0, op.sz),
+                    1 => fast.sub(r, lhs, 1, 0, op.sz),
                     2 => ~lhs & widthMask(op.sz),
-                    else => alu.subWithBorrow(r, 0, lhs, 0, op.sz),
+                    else => fast.sub(r, 0, lhs, 0, op.sz),
                 };
                 if (op.d <= 1) r.rflags = (r.rflags & ~c.CF) | (old_flags & c.CF);
                 writeScalar(s, va, op.sz, res) catch |err| {
@@ -1740,10 +1828,10 @@ pub fn runOps(
                 }
             },
             .test_rr => {
-                alu.setLogicFlags(r, readGprCode(r, o[0].d) & readGprCode(r, o[0].e), o[0].sz);
+                _ = fast.logic(r, readGprCode(r, o[0].d) & readGprCode(r, o[0].e), o[0].sz);
             },
             .test_ri => {
-                alu.setLogicFlags(r, readGprCode(r, o[0].d) & o[0].imm, o[0].sz);
+                _ = fast.logic(r, readGprCode(r, o[0].d) & o[0].imm, o[0].sz);
             },
             .shift_ri => {
                 execShiftOp(r, o[0].d, o[0].aux, o[0].sz, o[0].imm);
@@ -1761,31 +1849,31 @@ pub fn runOps(
                 // d: an 8-bit register code when sz is 8.
                 const v = readGprCode(r, o[0].d);
                 if (o[0].aux == 0) {
-                    writeGprSized(r, o[0].d, o[0].sz, (~v) & widthMask(o[0].sz));
+                    fast.setGpr(r, o[0].d, o[0].sz, (~v) & widthMask(o[0].sz));
                 } else {
-                    const res = alu.subWithBorrow(r, 0, v, 0, o[0].sz);
-                    writeGprSized(r, o[0].d, o[0].sz, res);
+                    const res = fast.sub(r, 0, v, 0, o[0].sz);
+                    fast.setGpr(r, o[0].d, o[0].sz, res);
                 }
             },
             .inc_dec_r => {
                 const old_cf = r.rflags & c.CF;
                 const v = readGprCode(r, o[0].d);
                 const res = if (o[0].aux != 0)
-                    alu.subWithBorrow(r, v, 1, 0, o[0].sz)
+                    fast.sub(r, v, 1, 0, o[0].sz)
                 else
-                    alu.addWithCarry(r, v, 1, 0, o[0].sz);
+                    fast.add(r, v, 1, 0, o[0].sz);
                 r.rflags = (r.rflags & ~c.CF) | old_cf;
-                writeGprSized(r, o[0].d, o[0].sz, res);
+                fast.setGpr(r, o[0].d, o[0].sz, res);
             },
             .cmov_rr => {
-                if (c.evalCc(r.rflags, @truncate(o[0].aux))) {
-                    writeGprSized(r, o[0].d, o[0].sz, r.gpr[o[0].e]);
+                if (fast.cond(r.rflags, @truncate(o[0].aux))) {
+                    fast.setGpr(r, o[0].d, o[0].sz, r.gpr[o[0].e]);
                 } else if (o[0].sz == 32) {
                     r.gpr[o[0].d] &= 0xffff_ffff;
                 }
             },
             .setcc_r => {
-                const v: u64 = @intFromBool(c.evalCc(r.rflags, @truncate(o[0].aux)));
+                const v: u64 = @intFromBool(fast.cond(r.rflags, @truncate(o[0].aux)));
                 writeGpr8Code(r, o[0].d, v);
             },
             .shd_r => execShd(r, o[0]),
@@ -1809,15 +1897,15 @@ pub fn runOps(
                 const op = o[0];
                 const v = readScalar(s, calcEa(s, op), op.sz) catch |err| return accessError(s, err, o, cap);
                 const dst = op.d & 15;
-                if (c.evalCc(r.rflags, @truncate(op.d >> 4))) {
-                    writeGprSized(r, dst, op.sz, v);
+                if (fast.cond(r.rflags, @truncate(op.d >> 4))) {
+                    fast.setGpr(r, dst, op.sz, v);
                 } else if (op.sz == 32) {
                     r.gpr[dst] &= 0xffff_ffff;
                 }
             },
             .setcc_m => {
                 const op = o[0];
-                const v: u64 = @intFromBool(c.evalCc(r.rflags, @truncate(op.d)));
+                const v: u64 = @intFromBool(fast.cond(r.rflags, @truncate(op.d)));
                 writeScalar(s, calcEa(s, op), 8, v) catch |err| return accessError(s, err, o, cap);
                 if (cpu.priv.smc != 0) {
                     r.rip = c.maskVa(r, vpage + op.off + op.len);
@@ -1829,7 +1917,7 @@ pub fn runOps(
             },
             .lea_m => {
                 const ea = calcEa(s, o[0]);
-                writeGprSized(r, o[0].d, o[0].sz, ea);
+                fast.setGpr(r, o[0].d, o[0].sz, ea);
             },
             .load_u => {
                 const raw_va = calcEa(s, o[0]);
@@ -1841,7 +1929,7 @@ pub fn runOps(
                     2 => c.readMem(s, u32, va) catch |err| return accessError(s, err, o, cap),
                     3 => c.readMem(s, u64, va) catch |err| return accessError(s, err, o, cap),
                 };
-                writeGprSized(r, o[0].d, o[0].sz, val);
+                fast.setGpr(r, o[0].d, o[0].sz, val);
             },
             .load_s => {
                 const raw_va = calcEa(s, o[0]);
@@ -1854,7 +1942,7 @@ pub fn runOps(
                     3 => c.readMem(s, u64, va) catch |err| return accessError(s, err, o, cap),
                 };
                 const bits: u8 = @as(u8, 8) << wlog;
-                writeGprSized(r, o[0].d, o[0].sz, sextVal(raw, bits));
+                fast.setGpr(r, o[0].d, o[0].sz, sextVal(raw, bits));
             },
             .store_r => {
                 const raw_va = calcEa(s, o[0]);
@@ -2089,7 +2177,7 @@ pub fn runOps(
                 execVecMem(r, op, v);
             },
             .jcc_exit => {
-                if (c.evalCc(r.rflags, @truncate(o[0].d))) {
+                if (fast.cond(r.rflags, @truncate(o[0].d))) {
                     const tgt = o[0].imm;
                     if (!c.validBranchTarget(r, tgt)) return accessError(s, error.GeneralProtection, o, cap);
                     const tgt_key = tgt | (@as(u64, @intFromBool(is_compat)) << 63);
@@ -2105,7 +2193,7 @@ pub fn runOps(
                 return .{ .next = .done, .op = o, .left = cap };
             },
             .jcc_side => {
-                if (c.evalCc(r.rflags, @truncate(o[0].d))) {
+                if (fast.cond(r.rflags, @truncate(o[0].d))) {
                     if (!c.validBranchTarget(r, o[0].imm)) return accessError(s, error.GeneralProtection, o, cap);
                     r.rip = o[0].imm;
                     return .{ .next = .side, .op = o, .left = cap };

@@ -4278,6 +4278,38 @@ test "x64 jit: IRET and POPF load RF and TF before a warm block" {
     };
 }
 
+test "x64 jit: decoded INC, DEC and NEG leave the reference's flags" {
+    const vals = [_]u64{ 0, 1, 0xf, 0x10, 0x7f, 0x80, 0xff, 0x7fff, 0x8000, 0xffff, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, 0xffff_ffff_ffff_ffff };
+    for ([_]bool{ false, true }) |compat| for ([_]u8{ 0xc0, 0xc8, 0xd8 }) |rm| for ([_]bool{ false, true }) |memory| for ([_]u8{ 8, 16, 32, 64 }) |size| {
+        if (compat and size == 64) continue;
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+        defer for (&ms) |*m| m.deinit();
+        var code: [5]u8 = undefined;
+        var n: usize = 0;
+        if (size == 16 or size == 64) pushInsn(&code, &n, &.{if (size == 16) 0x66 else 0x48});
+        const modrm = if (memory) (rm & 0x38) | 7 else rm; // [rdi] or al/eax
+        pushInsn(&code, &n, &.{ @as(u8, if (rm == 0xd8) 0xf6 else 0xfe) | @intFromBool(size != 8), modrm, 0xcc });
+        for (&ms) |*m| {
+            // Decoded, not compiled.
+            if (jc.enabled) m.cpu.priv.jit.threshold = std.math.maxInt(u16);
+            m.code(0x10000, code[0..n]);
+            _ = m.mapPage(0x20000, PTE_R | PTE_W);
+        }
+        for (vals) |v| for ([_]u64{ 0x202, 0xad7 }) |flags| {
+            for (&ms) |*m| {
+                m.regs.rip = 0x10000;
+                m.regs.gpr[state.RDI] = 0x20000;
+                m.regs.gpr[state.RAX] = v;
+                m.regs.rflags = flags;
+                if (memory) try m.cpu.store(u64, 0x20000, v);
+            }
+            const a = ms[0].run(8);
+            try expectEqMachines(&ms[0], &ms[1], a, ms[1].runRef(8));
+            try t.expectEqual(try ms[1].cpu.load(u64, 0x20000), try ms[0].cpu.load(u64, 0x20000));
+        };
+    };
+}
+
 test "x64 jit: INC/DEC/NEG/NOT, IMUL and MUL with memory operands match the reference" {
     // forms[i]: the instruction bytes after optional 66/REX.W prefixes; the
     // operand is [rbx+8] (or [ebx+8]).
