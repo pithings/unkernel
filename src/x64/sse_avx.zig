@@ -120,8 +120,7 @@ fn maskStoreCheck(s: c.St, va: u64, mask: u32) c.Error!void {
     const len: u64 = 32 - @as(u64, @clz(mask)) - first;
     try c.checkSegmentAccess(s, va +% first, len, true);
     const mva = try c.checkAccessRange(s, va +% first, len);
-    try s.m.probe(mva, .write);
-    try s.m.probe(c.maskVa(s.r, mva +% (len - 1)), .write);
+    try c.probeAccess(s, mva, len, .write);
 }
 
 pub fn execLegacy(s: c.St, insn: d.Insn, next_rip: u64) c.Error!c.Exit {

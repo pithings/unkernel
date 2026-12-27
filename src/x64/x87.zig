@@ -1825,8 +1825,10 @@ noinline fn execOperationOf(comptime memory: bool, comptime op: u8, s: c.St, enc
         const writing = dataStoreInstruction(insn) or ((insn.op == 0xd9 or insn.op == 0xdd) and reg >= 6);
         try c.checkSegmentAccess(s, va, size, writing);
         const access: @import("../cpu/core.zig").Access = if (writing) .write else .read;
-        try s.m.probe(va, access);
-        try s.m.probe(va +% size - 1, access);
+        if (size <= 10) try c.probeAccess(s, va, size, access) else {
+            try s.m.probe(va, access);
+            try s.m.probe(va +% size - 1, access);
+        }
         const alignment: u64 = switch (size) {
             10 => 8,
             14, 94 => 2,

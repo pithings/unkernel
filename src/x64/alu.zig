@@ -1524,8 +1524,7 @@ pub fn execEnterLeave(s: c.St, insn: d.Insn) c.Error!c.Exit {
         const low = c.segmentAddress(s, 3, c.maskVa(s.r, sp0 -% slots * step));
         try c.checkSegmentAccess(s, low, slots * step, true);
         const high = c.segmentAddress(s, 3, frame_tmp);
-        try s.m.probe(try c.checkAccessRange(s, high, step), .write);
-        try s.m.probe(c.maskVa(s.r, high +% (step - 1)), .write);
+        try c.probeAccess(s, try c.checkAccessRange(s, high, step), step, .write);
         const sp = if (nest == 0) blk: {
             try s.m.probe(try c.checkAccessRange(s, low, step), .write);
             try writeStackSized(s, frame_tmp, sz, old_bp);

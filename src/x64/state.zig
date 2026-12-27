@@ -381,12 +381,22 @@ pub inline fn checkAccessRange(s: St, va: u64, size: u64) Error!u64 {
     return mva;
 }
 
+/// Fault now, before anything is written, unless every byte of one access
+/// of `size` (at most 4096) bytes at the masked address `mva` allows
+/// `access`. As on hardware, the fault address (CR2) is the first byte of the
+/// access in the page that faults: mva, or the start of the second page.
+/// (FXSAVE, FNSAVE, FNSTENV and XSAVE are several accesses.)
+pub fn probeAccess(s: St, mva: u64, size: u64, access: core.Access) core.Error!void {
+    try s.m.probe(mva, access);
+    const last = maskVa(s.r, mva +% (size - 1));
+    if (last >> 12 != mva >> 12) try s.m.probe(last & ~@as(u64, 0xfff), access);
+}
+
 pub fn checkAlignment(s: St, va: u64, size: u64, writing: bool) Error!void {
     if (size <= 1 or (s.r.rflags & 0x40000) == 0 or (va & (size - 1)) == 0) return;
     // Paging has priority over #AC. Probe without changing data or registers.
     const access: core.Access = if (writing) .write else .read;
-    try s.m.probe(va, access);
-    try s.m.probe(maskVa(s.r, va +% (size - 1)), access);
+    try probeAccess(s, va, size, access);
     return error.AlignmentCheck;
 }
 
@@ -436,10 +446,9 @@ pub inline fn writeMem128(s: St, va: u64, v: [2]u64) Error!void {
     try checkSegmentAccess(s, va, 16, true);
     const mva = try checkAccessRange(s, va, 16);
     const mva2 = maskVa(s.r, mva +% 8);
-    // Both pages before either store (the last byte's: the halves need not
-    // be aligned, so the first can cross too).
-    try s.m.probe(mva, .write);
-    try s.m.probe(maskVa(s.r, mva +% 15), .write);
+    // Both pages before either store (the halves need not be aligned, so
+    // the first can cross too).
+    try probeAccess(s, mva, 16, .write);
     try s.m.store(u64, mva, v[0]);
     try s.m.store(u64, mva2, v[1]);
 }
@@ -525,8 +534,7 @@ pub inline fn writeMem256(s: St, va: u64, v: [4]u64) Error!void {
     try checkSegmentAccess(s, va, 32, true);
     const mva = try checkAccessRange(s, va, 32);
     // Both pages (32 bytes span at most two) before any store.
-    try s.m.probe(mva, .write);
-    try s.m.probe(maskVa(s.r, mva +% 31), .write);
+    try probeAccess(s, mva, 32, .write);
     try s.m.store(u64, mva, v[0]);
     try s.m.store(u64, maskVa(s.r, mva +% 8), v[1]);
     try s.m.store(u64, maskVa(s.r, mva +% 16), v[2]);

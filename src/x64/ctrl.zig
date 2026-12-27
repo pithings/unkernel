@@ -1025,8 +1025,7 @@ pub fn execGrp9(s: c.St, insn: d.Insn, next_rip: u64) c.Error!c.Exit {
         // when the comparison fails.
         try c.checkSegmentAccess(s, va, 8, true);
         const mva = try c.checkAccessRange(s, va, 8);
-        try s.m.probe(mva, .write);
-        try s.m.probe(c.maskVa(s.r, mva +% 7), .write);
+        try c.probeAccess(s, mva, 8, .write);
         const lo = try c.readMem(s, u32, va);
         const hi = try c.readMem(s, u32, va +% 4);
         const eax: u32 = @truncate(s.r.gpr[c.RAX]);

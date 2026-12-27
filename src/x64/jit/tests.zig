@@ -7029,3 +7029,35 @@ test "x64 jit: regression for opposite signs in FCOM and FCOMI" {
         }
     }
 }
+
+test "x64: an access into a faulting page reports its first byte there" {
+    // Physical CPU oracle: a user program's si_addr on a Ryzen 9 9950X3D, 2026-12-26.
+    const forms = [_]struct { []const u8, u64 }{
+        .{ &.{ 0x0f, 0x11, 0x03 }, 16 }, // movups [rbx], xmm0
+        .{ &.{ 0xc5, 0xfc, 0x11, 0x03 }, 32 }, // vmovups [rbx], ymm0
+        .{ &.{ 0xdb, 0x3b }, 10 }, // fstp tbyte [rbx]
+        .{ &.{ 0xdf, 0x33 }, 10 }, // fbstp [rbx]
+        .{ &.{ 0xf0, 0x0f, 0xc7, 0x0b }, 8 }, // lock cmpxchg8b [rbx]
+        .{ &.{ 0x48, 0x89, 0x03 }, 8 }, // mov [rbx], rax
+    };
+    for (forms) |form| {
+        for ([_]u64{ 1, 3, form[1] - 1 }) |before| {
+            var ms: [2]Machine = .{ try Machine.init(t.allocator, false), try Machine.init(t.allocator, false) };
+            defer for (&ms) |*m| m.deinit();
+            for (&ms) |*m| {
+                m.code(0x10000, &.{ 0xd9, 0xee }); // fldz
+                m.code(0x10002, form[0]);
+                m.regs.rip = 0x10000;
+                m.regs.gpr[state.RBX] = 0x21000 - before;
+                @memset(m.mapPage(0x20000, PTE_R | PTE_W), 0xa5);
+                _ = m.mapPage(0x21000, PTE_R);
+            }
+            try expectEqMachines(&ms[0], &ms[1], ms[0].run(100), ms[1].runRef(100));
+            for (&ms) |*m| {
+                try t.expectEqual(@as(u32, kw.KW_EV_FAULT), m.cpu.ev.kind);
+                try t.expectEqual(@as(u64, 0x21000), m.cpu.ev.addr);
+                for (m.mapPage(0x20000, PTE_R | PTE_W)) |b| try t.expectEqual(@as(u8, 0xa5), b);
+            }
+        }
+    }
+}
