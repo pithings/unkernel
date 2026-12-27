@@ -73,7 +73,7 @@ Co-developed-by: JeremySu0818 <xinghong.su0818@gmail.com>
  arch/wasm/include/asm/compat.h               | 123 ++++
  arch/wasm/include/asm/elf.h                  | 127 +++-
  arch/wasm/include/asm/hwcap.h                |   8 +
- arch/wasm/include/asm/kw_emu.h               | 160 +++-
+ arch/wasm/include/asm/kw_emu.h               | 158 +++-
  arch/wasm/include/asm/ldt.h                  |  32 +
  arch/wasm/include/asm/mmu.h                  |   4 +
  arch/wasm/include/asm/mmu_context.h          |  18 +
@@ -112,7 +112,7 @@ Co-developed-by: JeremySu0818 <xinghong.su0818@gmail.com>
  arch/wasm/mm/fault.c                         |  48 +-
  arch/wasm/mm/sigpage.c                       | 357 ++++++++-
  arch/wasm/mm/tlb.c                           |   8 +
- 47 files changed, 5870 insertions(+), 33 deletions(-)
+ 47 files changed, 5869 insertions(+), 32 deletions(-)
  create mode 100644 arch/wasm/include/asm/auxvec.h
  create mode 100644 arch/wasm/include/asm/compat.h
  create mode 100644 arch/wasm/include/asm/ldt.h
@@ -635,15 +635,6 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
   *  - Several CPUs: IC IVAU on one CPU is seen by every other CPU at its
   *    next decoded-block boundary (at most 64 instructions later) or kw_run
   *    entry, through a code epoch in kwemu's static data; no kernel action
-@@ -82,7 +90,7 @@
- extern "C" {
- #endif
- 
--#define KW_ABI_VERSION 9
-+#define KW_ABI_VERSION 11
- 
- /*
-  * A64 register state of one task. Fixed layout (offsets in bytes): x[0..30]
 @@ -121,6 +129,11 @@ enum kw_event_kind {
  				  base while SP is not 16-byte aligned
  				  (ev.addr = SP); pc at the instruction */
