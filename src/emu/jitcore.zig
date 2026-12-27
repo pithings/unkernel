@@ -3097,6 +3097,11 @@ pub fn Jit(comptime I: type) type {
                 (b.jx.st >= compiled or !selfLoop(cpu, b));
         }
 
+        /// What an interpreted instruction counts towards the threshold: an
+        /// x86 one twice, so x86 blocks compile after half as many (their
+        /// decoded tier is slower next to their compiled code; x64.md).
+        pub const count_rate = if (x86_blocks) 2 else 1;
+
         /// A pass through `b` is about to run: whether it runs compiled. Counts the
         /// pass towards the threshold and compiles the block once it is hot. One
         /// load and no store for a block that is never compiled.
@@ -3104,8 +3109,9 @@ pub fn Jit(comptime I: type) type {
             const s = b.jx.st;
             if (s >= compiled) return .compiled;
             if (s == never) return .interp;
-            if (s > b.ninsn) {
-                b.jx.st = s - b.ninsn;
+            const n: u32 = @as(u32, b.ninsn) * count_rate;
+            if (s > n) {
+                b.jx.st = s - n;
                 return .interp;
             }
             if (compile(cpu, b)) return .again;

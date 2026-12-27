@@ -550,7 +550,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                 o = first_op + code;
                 cap = 0;
             } else if (blk.jx.st != jc.never) {
-                cap = @min(left, blk.jx.st);
+                cap = @min(left, blk.jx.st / jit.C.count_rate);
             }
         }
 
@@ -560,7 +560,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
         const res = opexec.runOps(o, first_op, raw_base, regs, cpu, blk_va, vpage, blk.ninsn, cap);
         const passes = cap - res.left;
         left -= passes;
-        if (native and passes != 0) jc.loopDone(blk, passes);
+        if (native and passes != 0) jc.loopDone(blk, passes * jit.C.count_rate);
 
         if (res.next == .done) {
             if (irq) |p| if (p.* != 0 and regs.interrupt_shadow == 0) return stopEvent(cpu, .interrupt, .decoded, blk_va);

@@ -32,7 +32,7 @@ memory64, bulk memory, sign-ext and nontrapping-fptoint, undefined
 `kwemu-harness-jit.wasm`, and the A64 tools and guests.
 
 Build options: `-Dkwemu-jit` (off for plain `zig build`; kernel/build.sh
-turns it on), `-Dkwemu-jit-threshold` (2^17), `-Dkwemu-jit-grow` (32768
+turns it on), `-Dkwemu-jit-threshold` (2^17; x86 half of it), `-Dkwemu-jit-grow` (32768
 exits per KiB of module, 0 = never), `-Dkwemu-stats` (counters, the
 `kw_debug_stats` export, CLI `--stats`; `kernel/build.sh stats`),
 `-Dkwemu-atomics` (a shared-memory kernel), `-Dlib-optimize`
@@ -311,6 +311,8 @@ host compiles both.
 **When.** After a block has retired 2^17 interpreted instructions,
 counted per entry and per self-loop pass. The countdown lives in the
 block's state word, so a block never compiled costs one load per entry.
+An x86 instruction counts twice (`C.count_rate`), so x86 blocks compile
+after half the threshold (x64.md, JIT: the compile threshold).
 Eager mode (caps bit 2) compiles on first entry, for tests. Compiling
 everything eagerly is much slower for short programs (riscv64 guest: 13
 vs 110 MIPS); a64/performance.md has the thresholds tried. The threshold
