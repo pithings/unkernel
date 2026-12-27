@@ -37,13 +37,20 @@ pub const kinds = [_]H{
     .bit_r,
 };
 
-pub const FlagKind = enum { exact, add8, add16, add32, add64, sub8, sub16, sub32, sub64, logic8, logic16, logic32, logic64, shift8, shift16, dynamic };
+pub const FlagKind = enum { exact, add8, add16, add32, add64, sub8, sub16, sub32, sub64, logic8, logic16, logic32, logic64, shift8, shift16, shift32, shift64, dynamic };
+
+pub fn isShift(k: FlagKind) bool {
+    return switch (k) {
+        .shift8, .shift16, .shift32, .shift64 => true,
+        else => false,
+    };
+}
 
 fn flagSize(kind: FlagKind) u8 {
     return switch (kind) {
         .add8, .sub8, .logic8, .shift8 => 8,
         .add16, .sub16, .logic16, .shift16 => 16,
-        .add32, .sub32, .logic32 => 32,
+        .add32, .sub32, .logic32, .shift32 => 32,
         else => 64,
     };
 }
@@ -77,22 +84,59 @@ fn widthMask(size: u8) u64 {
 
 fn getSized(e: *Emit, code: u8, size: u8) void {
     if (size == 8) cm.getGprCode(e, code) else e.get(cm.localGpr(code));
-    if (size < 64) {
+    if (size == 32) {
+        e.op(W.i32_wrap);
+        e.op(W.i64_ext_u);
+    } else if (size < 32) {
         e.k64(widthMask(size));
         e.op(W.i64_and);
     }
 }
 
-fn signedOperand(e: *Emit, local: u32, size: u8) void {
+/// The low `size` bits of a local, zero- or sign-extended, as the type a
+/// comparison at that size uses: i64 for 64, else i32 (`cmpOp`).
+fn operand(e: *Emit, local: u32, size: u8, signed: bool) void {
     e.get(local);
-    if (size == 32) {
-        e.op(W.i32_wrap);
-    } else if (size < 64) {
-        e.k64(64 - size);
-        e.op(W.i64_shl);
-        e.k64(64 - size);
-        e.op(W.i64_shr_s);
+    if (size == 64) return;
+    e.op(W.i32_wrap);
+    if (size == 32) return;
+    if (signed) {
+        e.k32(32 - size);
+        e.op(W.i32_shl);
+        e.k32(32 - size);
+        e.op(W.i32_shr_s);
+    } else {
+        e.k32(@intCast(widthMask(size)));
+        e.op(W.i32_and);
     }
+}
+
+const Cmp = enum { eq, lt_u, le_u, lt_s, le_s };
+
+fn compare(e: *Emit, a: u32, b: u32, size: u8, cmp: Cmp) void {
+    const signed = cmp == .lt_s or cmp == .le_s;
+    operand(e, a, size, signed);
+    operand(e, b, size, signed);
+    e.op(if (size == 64) switch (cmp) {
+        .eq => W.i64_eq,
+        .lt_u => W.i64_lt_u,
+        .le_u => W.i64_le_u,
+        .lt_s => W.i64_lt_s,
+        .le_s => W.i64_le_s,
+    } else switch (cmp) {
+        .eq => W.i32_eq,
+        .lt_u => i32_lt_u,
+        .le_u => i32_le_u,
+        .lt_s => i32_lt_s,
+        .le_s => i32_le_s,
+    });
+}
+
+fn isZero(e: *Emit, local: u32, size: u8) void {
+    e.get(local);
+    if (size == 64) return e.op(W.i64_eqz);
+    e.op(W.i32_wrap); // a result is zero-extended
+    e.op(W.i32_eqz);
 }
 
 /// The ops of a block: `max_block` instructions and a closing goto.
@@ -101,6 +145,9 @@ const OpSet = std.StaticBitSet(@import("../tier.zig").max_block + 1);
 pub const Ext = struct {
     kind: FlagKind = .exact,
     cf_kept: bool = false,
+    /// A compare (sub kind, CF not kept) whose l_res is not computed:
+    /// only the paths that need it do (`needRes`).
+    res_lazy: bool = false,
     head_dead: bool = false,
     /// Bit k: nothing can see the arithmetic flags op k leaves (`liveness`).
     dead_ops: OpSet = .initEmpty(),
@@ -109,6 +156,10 @@ pub const Ext = struct {
     dead: bool = false,
 };
 
+const i32_lt_s = 0x48;
+const i32_lt_u = 0x49;
+const i32_le_s = 0x4c;
+const i32_le_u = 0x4d;
 const i32_mul = 0x6c;
 
 const l_lhs = cm.l_alu;
@@ -274,6 +325,7 @@ pub fn endOp(e: *Emit) void {
     if (!e.x.alu.dead) return;
     e.x.alu.kind = .exact;
     e.x.alu.cf_kept = false;
+    e.x.alu.res_lazy = false;
     e.x.alu.dead = false;
 }
 
@@ -283,125 +335,173 @@ pub fn sync(e: *Emit) void {
         return;
     }
     if (e.x.alu.kind == .dynamic) return jit.flags.materialise(e);
+    needRes(e);
     emitFlagValue(e, e.x.alu.kind, e.x.alu.cf_kept, .{ cm.l_rflags, l_lhs, l_rhs, l_res });
     if (e.x.flags.enabled) jit.flags.clear(e);
 }
 
+pub fn isAdd(k: FlagKind) bool {
+    return switch (k) {
+        .add8, .add16, .add32, .add64 => true,
+        else => false,
+    };
+}
+
+pub fn isSub(k: FlagKind) bool {
+    return switch (k) {
+        .sub8, .sub16, .sub32, .sub64 => true,
+        else => false,
+    };
+}
+
+fn isLogic(k: FlagKind) bool {
+    return switch (k) {
+        .logic8, .logic16, .logic32, .logic64 => true,
+        else => false,
+    };
+}
+
+/// l_res of a compare, on the path that needs it (`Ext.res_lazy`; the other
+/// paths compute it again).
+pub fn needRes(e: *Emit) void {
+    if (!e.x.alu.res_lazy) return;
+    emitResult(e, e.x.alu.kind, l_lhs, l_rhs, l_res);
+}
+
+/// The result of an add or sub kind without incoming carry, from its
+/// operands.
+pub fn emitResult(e: *Emit, kind: FlagKind, lhs: u32, rhs: u32, res: u32) void {
+    const size = flagSize(kind);
+    e.get(lhs);
+    e.get(rhs);
+    e.op(if (isAdd(kind)) W.i64_add else W.i64_sub);
+    if (size < 64) {
+        e.k64(widthMask(size));
+        e.op(W.i64_and);
+    }
+    e.set(res);
+}
+
+/// The signed overflow of an add or sub kind, in bit size - 1.
+fn overflowBits(e: *Emit, kind: FlagKind, lhs: u32, rhs: u32, res: u32) void {
+    e.get(lhs);
+    e.get(if (isAdd(kind)) res else rhs);
+    e.op(W.i64_xor);
+    e.get(if (isAdd(kind)) rhs else lhs);
+    e.get(res);
+    e.op(W.i64_xor);
+    e.op(W.i64_and);
+}
+
+/// locals_: flags in and out, lhs, rhs, result. The operands may have any
+/// bits above the kind's width, the result none. No comparisons here: V8
+/// shares equal ones with the branch that uses the condition (`cond`), and
+/// then neither can become one compare-and-branch.
 pub fn emitFlagValue(e: *Emit, kind: FlagKind, cf_kept: bool, locals_: [4]u32) void {
     const k = kind;
     std.debug.assert(k != .dynamic);
     if (k == .exact) return;
-    e.get(locals_[0]);
-    // Narrow immediate shifts already hold CF and OF in rflags; only
-    // parity, auxiliary carry, zero and sign remain deferred.
-    e.k64(if (k == .shift8 or k == .shift16) mask_4flags else if (cf_kept) mask_5flags else mask_6flags);
+    const flags, const lhs, const rhs, const res = locals_;
+    const size = flagSize(k);
+    e.get(flags);
+    // Immediate shifts of these kinds already hold CF and OF in rflags;
+    // only parity, auxiliary carry, zero and sign remain deferred.
+    e.k64(if (isShift(k)) mask_4flags else if (cf_kept) mask_5flags else mask_6flags);
     e.op(W.i64_and);
 
-    if (!cf_kept) {
-        switch (k) {
-            .add8, .add16, .add32, .add64 => {
-                e.get(locals_[3]);
-                e.get(locals_[1]);
-                e.op(W.i64_lt_u);
-                e.op(W.i64_ext_u);
-                e.op(W.i64_or);
-            },
-            .sub8, .sub16, .sub32, .sub64 => {
-                e.get(locals_[1]);
-                e.get(locals_[2]);
-                e.op(W.i64_lt_u);
-                e.op(W.i64_ext_u);
-                e.op(W.i64_or);
-            },
-            .logic8, .logic16, .logic32, .logic64, .exact, .dynamic => {},
-            .shift8, .shift16 => unreachable, // CF is always kept for these kinds
+    if (!cf_kept and (isAdd(k) or isSub(k))) {
+        // The carry out of bit size - 1:
+        // add: (lhs & rhs) | ((lhs | rhs) & ~res)
+        // sub: (~lhs & rhs) | (~(lhs ^ rhs) & res)
+        const ones = std.math.maxInt(u64);
+        if (isAdd(k)) {
+            e.get(lhs);
+            e.get(rhs);
+            e.op(W.i64_and);
+            e.get(lhs);
+            e.get(rhs);
+            e.op(W.i64_or);
+            e.get(res);
+            e.k64(ones);
+            e.op(W.i64_xor);
+        } else {
+            e.get(lhs);
+            e.k64(ones);
+            e.op(W.i64_xor);
+            e.get(rhs);
+            e.op(W.i64_and);
+            e.get(lhs);
+            e.get(rhs);
+            e.op(W.i64_xor);
+            e.k64(ones);
+            e.op(W.i64_xor);
+            e.get(res);
         }
+        e.op(W.i64_and);
+        e.op(W.i64_or);
+        e.k64(size - 1);
+        e.op(W.i64_shr_u);
+        e.k64(1);
+        e.op(W.i64_and);
+        e.op(W.i64_or);
     }
 
-    e.get(locals_[3]);
+    emitPzs(e, res, size);
+
+    if (isAdd(k) or isSub(k)) {
+        e.get(lhs);
+        e.get(rhs);
+        e.op(W.i64_xor);
+        e.get(res);
+        e.op(W.i64_xor);
+        e.k64(0x10);
+        e.op(W.i64_and);
+        e.op(W.i64_or);
+
+        overflowBits(e, k, lhs, rhs, res);
+        if (size == 8) {
+            e.k64(4);
+            e.op(W.i64_shl);
+        } else {
+            e.k64(size - 12);
+            e.op(W.i64_shr_u);
+        }
+        e.k64(0x800);
+        e.op(W.i64_and);
+        e.op(W.i64_or);
+    }
+
+    e.set(flags);
+}
+
+/// PF, ZF and SF of the size-bit result in local `res`, OR-ed into the
+/// flags on the stack.
+fn emitPzs(e: *Emit, res: u32, size: u8) void {
+    e.get(res);
     e.k64(0xff);
     e.op(W.i64_and);
     e.op(W.i64_popcnt);
     e.k64(1);
     e.op(W.i64_and);
-    e.op(W.i64_eqz);
-    e.op(W.i64_ext_u);
+    e.k64(1);
+    e.op(W.i64_xor);
     e.k64(2);
     e.op(W.i64_shl);
     e.op(W.i64_or);
 
-    switch (k) {
-        .add8, .add16, .add32, .add64, .sub8, .sub16, .sub32, .sub64 => {
-            e.get(locals_[1]);
-            e.get(locals_[2]);
-            e.op(W.i64_xor);
-            e.get(locals_[3]);
-            e.op(W.i64_xor);
-            e.k64(0x10);
-            e.op(W.i64_and);
-            e.op(W.i64_or);
-        },
-        .logic8, .logic16, .logic32, .logic64, .shift8, .shift16, .exact, .dynamic => {},
-    }
-
-    e.get(locals_[3]);
-    e.op(W.i64_eqz);
-    e.op(W.i64_ext_u);
-    e.k64(6);
-    e.op(W.i64_shl);
+    // ZF is bit 6, and only zero has 64 leading zeros.
+    e.get(res);
+    e.op(W.i64_clz);
+    e.k64(64);
+    e.op(W.i64_and);
     e.op(W.i64_or);
 
-    const size = flagSize(k);
-    e.get(locals_[3]);
+    e.get(res);
     e.k64(size - 8);
     e.op(W.i64_shr_u);
     e.k64(0x80);
     e.op(W.i64_and);
     e.op(W.i64_or);
-
-    switch (k) {
-        .add8, .add16, .add32, .add64 => {
-            e.get(locals_[1]);
-            e.get(locals_[3]);
-            e.op(W.i64_xor);
-            e.get(locals_[2]);
-            e.get(locals_[3]);
-            e.op(W.i64_xor);
-            e.op(W.i64_and);
-            if (size == 8) {
-                e.k64(4);
-                e.op(W.i64_shl);
-            } else {
-                e.k64(size - 12);
-                e.op(W.i64_shr_u);
-            }
-            e.k64(0x800);
-            e.op(W.i64_and);
-            e.op(W.i64_or);
-        },
-        .sub8, .sub16, .sub32, .sub64 => {
-            e.get(locals_[1]);
-            e.get(locals_[2]);
-            e.op(W.i64_xor);
-            e.get(locals_[1]);
-            e.get(locals_[3]);
-            e.op(W.i64_xor);
-            e.op(W.i64_and);
-            if (size == 8) {
-                e.k64(4);
-                e.op(W.i64_shl);
-            } else {
-                e.k64(size - 12);
-                e.op(W.i64_shr_u);
-            }
-            e.k64(0x800);
-            e.op(W.i64_and);
-            e.op(W.i64_or);
-        },
-        .logic8, .logic16, .logic32, .logic64, .shift8, .shift16, .exact, .dynamic => {},
-    }
-
-    e.set(locals_[0]);
 }
 
 pub fn syncHead(e: *Emit) void {
@@ -419,6 +519,7 @@ pub fn exactNow(e: *Emit) void {
     sync(e);
     e.x.alu.kind = .exact;
     e.x.alu.cf_kept = false;
+    e.x.alu.res_lazy = false;
 }
 
 /// CF as an i32, for an op that replaces the other arithmetic flags or
@@ -440,27 +541,15 @@ fn pushCf(e: *Emit) void {
         e.op(W.i32_wrap);
         return;
     }
-    switch (k) {
-        .add8, .add16, .add32, .add64 => {
-            e.get(l_res);
-            e.get(l_lhs);
-            e.op(W.i64_lt_u);
-        },
-        .sub8, .sub16, .sub32, .sub64 => {
-            e.get(l_lhs);
-            e.get(l_rhs);
-            e.op(W.i64_lt_u);
-        },
-        .logic8, .logic16, .logic32, .logic64 => e.k32(0),
-        .shift8, .shift16 => unreachable, // handled by cf_kept above
-        .exact, .dynamic => unreachable,
-    }
+    const size = flagSize(k);
+    if (isAdd(k)) return compare(e, l_res, l_lhs, size, .lt_u);
+    if (isSub(k)) return compare(e, l_lhs, l_rhs, size, .lt_u);
+    std.debug.assert(isLogic(k)); // the shift kinds keep CF
+    e.k32(0);
 }
 
 pub fn cond(e: *Emit, cc: u4) void {
     const k = e.x.alu.kind;
-    const size = flagSize(k);
-    const is_sub = k == .sub8 or k == .sub16 or k == .sub32 or k == .sub64;
     if (k == .dynamic) {
         // Materialised on the path that evaluates the condition: a later
         // consumer on it reads the exact flags without another helper call.
@@ -468,38 +557,42 @@ pub fn cond(e: *Emit, cc: u4) void {
         exactCond(e, cc);
         return;
     }
-    if (k == .exact) {
+    const base = cc & 0xe;
+    // The shift kinds keep OF in l_rflags.
+    if (k == .exact or (isShift(k) and (base == 0 or base >= 12))) {
+        exactNow(e);
         exactCond(e, cc);
         return;
     }
-    const base = cc & 0xe;
+    const size = flagSize(k);
+    // A sub without incoming borrow compares its operands.
+    const direct = isSub(k) and !e.x.alu.cf_kept;
     switch (base) {
-        2 => pushCf(e),
-        4 => {
-            e.get(l_res);
-            e.op(W.i64_eqz);
+        0 => if (isLogic(k)) e.k32(0) else {
+            needRes(e);
+            overflowBits(e, k, l_lhs, l_rhs, l_res);
+            signBit(e, size);
         },
+        2 => pushCf(e),
+        4 => if (e.x.alu.res_lazy) compare(e, l_lhs, l_rhs, size, .eq) else isZero(e, l_res, size),
         6 => {
-            if (is_sub and !e.x.alu.cf_kept) {
-                e.get(l_lhs);
-                e.get(l_rhs);
-                e.op(W.i64_le_u);
+            if (direct) {
+                compare(e, l_lhs, l_rhs, size, .le_u);
+            } else if (isLogic(k) and !e.x.alu.cf_kept) {
+                isZero(e, l_res, size);
             } else {
                 pushCf(e);
-                e.get(l_res);
-                e.op(W.i64_eqz);
+                isZero(e, l_res, size);
                 e.op(W.i32_or);
             }
         },
         8 => {
+            needRes(e);
             e.get(l_res);
-            e.k64(size - 1);
-            e.op(W.i64_shr_u);
-            e.op(W.i32_wrap);
-            e.k32(1);
-            e.op(W.i32_and);
+            signBit(e, size);
         },
         10 => {
+            needRes(e);
             e.get(l_res);
             e.k64(0xff);
             e.op(W.i64_and);
@@ -509,35 +602,42 @@ pub fn cond(e: *Emit, cc: u4) void {
             e.op(W.i32_and);
             e.op(W.i32_eqz);
         },
-        12 => {
-            if (is_sub and !e.x.alu.cf_kept) {
-                signedOperand(e, l_lhs, size);
-                signedOperand(e, l_rhs, size);
-                e.op(if (size == 32) 0x48 else W.i64_lt_s);
-            } else {
-                exactNow(e);
-                exactCond(e, cc);
-                return;
-            }
-        },
-        14 => {
-            if (is_sub and !e.x.alu.cf_kept) {
-                signedOperand(e, l_lhs, size);
-                signedOperand(e, l_rhs, size);
-                e.op(if (size == 32) 0x4c else W.i64_le_s);
-            } else {
-                exactNow(e);
-                exactCond(e, cc);
-                return;
-            }
-        },
-        else => {
-            exactNow(e);
-            exactCond(e, cc);
-            return;
+        12 => if (direct) compare(e, l_lhs, l_rhs, size, .lt_s) else signXorOverflow(e, k, size),
+        else => if (direct) {
+            compare(e, l_lhs, l_rhs, size, .le_s);
+        } else {
+            signXorOverflow(e, k, size);
+            isZero(e, l_res, size);
+            e.op(W.i32_or);
         },
     }
     if ((cc & 1) != 0) e.op(W.i32_eqz);
+}
+
+/// Bit size - 1 of the i64 on the stack, as an i32 of 0 or 1.
+fn signBit(e: *Emit, size: u8) void {
+    if (size == 64) {
+        e.k64(0);
+        e.op(W.i64_lt_s);
+        return;
+    }
+    e.op(W.i32_wrap);
+    if (size < 32) {
+        e.k32(32 - size);
+        e.op(W.i32_shl);
+    }
+    e.k32(0);
+    e.op(i32_lt_s);
+}
+
+/// SF != OF of a kind whose l_res is computed.
+fn signXorOverflow(e: *Emit, k: FlagKind, size: u8) void {
+    e.get(l_res);
+    if (!isLogic(k)) {
+        overflowBits(e, k, l_lhs, l_rhs, l_res);
+        e.op(W.i64_xor);
+    }
+    signBit(e, size);
 }
 
 fn exactCond(e: *Emit, cc: u4) void {
@@ -621,6 +721,59 @@ pub fn emitAluValue(e: *Emit, opk: u3, size: u8, value: u32, rhs_imm: ?u64, rhs_
     emitAluDest(e, opk, size, .{ .value = value }, rhs_imm, rhs_reg);
 }
 
+/// A 32-bit (or narrower) result on the stack as i32: to i64, zero-extended
+/// from `size` bits.
+fn widen(e: *Emit, size: u8) void {
+    if (size < 32) {
+        e.k32(@intCast(widthMask(size)));
+        e.op(W.i32_and);
+    }
+    e.op(W.i64_ext_u);
+}
+
+/// Store a zero-extended result.
+fn setResult(e: *Emit, dst: AluDest, size: u8) void {
+    if (dst == .gpr and size >= 32) e.set(cm.localGpr(dst.gpr)) else setAluDest(e, dst, size);
+}
+
+/// The destination operand, any bits above `size`.
+fn getRawDest(e: *Emit, dst: AluDest, size: u8) void {
+    switch (dst) {
+        .gpr => |reg| if (size == 8) cm.getGprCode(e, reg) else e.get(cm.localGpr(reg)),
+        .value => |local| e.get(local),
+    }
+}
+
+/// a OP b at `size` bits, zero-extended: `a` a local or the destination.
+/// Below 64 bits as i32, whose results the host has zero-extended already.
+fn binary(e: *Emit, opk: u3, size: u8, a: union(enum) { dst: AluDest, local: u32 }, b_imm: ?u64, b: u32) void {
+    switch (a) {
+        .dst => |dst| getRawDest(e, dst, size),
+        .local => |local| e.get(local),
+    }
+    if (size < 64) e.op(W.i32_wrap);
+    if (b_imm) |iv| {
+        if (size == 64) e.k64(iv) else e.k32(@bitCast(@as(u32, @truncate(iv & widthMask(size)))));
+    } else {
+        e.get(b);
+        if (size < 64) e.op(W.i32_wrap);
+    }
+    e.op(if (size == 64) switch (opk) {
+        0 => W.i64_add,
+        1 => W.i64_or,
+        4 => W.i64_and,
+        6 => W.i64_xor,
+        else => W.i64_sub,
+    } else switch (opk) {
+        0 => W.i32_add,
+        1 => W.i32_or,
+        4 => W.i32_and,
+        6 => W.i32_xor,
+        else => W.i32_sub,
+    });
+    if (size < 64) widen(e, size);
+}
+
 fn emitAluDest(e: *Emit, opk: u3, size: u8, dst: AluDest, rhs_imm: ?u64, rhs_reg: u32) void {
     const getRhs = struct {
         fn f(em: *Emit, imm: ?u64, local: u32, bits: u8) void {
@@ -635,52 +788,32 @@ fn emitAluDest(e: *Emit, opk: u3, size: u8, dst: AluDest, rhs_imm: ?u64, rhs_reg
     }.f;
 
     switch (opk) {
-        0 => {
-            getAluDest(e, dst, size);
-            e.set(l_lhs);
-            getRhs(e, rhs_imm, rhs_reg, size);
-            e.set(l_rhs);
-            e.get(l_lhs);
-            e.get(l_rhs);
-            e.op(W.i64_add);
-            if (size < 64) {
-                e.k64(widthMask(size));
-                e.op(W.i64_and);
+        0, 5, 7 => {
+            if (e.x.alu.dead) {
+                if (opk == 7) return;
+                binary(e, opk, size, .{ .dst = dst }, rhs_imm, rhs_reg);
+                return setResult(e, dst, size);
             }
-            e.tee(l_res);
-            setAluDest(e, dst, size);
-            e.x.alu.kind = aluKind(.add, size);
+            getRawDest(e, dst, size);
+            e.set(l_lhs);
+            if (rhs_imm) |iv| e.k64(iv & widthMask(size)) else e.get(rhs_reg);
+            e.set(l_rhs);
+            if (opk != 7) {
+                binary(e, opk, size, .{ .local = l_lhs }, rhs_imm, l_rhs);
+                e.tee(l_res);
+                setResult(e, dst, size);
+            }
+            e.x.alu.kind = if (opk == 0) aluKind(.add, size) else aluKind(.sub, size);
             e.x.alu.cf_kept = false;
+            e.x.alu.res_lazy = opk == 7;
         },
         1, 4, 6 => {
-            getAluDest(e, dst, size);
-            getRhs(e, rhs_imm, rhs_reg, size);
-            e.op(if (opk == 1) W.i64_or else if (opk == 4) W.i64_and else W.i64_xor);
-            e.tee(l_res);
-            setAluDest(e, dst, size);
+            binary(e, opk, size, .{ .dst = dst }, rhs_imm, rhs_reg);
+            if (!e.x.alu.dead) e.tee(l_res);
+            setResult(e, dst, size);
             e.x.alu.kind = aluKind(.logic, size);
             e.x.alu.cf_kept = false;
-        },
-        5, 7 => {
-            getAluDest(e, dst, size);
-            e.set(l_lhs);
-            getRhs(e, rhs_imm, rhs_reg, size);
-            e.set(l_rhs);
-            e.get(l_lhs);
-            e.get(l_rhs);
-            e.op(W.i64_sub);
-            if (size < 64) {
-                e.k64(widthMask(size));
-                e.op(W.i64_and);
-            }
-            if (opk == 5) {
-                e.tee(l_res);
-                setAluDest(e, dst, size);
-            } else {
-                e.set(l_res);
-            }
-            e.x.alu.kind = aluKind(.sub, size);
-            e.x.alu.cf_kept = false;
+            e.x.alu.res_lazy = false;
         },
         2 => {
             pushCf(e);
@@ -729,6 +862,7 @@ fn emitAluDest(e: *Emit, opk: u3, size: u8, dst: AluDest, rhs_imm: ?u64, rhs_reg
             setAluDest(e, dst, size);
             e.x.alu.kind = aluKind(.add, size);
             e.x.alu.cf_kept = true;
+            e.x.alu.res_lazy = false;
         },
         3 => {
             pushCf(e);
@@ -771,36 +905,9 @@ fn emitAluDest(e: *Emit, opk: u3, size: u8, dst: AluDest, rhs_imm: ?u64, rhs_reg
 
             e.x.alu.kind = aluKind(.sub, size);
             e.x.alu.cf_kept = true;
+            e.x.alu.res_lazy = false;
         },
     }
-}
-
-fn emitLogicPzs(e: *Emit, size: u8) void {
-    e.get(l_res);
-    e.k64(0xff);
-    e.op(W.i64_and);
-    e.op(W.i64_popcnt);
-    e.k64(1);
-    e.op(W.i64_and);
-    e.op(W.i64_eqz);
-    e.op(W.i64_ext_u);
-    e.k64(2);
-    e.op(W.i64_shl);
-    e.op(W.i64_or);
-
-    e.get(l_res);
-    e.op(W.i64_eqz);
-    e.op(W.i64_ext_u);
-    e.k64(6);
-    e.op(W.i64_shl);
-    e.op(W.i64_or);
-
-    e.get(l_res);
-    e.k64(size - 8);
-    e.op(W.i64_shr_u);
-    e.k64(0x80);
-    e.op(W.i64_and);
-    e.op(W.i64_or);
 }
 
 fn narrowCount(e: *Emit, immediate: ?u64) void {
@@ -968,7 +1075,7 @@ fn emitNarrowShift(e: *Emit, dst: AluDest, kind: u8, size: u8, immediate: ?u64) 
             e.get(cm.l_rflags);
             e.k64(mask_4flags);
             e.op(W.i64_and);
-            emitLogicPzs(e, size);
+            emitPzs(e, l_res, size);
             e.set(cm.l_rflags);
         }
     }
@@ -1042,52 +1149,35 @@ fn emitShiftDest(e: *Emit, dst: AluDest, kind: u8, size: u8, cnt_imm: ?u64) void
             },
         }
         if (is_32) {
-            e.k64(0xffff_ffff);
-            e.op(W.i64_and);
+            e.op(W.i32_wrap);
+            e.op(W.i64_ext_u);
         }
         e.tee(l_res);
-        setAluDest(e, dst, size);
+        setResult(e, dst, size);
 
+        // CF, and OF of a count of 1 (else clear), now; the rest lazily.
         e.get(cm.l_rflags);
         e.k64(mask_6flags);
         e.op(W.i64_and);
         e.get(l_cf);
         e.op(W.i64_or);
-        if (sh == 1) {
-            switch (kind) {
-                0 => {
-                    e.get(l_res);
-                    e.k64(if (is_32) 31 else 63);
-                    e.op(W.i64_shr_u);
-                    e.k64(1);
-                    e.op(W.i64_and);
-                    e.get(l_cf);
-                    e.op(W.i64_xor);
-                    e.k64(11);
-                    e.op(W.i64_shl);
-                    e.op(W.i64_or);
-                },
-                1 => {
-                    e.get(lt0);
-                    e.k64(if (is_32) 31 else 63);
-                    e.op(W.i64_shr_u);
-                    e.k64(1);
-                    e.op(W.i64_and);
-                    e.k64(11);
-                    e.op(W.i64_shl);
-                    e.op(W.i64_or);
-                },
-                else => {},
+        if (sh == 1 and kind != 2) {
+            // SHL: the new sign against CF; SHR: the old sign.
+            e.get(if (kind == 0) l_res else lt0);
+            e.k64(size - 1);
+            e.op(W.i64_shr_u);
+            if (kind == 0) {
+                e.get(l_cf);
+                e.op(W.i64_xor);
             }
-            emitLogicPzs(e, size);
-            e.set(cm.l_rflags);
-            e.x.alu.kind = .exact;
-            e.x.alu.cf_kept = false;
-        } else {
-            e.set(cm.l_rflags);
-            e.x.alu.kind = if (is_32) .logic32 else .logic64;
-            e.x.alu.cf_kept = true;
+            e.k64(11);
+            e.op(W.i64_shl);
+            e.op(W.i64_or);
         }
+        e.set(cm.l_rflags);
+        e.x.alu.kind = if (is_32) .shift32 else .shift64;
+        e.x.alu.cf_kept = true;
+        e.x.alu.res_lazy = false;
         return;
     }
 
@@ -1203,7 +1293,7 @@ fn emitShiftDest(e: *Emit, dst: AluDest, kind: u8, size: u8, cnt_imm: ?u64) void
         e.op(W.i64_or);
     }
 
-    emitLogicPzs(e, size);
+    emitPzs(e, l_res, size);
 
     e.set(cm.l_rflags);
     e.close();
@@ -1578,23 +1668,21 @@ pub fn emitImulLocal(e: *Emit, dst_reg: u8, a_local: u32, b_imm: ?u64, b_local: 
         }
         e.op(W.i64_mul);
         e.tee(lt0);
-        e.k64(0xffff_ffff);
-        e.op(W.i64_and);
+        e.op(W.i32_wrap);
+        e.op(W.i64_ext_u);
         e.set(cm.localGpr(dst_reg));
 
         e.get(cm.l_rflags);
         e.k64(~(state.CF | state.OF));
         e.op(W.i64_and);
+        e.k64(state.CF | state.OF);
+        e.k64(0);
         e.get(lt0);
         e.get(lt0);
         e.op(W.i32_wrap);
         e.op(W.i64_ext_s);
         e.op(W.i64_ne);
-        e.open(W.@"if", W.i64_t);
-        e.k64(state.CF | state.OF);
-        e.op(W.@"else");
-        e.k64(0);
-        e.close();
+        e.op(W.select);
         e.op(W.i64_or);
         e.set(cm.l_rflags);
         return;
@@ -1679,12 +1767,24 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
         },
         .alu_ri => emitAluCore(e, @truncate(o.aux), o.sz, o.d, o.imm, 0),
         .test_rr, .test_ri => {
-            getSized(e, o.d, o.sz);
-            if (o.h == .test_rr) getSized(e, o.e, o.sz) else e.k64(o.imm & widthMask(o.sz));
-            e.op(W.i64_and);
+            if (e.x.alu.dead) return;
+            if (o.h == .test_rr and o.d == o.e and o.sz >= 32) {
+                getSized(e, o.d, o.sz);
+            } else if (o.h == .test_ri) {
+                binary(e, 4, o.sz, .{ .dst = .{ .gpr = o.d } }, o.imm, 0);
+            } else {
+                var b = cm.localGpr(o.e & 15);
+                if (o.sz == 8 and o.e >= 16) {
+                    cm.getGprCode(e, o.e);
+                    b = lt5;
+                    e.set(b);
+                }
+                binary(e, 4, o.sz, .{ .dst = .{ .gpr = o.d } }, null, b);
+            }
             e.set(l_res);
             e.x.alu.kind = aluKind(.logic, o.sz);
             e.x.alu.cf_kept = false;
+            e.x.alu.res_lazy = false;
         },
         .shift_ri => emitShiftCnt(e, o.d, o.aux, o.sz, o.imm),
         .shift_rc => emitShiftCnt(e, o.d, o.aux, o.sz, null),
@@ -1846,60 +1946,25 @@ fn emitShd(e: *Emit, o: Op) void {
 
 fn emitNegNot(e: *Emit, o: Op) void {
     if (o.aux == 0) {
-        e.get(cm.localGpr(o.d));
-        e.k64(if (o.sz == 32) 0xffff_ffff else std.math.maxInt(u64));
-        e.op(W.i64_xor);
-        if (o.sz == 32) {
-            e.k64(0xffff_ffff);
-            e.op(W.i64_and);
-        }
+        binary(e, 6, o.sz, .{ .dst = .{ .gpr = o.d } }, std.math.maxInt(u64), 0);
         e.set(cm.localGpr(o.d));
     } else {
-        const is_32 = o.sz == 32;
         e.k64(0);
         e.set(l_lhs);
         e.get(cm.localGpr(o.d));
-        if (is_32) {
-            e.k64(0xffff_ffff);
-            e.op(W.i64_and);
-        }
         e.set(l_rhs);
-        e.k64(0);
-        e.get(l_rhs);
-        e.op(W.i64_sub);
-        if (is_32) {
-            e.k64(0xffff_ffff);
-            e.op(W.i64_and);
-        }
+        binary(e, 5, o.sz, .{ .local = l_lhs }, null, l_rhs);
         e.tee(l_res);
         e.set(cm.localGpr(o.d));
-        e.x.alu.kind = if (is_32) .sub32 else .sub64;
+        e.x.alu.kind = aluKind(.sub, o.sz);
         e.x.alu.cf_kept = false;
+        e.x.alu.res_lazy = false;
     }
 }
 
 fn emitIncDec(e: *Emit, o: Op) void {
     keepCf(e);
-    const is_32 = o.sz == 32;
-    const is_dec = o.aux != 0;
-    e.get(cm.localGpr(o.d));
-    if (is_32) {
-        e.k64(0xffff_ffff);
-        e.op(W.i64_and);
-    }
-    e.set(l_lhs);
-    e.k64(1);
-    e.set(l_rhs);
-    e.get(l_lhs);
-    e.k64(1);
-    e.op(if (is_dec) W.i64_sub else W.i64_add);
-    if (is_32) {
-        e.k64(0xffff_ffff);
-        e.op(W.i64_and);
-    }
-    e.tee(l_res);
-    e.set(cm.localGpr(o.d));
-    e.x.alu.kind = if (is_32) (if (is_dec) .sub32 else .add32) else (if (is_dec) .sub64 else .add64);
+    emitAluCore(e, if (o.aux != 0) 5 else 0, o.sz, o.d, 1, 0);
     e.x.alu.cf_kept = true;
 }
 

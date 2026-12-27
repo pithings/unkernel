@@ -65,6 +65,8 @@ pub const Ext = struct {
 };
 
 const lt0 = cm.l_mem;
+const i32_load8_s = 0x2c;
+const i32_load16_s = 0x2e;
 
 pub fn supported(o: Op) bool {
     return switch (o.h) {
@@ -537,31 +539,66 @@ pub fn segmentCheck(e: *Emit, at: At, segment: u8, size: u64, writing: bool) voi
 }
 
 pub fn emitStackVa(e: *Emit, delta: i64) void {
-    e.get(cm.localGpr(state.RSP));
-    if (delta != 0) {
-        e.k64(@bitCast(delta));
-        e.op(W.i64_add);
-    }
-    if (e.x.is_compat) {
-        // SS is flat: segmentCheck(3) guards the access.
-        e.k64(0xffff_ffff);
-        e.op(W.i64_and);
-    }
+    // Compatibility mode: SS is flat, segmentCheck(3) guards the access.
+    stackPlus(e, delta);
     e.set(cm.l_va);
 }
 
 pub fn advanceStack(e: *Emit, delta: i64) void {
-    e.get(cm.localGpr(state.RSP));
-    e.k64(@bitCast(delta));
-    e.op(W.i64_add);
-    if (e.x.is_compat) {
-        e.k64(0xffff_ffff);
-        e.op(W.i64_and);
-    }
+    stackPlus(e, delta);
     e.set(cm.localGpr(state.RSP));
 }
 
+/// RSP + delta (modulo 4 GiB in compatibility mode).
+fn stackPlus(e: *Emit, delta: i64) void {
+    e.get(cm.localGpr(state.RSP));
+    if (e.x.is_compat) {
+        e.op(W.i32_wrap);
+        if (delta != 0) {
+            e.k32(@truncate(delta));
+            e.op(W.i32_add);
+        }
+        e.op(W.i64_ext_u);
+    } else if (delta != 0) {
+        e.k64(@bitCast(delta));
+        e.op(W.i64_add);
+    }
+}
+
+/// The low 32 bits of the effective address (no segment base), as i32.
+fn emitVa32(e: *Emit, o: Op) void {
+    const base_code: u8 = o.e & 0x1f;
+    const scale: u5 = @truncate((o.e >> 5) & 3);
+    var has_term = false;
+    if (base_code < 16) {
+        e.get(cm.localGpr(base_code));
+        e.op(W.i32_wrap);
+        has_term = true;
+    }
+    if (ops.memIndex(o)) |idx_code| {
+        e.get(cm.localGpr(idx_code));
+        e.op(W.i32_wrap);
+        if (scale != 0) {
+            e.k32(scale);
+            e.op(W.i32_shl);
+        }
+        if (has_term) e.op(W.i32_add);
+        has_term = true;
+    }
+    const disp: i32 = @bitCast(@as(u32, @truncate(o.imm)));
+    if (disp != 0 or !has_term) {
+        e.k32(disp);
+        if (has_term) e.op(W.i32_add);
+    }
+}
+
 pub fn emitVaRaw(e: *Emit, o: Op, dest_local: u32) void {
+    if (e.x.is_compat and o.aux & (ops.mem_fs | ops.mem_gs) == 0) {
+        // DS and SS are flat (segmentCheck guards the access).
+        emitVa32(e, o);
+        e.op(W.i64_ext_u);
+        return e.set(dest_local);
+    }
     const base_code: u8 = o.e & 0x1f;
     const scale: u6 = @truncate((o.e >> 5) & 3);
     const addr32 = (o.e & 0x80) != 0;
@@ -646,6 +683,12 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
         .lea_m => {
             var lea_o = o;
             lea_o.aux &= ~(ops.mem_fs | ops.mem_gs);
+            if (o.sz == 32) {
+                emitVa32(e, lea_o);
+                e.op(W.i64_ext_u);
+                e.set(cm.localGpr(o.d));
+                return;
+            }
             emitVaRaw(e, lea_o, lt0);
             e.get(lt0);
             cm.setGprSized(e, o.d, o.sz);
@@ -661,6 +704,11 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
                     2 => e.mem(W.i64_load32_u, 0, off),
                     3 => e.mem(W.i64_load, 0, off),
                 }
+            } else if (o.sz == 32 and wlog < 2) {
+                e.mem(if (wlog == 0) i32_load8_s else i32_load16_s, 0, off);
+                e.op(W.i64_ext_u);
+                e.set(cm.localGpr(o.d));
+                return;
             } else {
                 switch (wlog) {
                     0 => e.mem(W.i64_load8_s, 0, off),

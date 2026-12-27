@@ -7328,3 +7328,79 @@ test "x64 jit: flags are dead only where nothing can see them" {
     try t.expectEqual(@as(usize, 63), l.dead.count());
     try t.expect(!l.dead.isSet(63) and !l.dead.isSet(64));
 }
+
+test "x64 jit: every flag producer and condition at every width matches the reference" {
+    // [producer][condition]; the condition is read by SETcc and by Jcc, the
+    // complete flags after it by INT3 (whose hand-back stores them).
+    const Producer = struct { op: u8, modrm: u8, imm: ?u8 = null };
+    const producers = [_]Producer{
+        .{ .op = 0x00, .modrm = 0xc8 }, // ADD
+        .{ .op = 0x08, .modrm = 0xc8 }, // OR
+        .{ .op = 0x10, .modrm = 0xc8 }, // ADC
+        .{ .op = 0x18, .modrm = 0xc8 }, // SBB
+        .{ .op = 0x20, .modrm = 0xc8 }, // AND
+        .{ .op = 0x28, .modrm = 0xc8 }, // SUB
+        .{ .op = 0x38, .modrm = 0xc8 }, // CMP
+        .{ .op = 0x84, .modrm = 0xc8 }, // TEST
+        .{ .op = 0x84, .modrm = 0xc0 }, // TEST same
+        .{ .op = 0x80, .modrm = 0xf8, .imm = 0x80 }, // CMP imm8
+        .{ .op = 0xf6, .modrm = 0xd8 }, // NEG
+        .{ .op = 0xfe, .modrm = 0xc0 }, // INC
+        .{ .op = 0xfe, .modrm = 0xc8 }, // DEC
+        .{ .op = 0xd0, .modrm = 0xe0 }, // SHL 1
+        .{ .op = 0xd0, .modrm = 0xe8 }, // SHR 1
+        .{ .op = 0xd0, .modrm = 0xf8 }, // SAR 1
+        .{ .op = 0xc0, .modrm = 0xe8, .imm = 3 }, // SHR 3
+        .{ .op = 0xc0, .modrm = 0xe0, .imm = 7 }, // SHL 7
+    };
+    const values = [_]u64{ 0, 1, 0x7f, 0x80, 0xff, 0x7fff, 0x8000, 0xffff, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, 0xffff_ffff_ffff_ffff, 0x1234_5678_9abc_def0 };
+    var ms: [2]Machine = .{ try Machine.init(t.allocator, false), try Machine.init(t.allocator, false) };
+    defer for (&ms) |*m| m.deinit();
+    var pc: u64 = 0x10000;
+    for (producers) |p| for ([_]u8{ 8, 16, 32, 64 }) |size| for (0..16) |cc| for ([_]bool{ false, true }) |jump| {
+        var code: [24]u8 = undefined;
+        var n: usize = 0;
+        if (size == 16) {
+            code[n] = 0x66;
+            n += 1;
+        } else if (size == 64) {
+            code[n] = 0x48;
+            n += 1;
+        }
+        // 83 /7 ib is CMP's immediate form of 80 at the other widths.
+        code[n] = p.op + @as(u8, if (size == 8) 0 else if (p.op == 0x80) 3 else 1);
+        code[n + 1] = p.modrm;
+        n += 2;
+        if (p.imm) |imm| {
+            code[n] = imm;
+            n += 1;
+        }
+        const tail: []const u8 = if (jump)
+            &.{ 0x70 | @as(u8, @intCast(cc)), 2, 0x89, 0xc7, 0xcc } // Jcc +2; MOV EDI, EAX; INT3
+        else
+            &.{ 0x0f, 0x90 | @as(u8, @intCast(cc)), 0xc2, 0xcc }; // SETcc DL; INT3
+        @memcpy(code[n..][0..tail.len], tail);
+        for (&ms) |*m| m.code(pc, code[0 .. n + tail.len]);
+        for (values, 0..) |a, i| for (values, 0..) |b, j| {
+            if ((i + j + cc) % 3 != 0) continue;
+            for (&ms) |*m| {
+                m.regs.rip = pc;
+                m.regs.gpr[state.RAX] = a;
+                m.regs.gpr[state.RCX] = b;
+                m.regs.gpr[state.RDX] = 0x5555;
+                m.regs.gpr[state.RDI] = 0;
+                m.regs.rflags = if ((i ^ j) & 1 != 0) 0xad7 else 0x202;
+            }
+            const x = ms[0].run(100);
+            expectEqMachines(&ms[0], &ms[1], x, ms[1].runRef(100)) catch |err| {
+                std.debug.print("producer {x} /{x} size {} cc {} jump {} a={x} b={x}\n", .{ p.op, p.modrm, size, cc, jump, a, b });
+                return err;
+            };
+        };
+        pc += 32;
+    };
+    if (jc.enabled) {
+        try t.expect(jitStats(&ms[0]).compiles != 0);
+        try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+    }
+}

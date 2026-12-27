@@ -121,8 +121,8 @@ pub fn setGprSized(e: *Emit, r: u8, size: u8) void {
         return;
     }
     if (size == 32) {
-        e.k64(0xffff_ffff);
-        e.op(W.i64_and);
+        e.op(W.i32_wrap);
+        e.op(W.i64_ext_u);
     }
     e.set(localGpr(r));
 }
