@@ -2119,10 +2119,10 @@ other options.
 
 - Choices: 1, 2, 4, 8 and 16 up to `navigator.hardwareConcurrency`, and
   that count itself (the kernel's limit is 16, `NR_CPUS`), plus the suggested count,
-  hardwareConcurrency / 2 up to `SUGGESTED_CPUS` (4 on desktops, 2 in
-  Firefox and on phones; config.ts, with the
+  hardwareConcurrency / 2 up to `SUGGESTED_CPUS` (4 on desktops, 2 on
+  phones; config.ts, with the
   /profile.html numbers behind it), marked
-  "(suggested)" (none below 4 threads; desktop Safari as Chrome: testing.md, Profiling CPUs and worker mode).
+  "(suggested)" (none below 4 threads; desktop Safari and Firefox as Chrome: testing.md, Profiling CPUs and worker mode).
   A count past the suggestion (past one where there is none) is there to
   try: selected, the slider, its value and its note turn red (`Stop.warn`).
   Half the host's threads stay free for the page, the browser and other
@@ -2869,9 +2869,10 @@ web/test/autosuspend.test.ts web/test/stats.test.ts`).
 
 - Several CPUs need, besides JSPI in every worker: cross-origin
   isolation, nested dedicated workers (Chrome, Firefox, Safari 15.5+),
-  `Atomics.waitAsync` (Chrome 87+, Safari 16.4+; check Firefox) and
+  `Atomics.waitAsync` (Chrome 87+, Safari 16.4+; Firefox 162 has it) and
   posting a `WebAssembly.Module` and a shared `WebAssembly.Memory` to a
-  worker. Only Chromium has run it (Several CPUs).
+  worker. Chromium, Safari 27.2 and Firefox 162 have run it (testing.md,
+  Several CPUs).
 - JSPI (`WebAssembly.Suspending`/`promising`) is required: Chrome/Edge
   137+, Firefox 153+, Safari 27+ (every iOS browser uses the system
   WebKit). memory64 is not needed, because the page runs the lowered

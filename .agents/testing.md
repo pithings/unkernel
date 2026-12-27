@@ -158,6 +158,8 @@ URL options (`?auto=`, `?configs=`, `?probes=`, `?scale=`). With the fix
 | Safari 27.2, macOS, 14 threads (reports 8) | 1.6-1.9x | 3.3-3.5x | 5.2-5.8x | 3.2-3.7x |
 | Chrome 157, same Mac | 1.6-1.9x | 3.4-3.6x | 5.4-6.9x | 3.3-3.7x |
 | Safari 27.2, iPhone 15 Pro (2 fast cores, reports 4) | 1.3-1.6x | 1.8-2.0x | | 2.1-2.4x |
+| Firefox 162, Linux, Core Ultra 9 285K limited to its 8 P-cores (reports all 24 threads), 2026-12-27 | 1.7-2.1x | 3.2-3.8x | 4.6-6.6x | |
+| Chromium 161, same host and date | 1.7-1.9x | 3.1-3.5x | 3.9-6.5x | |
 
 ## Release workflow (CI)
 
