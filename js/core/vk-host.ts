@@ -286,7 +286,8 @@ function stripPointerKey(k: string): string | null {
 	if (cached === undefined) {
 		const tail = k.slice(c1 === 112 ? 2 : 1);
 		cached = tail[0]!.toLowerCase() + tail.slice(1);
-		if (STRIP_KEY.size < 4096) STRIP_KEY.set(k, cached);
+		// the guest chooses the keys: bound what the cache can hold
+		if (STRIP_KEY.size < 4096 && k.length <= 64) STRIP_KEY.set(k, cached);
 	}
 	return cached;
 }
@@ -752,7 +753,7 @@ export class Conn implements VkConnection {
 			this.deviceLost(`a frame with bad JSON (${(e as Error).message})`);
 			return;
 		}
-		const bin = padded >= body.length ? EMPTY_BIN : owned ? body.subarray(padded) : body.slice(padded);
+		const bin = padded >= body.length ? EMPTY_BIN : owned ? body.subarray(padded) : new Uint8Array(body.subarray(padded)); // a copy also of a Node Buffer, whose slice() is a view
 		this.chain = this.chain.then(() => this.run(msg, bin));
 	}
 
