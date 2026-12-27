@@ -7404,3 +7404,37 @@ test "x64 jit: every flag producer and condition at every width matches the refe
         try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
     }
 }
+
+test "x64 jit: revalidation sees a change of any byte of a block, and of none around it" {
+    const Blocks = @import("../tier.zig").Blocks;
+    // Blocks of 1 to 40 bytes (NOPs, a five-byte MOV between), then INT3,
+    // at every alignment; and one whose last instruction leaves the page.
+    for ([_]bool{ false, true }) |compat| for (0..41) |n| for ([_]u64{ 0, 1, 5 }) |at| for ([_]bool{ false, true }) |cross| {
+        var m = try Machine.init(t.allocator, compat);
+        defer m.deinit();
+        var code: [48]u8 = @splat(0x90);
+        if (n >= 9) code[2..7].* = .{ 0xb8, 1, 2, 3, 4 };
+        const end: usize = if (cross) n + 5 else n + 1;
+        if (cross) code[n..][0..5].* = .{ 0xb9, 5, 6, 7, 8 } else code[n] = 0xcc;
+        code[end] = 0xcc;
+        const first = if (cross) n + 1 + at / 5 else end; // bytes in the first page
+        const pc: u64 = if (cross) 0x11000 - first else 0x10100 + at;
+        // Without the JIT a block ends before a crossing instruction that
+        // is not its first.
+        const here = if (cross and !jc.enabled and n != 0) n else first;
+        const page = m.mapPage(0x10000, PTE_R | PTE_X);
+        const next = m.mapPage(0x11000, PTE_R | PTE_X);
+        const off: usize = @intCast(pc & 0xfff);
+        for (code[0 .. end + 1], 0..) |byte, k| {
+            if (off + k < 4096) page[off + k] = byte else next[off + k - 4096] = byte;
+        }
+        const b = try m.cpu.lookupIn(Blocks, pc | (@as(u64, @intFromBool(compat)) << 63));
+        try t.expect(Blocks.validate(m.cpu, b));
+        const lo = off - @min(off, 9);
+        for (lo..@min(4096, off + here + 9)) |k| {
+            page[k] ^= 0x41;
+            try t.expectEqual(k < off or k >= off + here, Blocks.validate(m.cpu, b));
+            page[k] ^= 0x41;
+        }
+    };
+}

@@ -47,15 +47,33 @@ pub const Blocks = struct {
             }
             return true;
         }
-        var raw_cursor: usize = 0;
-        for (o) |op| {
-            const off: usize = op.off;
-            // A cross op's bytes on the next page are checked as it runs.
-            const here: usize = if (op.h == .cross) op.sz else op.len;
-            for (0..here) |k| {
-                if (Cpu.hostRead(u8, page + off + k) != raw[raw_cursor + k]) return false;
+        // A block's instructions follow one another in its page, and so do
+        // their recorded bytes. A cross op's bytes on the next page are
+        // checked as it runs.
+        const last = o[b.ninsn - 1];
+        const first: usize = o[0].off;
+        const n = @as(usize, last.off) + (if (last.h == .cross) last.sz else last.len) - first;
+        return sameBytes(page + first, raw, n);
+    }
+
+    /// Guest memory at `host` holds the `n` bytes at `raw`; reads neither
+    /// past them.
+    inline fn sameBytes(host: u64, raw: [*]const u8, n: usize) bool {
+        const eq = struct {
+            inline fn f(comptime T: type, h: u64, r: [*]const u8, at: usize) bool {
+                return Cpu.hostRead(T, h + at) == std.mem.readInt(T, r[at..][0..@sizeOf(T)], .little);
             }
-            raw_cursor += op.len;
+        }.f;
+        if (n >= 8) {
+            var k: usize = 0;
+            while (k + 8 < n) : (k += 8) {
+                if (!eq(u64, host, raw, k)) return false;
+            }
+            return eq(u64, host, raw, n - 8);
+        }
+        if (n >= 4) return eq(u32, host, raw, 0) and eq(u32, host, raw, n - 4);
+        for (0..n) |k| {
+            if (!eq(u8, host, raw, k)) return false;
         }
         return true;
     }
