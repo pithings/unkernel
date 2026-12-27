@@ -577,8 +577,13 @@ export class ZeroBase implements DiskBase {
 	}
 }
 
-/** Copy `n` bytes from `src[srcOff..srcOff+n)` into `views` at byte offset `dstOff`. */
+/** Copy `n` bytes from `src[srcOff..srcOff+n)` into `views` at byte offset `dstOff`; zeros past the end of `src`. */
 function writeViewsAt(views: Uint8Array[], dstOff: number, src: Uint8Array, srcOff: number, n: number, cur: { vi: number; vStart: number }): void {
+	const have = Math.max(0, src.length - srcOff);
+	if (have < n) {
+		if (have) writeViewsAt(views, dstOff, src, srcOff, have, cur);
+		return zeroViewsAt(views, dstOff + have, n - have, cur);
+	}
 	let { vi, vStart } = cur;
 	while (vi < views.length && vStart + views[vi]!.length <= dstOff) {
 		vStart += views[vi]!.length;
@@ -907,31 +912,35 @@ export class CowDisk implements BlockDevice {
 				fromBase.push(b);
 			}
 		}
-		const waits: Promise<void>[] = [];
-		if (fromStore.length) {
-			waits.push(this.#loadAhead(fromStore).then((m) => {
+		const stored = fromStore.length ? this.#loadAhead(fromStore) : undefined;
+		let based: Promise<Uint8Array> | undefined;
+		// One base read covering the base blocks (contiguous for HttpBase's coalescing).
+		const lo = fromBase.length ? Math.max(off, fromBase[0]! * BLOCK) : 0;
+		const putBase = (buf: Uint8Array) => {
+			const bc = { vi: 0, vStart: 0 };
+			for (const b of fromBase) {
+				const s = Math.max(off, b * BLOCK), e = Math.min(off + len, (b + 1) * BLOCK);
+				writeViewsAt(views, s - off, buf, s - lo, e - s, bc);
+			}
+		};
+		if (fromBase.length) {
+			const r = this.base.read(lo, Math.min(off + len, (fromBase.at(-1)! + 1) * BLOCK) - lo);
+			if (r instanceof Promise) based = r;
+			else putBase(r);
+		}
+		if (!stored && !based) return;
+		// Copy only once both have arrived: if one fails, the request ends, and
+		// the other must not write to the guest's pages after that.
+		return Promise.all([stored, based]).then(([m, buf]) => {
+			if (m) {
 				const sc = { vi: 0, vStart: 0 };
 				for (const b of fromStore) {
 					const s = Math.max(off, b * BLOCK), e = Math.min(off + len, (b + 1) * BLOCK);
 					copyPartToViews(views, off, m.get(b)!, b, s, e, sc);
 				}
-			}));
-		}
-		if (fromBase.length) {
-			// One base read covering the base blocks (contiguous for HttpBase's coalescing).
-			const lo = Math.max(off, fromBase[0]! * BLOCK), hi = Math.min(off + len, (fromBase.at(-1)! + 1) * BLOCK);
-			const put = (buf: Uint8Array) => {
-				const bc = { vi: 0, vStart: 0 };
-				for (const b of fromBase) {
-					const s = Math.max(off, b * BLOCK), e = Math.min(off + len, (b + 1) * BLOCK);
-					writeViewsAt(views, s - off, buf, s - lo, e - s, bc);
-				}
-			};
-			const r = this.base.read(lo, hi - lo);
-			if (r instanceof Promise) waits.push(r.then(put));
-			else put(r);
-		}
-		if (waits.length) return Promise.all(waits).then(() => {});
+			}
+			if (buf) putBase(buf);
+		});
 	}
 
 	/** Store records of the given blocks: Map block -> Uint8Array(BLOCK) | ZERO_BLOCK. */
