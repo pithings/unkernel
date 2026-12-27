@@ -4365,6 +4365,173 @@ test "x64 jit: coalesced TLB checks keep every access's fault and store exact" {
     };
 }
 
+/// Both machines up to the INT3: the same registers and count (the caller
+/// compares memory, which is large, after many runs).
+fn expectEqRun(ms: *[2]Machine) !void {
+    try t.expectEqual(@as(u32, kw.KW_EV_BREAKPOINT), ms[0].run(1000));
+    try t.expectEqual(@as(u32, kw.KW_EV_BREAKPOINT), ms[1].runRef(1000));
+    try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+    try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+}
+
+/// `n` runs of the code at 0x10000 with RBX and RSP = va on the JIT and the
+/// reference: the same end state each time. Returns the hand-backs but for the INT3's, a
+/// block of its own whose op is always handed back.
+fn spanRuns(ms: *[2]Machine, va: u64, n: usize) !u64 {
+    const was = if (jc.enabled) jitStats(&ms[0]).handbacks else 0;
+    for (0..n) |i| {
+        for (ms) |*m| {
+            m.regs.rip = 0x10000;
+            m.regs.gpr[state.RBX] = va;
+            m.regs.gpr[state.RSP] = va;
+            m.regs.gpr[state.RAX] = 6;
+            m.regs.gpr[state.RCX] = i;
+            m.regs.gpr[state.RDX] = @as(u32, @truncate(~i));
+        }
+        try expectEqRun(ms);
+    }
+    try t.expect(std.mem.eql(u8, ms[0].mem, ms[1].mem));
+    return if (jc.enabled) jitStats(&ms[0]).handbacks - was -| n else 0;
+}
+
+const span_rest = [_]u8{0x90} ** 40; // what the interpreter runs after a hand-back
+const span_progs = [_][]const u8{
+    // A cluster of a block: mov [rbx], ecx; mov [rbx+16], edx;
+    // mov esi, [rbx]; mov edi, [rbx+16]; ...; jmp the int3
+    &[_]u8{ 0x89, 0x0b, 0x89, 0x53, 0x10, 0x8b, 0x33, 0x8b, 0x7b, 0x10 } ++ span_rest ++ [_]u8{ 0xeb, 0x00, 0xcc },
+    // Stack slots: mov [rsp], ecx; mov [rsp+0x40], edx; mov esi, [rsp]; ...
+    &[_]u8{ 0x89, 0x0c, 0x24, 0x89, 0x54, 0x24, 0x40, 0x8b, 0x34, 0x24 } ++ span_rest ++ [_]u8{ 0xeb, 0x00, 0xcc },
+    // A self-loop's preheader: mov esi, [rbx]; mov edi, [rbx+16]; ...;
+    // add ebp, esi; dec eax; jnz the first mov; int3
+    &[_]u8{ 0x8b, 0x33, 0x8b, 0x7b, 0x10 } ++ span_rest ++ [_]u8{ 0x01, 0xf5, 0xff, 0xc8, 0x75, 0xcd, 0xcc },
+    // A loop of two blocks (a region's hoisted check): jmp the next
+    // instruction before the add
+    &[_]u8{ 0x8b, 0x33, 0x8b, 0x7b, 0x10 } ++ span_rest ++ [_]u8{ 0xeb, 0x00, 0x01, 0xf5, 0xff, 0xc8, 0x75, 0xcb, 0xcc },
+};
+/// Hand-backs that reach the limit (at most 64 instructions follow one), and
+/// more than it takes.
+const span_least = jc.span_insns_limit / 64;
+const span_enough = jc.span_insns_limit / span_rest.len;
+
+test "x64 jit: a block whose shared TLB check keeps crossing a page end is compiled again with a check for each access" {
+    for ([_]bool{ false, true }) |compat| for (span_progs, 0..) |bytes, prog| {
+        const key = 0x10000 | @as(u64, @intFromBool(compat)) << 63;
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.code(0x10000, bytes);
+            m.mapData(0x40000, 2, PTE_R | PTE_W);
+        }
+        errdefer std.debug.print("compat={} prog={}\n", .{ compat, prog });
+        // Within a page nothing is handed back once the TLB is filled.
+        _ = try spanRuns(&ms, 0x40100, 4);
+        const in_page = try spanRuns(&ms, 0x40100, 100);
+        // One access on each side of the page end, now and then: too few in
+        // any window, and nothing is compiled again.
+        const rare = if (jc.enabled) jitStats(&ms[0]).compiles else 0;
+        for (0..4) |_| {
+            _ = try spanRuns(&ms, 0x40ff0, span_least / 8);
+            for (&ms) |*m| m.cpu.icount += 1 << jc.fp_window_shift;
+        }
+        if (jc.enabled) {
+            try t.expectEqual(@as(u64, 0), in_page);
+            try t.expectEqual(rare, jitStats(&ms[0]).compiles);
+            try t.expect(!jc.narrowChecks(ms[0].cpu, key));
+        }
+        // On every pass: a bounded number of hand-backs, then none.
+        const crossing = try spanRuns(&ms, 0x40ff0, 2 * span_enough);
+        const compiles = if (jc.enabled) jitStats(&ms[0]).compiles else 0;
+        const after = try spanRuns(&ms, 0x40ff0, 200);
+        if (jc.enabled) {
+            errdefer std.debug.print("{} hand-backs, then {}\n", .{ crossing, after });
+            try t.expect(crossing >= span_least and crossing < 2 * span_enough);
+            try t.expect(jc.narrowChecks(ms[0].cpu, key));
+            try t.expect(!jc.narrowChecks(ms[0].cpu, key ^ 1 << 63));
+            try t.expectEqual(@as(u64, 0), after);
+        }
+        // An access that crosses the end itself is still handed back, and
+        // compiles nothing again.
+        const own = try spanRuns(&ms, 0x40ffe, 2 * span_enough);
+        if (jc.enabled) {
+            try t.expect(own >= 2 * span_enough);
+            try t.expectEqual(compiles, jitStats(&ms[0]).compiles);
+            try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+        }
+    };
+}
+
+test "x64 jit: accesses on both sides of a page end keep their faults with shared and with separate TLB checks" {
+    for ([_]bool{ false, true }) |compat| for (span_progs, 0..) |bytes, prog| {
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.code(0x10000, bytes);
+            m.mapData(0x40000, 2, PTE_R | PTE_W);
+            // The second page absent, the first absent, the second read-only.
+            _ = m.mapPage(0x42000, PTE_R | PTE_W);
+            _ = m.mapPage(0x45000, PTE_R | PTE_W);
+            _ = m.mapPage(0x46000, PTE_R | PTE_W);
+            _ = m.mapPage(0x47000, PTE_R);
+        }
+        for (0..2) |pass| {
+            errdefer std.debug.print("compat={} prog={} pass={}\n", .{ compat, prog, pass });
+            _ = try spanRuns(&ms, 0x40100, 4);
+            for ([_]u64{ 0x42ff0, 0x44ff0, 0x46ff0 }, 0..) |va, i| for (0..3) |_| {
+                for (&ms) |*m| {
+                    m.regs.rip = 0x10000;
+                    m.regs.gpr[state.RBX] = va;
+                    m.regs.gpr[state.RSP] = va;
+                    m.regs.gpr[state.RAX] = 6;
+                    m.regs.gpr[state.RCX] = 0x1111;
+                    m.regs.gpr[state.RDX] = 0x2222;
+                }
+                const a = ms[0].run(1000);
+                try expectEqMachines(&ms[0], &ms[1], a, ms[1].runRef(1000));
+                // (The loops only read.)
+                const faults = i != 2 or prog < 2;
+                try t.expectEqual(@as(u32, if (faults) kw.KW_EV_FAULT else kw.KW_EV_BREAKPOINT), a);
+                if (faults) {
+                    const at = if (i == 1) va else va + @as(u64, if (prog == 1) 0x40 else 16);
+                    try t.expectEqual(at, ms[0].cpu.ev.addr);
+                }
+            };
+            if (pass == 0) _ = try spanRuns(&ms, 0x40ff0, 2 * span_enough);
+            if (jc.enabled) try t.expect(jc.narrowChecks(ms[0].cpu, 0x10000 | @as(u64, @intFromBool(compat)) << 63));
+        }
+    };
+}
+
+test "x64 jit: a store of a page-crossing cluster into its own block takes effect with shared and with separate TLB checks" {
+    // At 0x11010: mov [rbx], ecx; mov [rbx+0x60], edx (0x11050: the opcode
+    // and three immediate bytes of the mov ecx, imm32 below); nops up to
+    // there; mov ecx, imm32; int3.
+    const bytes = [_]u8{ 0x89, 0x0b, 0x89, 0x53, 0x60 } ++ [_]u8{0x90} ** 59 ++ [_]u8{ 0xb9, 1, 2, 3, 4, 0xcc };
+    for ([_]bool{ false, true }) |compat| {
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.code(0x11010, &bytes);
+            _ = m.mapPage(0x10000, PTE_R | PTE_W);
+            _ = m.mapPage(0x11000, PTE_R | PTE_W);
+        }
+        for (0..3 * span_enough) |i| {
+            errdefer std.debug.print("compat={} run={}\n", .{ compat, i });
+            // The same bytes three times in four.
+            const imm: u32 = @truncate(i / 4);
+            for (&ms) |*m| {
+                m.regs.rip = 0x11010;
+                m.regs.gpr[state.RBX] = 0x10ff0;
+                m.regs.gpr[state.RCX] = i;
+                m.regs.gpr[state.RDX] = 0xb9 | imm << 8;
+            }
+            try expectEqRun(&ms);
+            try t.expectEqual(@as(u64, 0x0400_0000 | (imm & 0xff_ffff)), ms[0].regs.gpr[state.RCX]);
+        }
+        try t.expect(std.mem.eql(u8, ms[0].mem, ms[1].mem));
+        if (jc.enabled) try t.expectEqual(@as(u64, 0), jitStats(&ms[0]).fails);
+    }
+}
+
 test "x64 jit: locked read-modify-writes and exchanges match the reference" {
     const O = @import("../ops.zig");
     const both = [_][]const u8{

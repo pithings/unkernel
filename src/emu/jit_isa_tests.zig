@@ -554,3 +554,44 @@ test "a64 jit: the shared x86 page table under CPUs that run, write and drop x86
     for (cpus) |c| c.resetCache();
     try t.expectEqual(base, kwemu.x64SharedRefs());
 }
+
+test "a64 jit: an x86 module noted to be compiled again waits for x86 to run" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var m = try mach.Machine.init(t.allocator);
+    defer m.deinit();
+    const words: [64]u32 = @splat(0xd503201f);
+    m.code(0x10000, &words);
+    // mov [rbx], ecx; mov [rbx+16], edx; 40 nops; jmp next; int3
+    m.code(0x11000, &words);
+    @memcpy(m.at(0x11000)[0..48], &[_]u8{ 0x89, 0x0b, 0x89, 0x53, 0x10 } ++ [_]u8{0x90} ** 40 ++ [_]u8{ 0xeb, 0x00, 0xcc });
+    m.at(0x10000)[0..4].* = @bitCast(@as(u32, mach.svc0));
+    m.mapData(0x40000, 2);
+    const st = &m.cpu.priv.jit;
+    var xr: XRegs = .{};
+    var runs: usize = 0;
+    while (st.x86_again == 0) : (runs += 1) {
+        try t.expect(runs < jc.span_insns_limit);
+        xr.rip = 0x11000;
+        xr.gpr[3] = 0x40ff0; // the accesses lie on both sides of a page end
+        m.cpu.budget = 100;
+        _ = xrun.run(m.cpu, &xr);
+    }
+    try t.expect(jc.narrowChecks(m.cpu, 0x11000));
+    const slot = st.x86_again - 1;
+    const owner = jc.pool(m.cpu)[slot].owner;
+    // An A64 task's turn leaves the module and the note alone.
+    m.regs.pc = 0x10000;
+    _ = m.run(100);
+    try t.expectEqual(slot + 1, st.x86_again);
+    try t.expectEqual(owner, jc.pool(m.cpu)[slot].owner);
+    const was = .{ st.compiles, st.handbacks };
+    for (0..8) |_| {
+        xr.rip = 0x11000;
+        m.cpu.budget = 100;
+        _ = xrun.run(m.cpu, &xr);
+    }
+    try t.expectEqual(@as(u32, 0), st.x86_again);
+    try t.expectEqual(was[0] + 1, st.compiles);
+    try t.expectEqual(was[1] + 8, st.handbacks); // the INT3, each run
+    try expectRegionIsas(m.cpu);
+}

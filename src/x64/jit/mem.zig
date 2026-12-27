@@ -56,6 +56,9 @@ pub const Ext = struct {
     n_pre: u8 = 0,
     /// Bit m: region member m is on a cycle of the region's branches.
     rg_in_loop: u16 = 0,
+    /// Bit m: member m (0: a module's only block) shares no TLB check over
+    /// more than one access's bytes (`jc.spanHandBack`).
+    narrow: u16 = 0,
     /// The registers of the region's slots.
     rg_bases: u16 = 0,
     tmp: Tmp = undefined,
@@ -164,7 +167,7 @@ fn accessAt(e: *Emit, a: ?Op, stack: i64, at: At, segment: u8, size: u64, writin
                 }
             } else e.k64(@bitCast(h.off));
             e.set(cm.l_va);
-            e.tlbCheck(at.k, at.pc, if (p.write) jc.tlb_w_off else jc.tlb_r_off, @as(u64, h.span) + 1);
+            sharedCheck(e, at.k, at.pc, p.write, h.base == 16, h.span);
             if (e.mem32) e.op(W.i64_ext_u);
             e.tee(cm.l_tlb + p.slot);
             e.addr();
@@ -202,6 +205,30 @@ fn accessAt(e: *Emit, a: ?Op, stack: i64, at: At, segment: u8, size: u64, writin
     }
 }
 
+/// The TLB check of `span` + 1 bytes at l_va that several accesses share. A
+/// miss because they cross a page end is flagged (`jc.spanHandBack`), but
+/// in a constant page and in a narrow member it cannot be the sharing's.
+fn sharedCheck(e: *Emit, k: usize, pc: u64, write: bool, page: bool, span: u16) void {
+    const tlb: u64 = if (write) jc.tlb_w_off else jc.tlb_r_off;
+    const n = @as(u64, span) + 1;
+    if (page or narrow(e)) e.tlbCheck(k, pc, tlb, n) else e.tlbCheckSpan(k, pc, tlb, n);
+}
+
+/// Before anything of a module is emitted.
+pub fn beginModule(e: *Emit, cpu: *kwemu.Cpu, b: *const kwemu.Block, rg: ?*const jc.Region) void {
+    e.x.mem.narrow = 0;
+    for (0..if (rg) |r| r.n else 1) |m| {
+        const pc = if (rg) |r| r.block(m).pc else b.pc;
+        if (jc.narrowChecks(cpu, pc)) e.x.mem.narrow |= @as(u16, 1) << @intCast(m);
+    }
+}
+
+/// Whether the member being emitted is compiled without span checks.
+fn narrow(e: *const Emit) bool {
+    const m: u4 = if (e.rg) |rg| @intCast(rg.cur) else 0;
+    return e.x.mem.narrow >> m & 1 != 0;
+}
+
 /// jitcore's l_g: bits 0..15 the members checked in this run of a region's
 /// function, 16 + s the region hoist slot s checked (`beginRegion`).
 const l_g: u32 = cm.l_region + 3;
@@ -236,7 +263,7 @@ fn hoistCheck(e: *Emit, s: u8, k: usize, pc: u64) void {
         }
     } else e.k64(@bitCast(h.off));
     e.set(cm.l_va);
-    e.tlbCheck(k, pc, if (h.write) jc.tlb_w_off else jc.tlb_r_off, @as(u64, h.span) + 1);
+    sharedCheck(e, k, pc, h.write, h.base == 16, h.span);
     if (e.mem32) e.op(W.i64_ext_u);
     e.set(cm.l_hoist + s);
 }
@@ -1403,8 +1430,14 @@ fn storeOp(size: u64) u8 {
 // marks or the segment and AC state while the function runs; an interrupt
 // or another CPU's code publication stops it at the next poll, and the next
 // run checks again. In compatibility mode the preheader also makes the
-// segment and AC tests of the loop's accesses (seg_known, ac_known). A
-// range that crosses a page end misses on every pass.
+// segment and AC tests of the loop's accesses (seg_known, ac_known).
+//
+// A shared range that crosses a page end misses on every pass, also when
+// each access alone would hit. A block where that keeps happening is marked
+// (`sharedCheck`, `jc.spanHandBack`) and its module compiled again: its
+// checks then cover one access's bytes each (accesses within another's bytes
+// still share it), it uses no region slot, and its preheader keeps only
+// ranges of single accesses before the first side exit.
 
 const max_plan_ops = 64;
 const max_clusters = 16;
@@ -1628,7 +1661,8 @@ pub fn planMember(e: *Emit, o: []const Op, b: *const kwemu.Block) void {
     ext.planned = true;
     ext.plan = @splat(.{});
     const n = @min(o.len, max_plan_ops);
-    const in_rg_loop = if (e.rg) |rg| ext.n_rg != 0 and ext.rg_in_loop & (@as(u16, 1) << @intCast(rg.cur)) != 0 else false;
+    const own = narrow(e);
+    const in_rg_loop = if (own) false else if (e.rg) |rg| ext.n_rg != 0 and ext.rg_in_loop & (@as(u16, 1) << @intCast(rg.cur)) != 0 else false;
     if (n < 2 and ext.n_pre == 0 and !in_rg_loop) return;
     var rg_seen: u8 = 0;
     const compat = jit.branch.isCompatBlock(b);
@@ -1701,6 +1735,7 @@ pub fn planMember(e: *Emit, o: []const Op, b: *const kwemu.Block) void {
                 const end = nd.eff_off + @as(i64, nd.size) - 1;
                 const lo = @min(c.min_off, nd.eff_off);
                 const hi = @max(c.max_off, end);
+                if (own and (lo != c.min_off or hi != c.max_off)) continue;
                 if (nd.seg == c.seg) {
                     if (hi - lo > max_span_seg) continue;
                 } else if (!(nd.eff_off >= c.min_off and end <= c.max_off)) {
@@ -1867,8 +1902,9 @@ fn rangeOf(syms: *const [16]Sym, d: Desc, compat: bool) ?struct { base: u8, off:
 
 /// Add access d to the candidate ranges (constant pages whole, register
 /// ranges up to max_span_hoist bytes). `join_write`: a read may share a
-/// write range, and a read range becomes one for a write.
-fn addCand(c: []Hoist, n: *usize, base: u8, off: i64, size: u8, write: bool, join_write: bool) void {
+/// write range, and a read range becomes one for a write. `own`: a range
+/// takes no access that would make it longer.
+fn addCand(c: []Hoist, n: *usize, base: u8, off: i64, size: u8, write: bool, join_write: bool, own: bool) void {
     const page = base == 16;
     const lo0 = if (page) off & ~@as(i64, 0xfff) else off;
     const hi0 = if (page) lo0 + 0xfff else off + @as(i64, size) - 1;
@@ -1878,6 +1914,7 @@ fn addCand(c: []Hoist, n: *usize, base: u8, off: i64, size: u8, write: bool, joi
         const lo = @min(h.off, lo0);
         const hi = @max(h.off + @as(i64, h.span), hi0);
         if (hi - lo > (if (page) 0xfff else max_span_hoist)) continue;
+        if (own and (lo != h.off or hi != h.off + @as(i64, h.span))) continue;
         h.off = lo;
         h.span = @intCast(hi - lo);
         h.write = h.write or write;
@@ -1910,6 +1947,7 @@ fn pick(ext: *Ext, c: []Hoist, first: usize, max: usize) u8 {
 pub fn loopPreheader(e: *Emit, b: *const kwemu.Block, o: []const Op) void {
     const ext = &e.x.mem;
     ext.n_pre = 0;
+    const own = narrow(e);
     const compat = jit.branch.isCompatBlock(b);
     e.x.is_compat = compat;
     var written: u16 = 0;
@@ -1931,8 +1969,8 @@ pub fn loopPreheader(e: *Emit, b: *const kwemu.Block, o: []const Op) void {
         if (descOf(op, pc, compat)) |d| {
             if (rangeOf(syms, d, compat)) |r| {
                 const invariant = r.base == 16 or written & cm.xbit(r.base) == 0;
-                if (invariant and side <= @intFromBool(!d.write)) {
-                    addCand(&t.cands, &n_cand, r.base, r.off, d.size, d.write, true);
+                if (invariant and side <= @intFromBool(!d.write and !own)) {
+                    addCand(&t.cands, &n_cand, r.base, r.off, d.size, d.write, true, own);
                     if (d.size > 1) wide = true;
                     segs |= if (memorySegment(op) == 3) seg_ss else seg_ds;
                 }
@@ -2008,7 +2046,7 @@ pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, use: Use) vo
     const syms = &t.syms;
     var n_cand: usize = 0;
     for (0..n_m) |m| {
-        if (in_loop & (@as(u16, 1) << @intCast(m)) == 0) continue;
+        if ((in_loop & ~ext.narrow) & (@as(u16, 1) << @intCast(m)) == 0) continue;
         const b = rg.block(m);
         const all = jit.ops(cpu, b);
         for (0..16) |r| syms[r] = .{ .kind = .reg_off, .root = @intCast(r), .off = 0 };
@@ -2020,7 +2058,7 @@ pub fn beginRegion(e: *Emit, cpu: *kwemu.Cpu, rg: *const jc.Region, use: Use) vo
             if (descOf(op, pc, compat)) |d| {
                 if (rangeOf(syms, d, compat)) |r| {
                     if (r.base == 16 or written & cm.xbit(r.base) == 0)
-                        addCand(&t.cands, &n_cand, r.base, r.off, d.size, d.write, false);
+                        addCand(&t.cands, &n_cand, r.base, r.off, d.size, d.write, false, false);
                 }
             }
             stepSym(syms, op, compat, &next_id);

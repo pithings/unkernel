@@ -447,7 +447,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                 // reverse (both may hand op 0 back).
                 const fp_fail = jc.fpHandBack(cpu, xs, blk, cpu.icount +% (start - left));
                 jc.ivHandBack(cpu, xs, blk, jc.missedOp(cpu, code), fp_fail);
-                jc.spanHandBack(cpu, xs, blk, code, cpu.icount +% (start - left));
+                jc.spanHandBack(cpu, xs, blk, code, cpu.icount +% (start - left), false);
                 o = first + code;
                 cap = 0;
                 if (kwemu.stats_on) {

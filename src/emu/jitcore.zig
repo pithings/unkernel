@@ -447,6 +447,9 @@ pub const State = if (enabled) extern struct {
     /// Set by a hand-back that names an earlier op than the one whose check
     /// failed (`Emit.handBack`): that op + 1. `missedOp` clears it.
     miss_op: u32,
+    /// `fp_again` for the x86 front end's modules (`spanHandBack` only): the
+    /// tasks of the two take turns on a CPU, and each compiles its own.
+    x86_again: u32,
     buf: [buf_size]u8,
 } else extern struct {};
 
@@ -1179,9 +1182,11 @@ pub fn ivHandBack(cpu: *Cpu, s: u32, b: *const Block, code: u32, fp: bool) void 
 /// instructions retired so far: after a span check across a page end
 /// (`span_flag`) the instructions left to the interpreter count against the
 /// module; at `span_insns_limit` b keeps no span checks and the module is
-/// compiled again at the start of the next `run` (`fpRelevel`).
-pub fn spanHandBack(cpu: *Cpu, s: u32, b: *const Block, code: u32, insns: u64) void {
+/// compiled again at the start of the next `run` of its front end
+/// (`fpRelevel`; `x86`: which).
+pub fn spanHandBack(cpu: *Cpu, s: u32, b: *const Block, code: u32, insns: u64, comptime x86: bool) void {
     const st = &cpu.priv.jit;
+    const again = if (x86) &st.x86_again else &st.fp_again;
     if (st.span_flag == 0) return;
     st.span_flag = 0;
     const p = &pool(cpu)[s];
@@ -1192,13 +1197,13 @@ pub fn spanHandBack(cpu: *Cpu, s: u32, b: *const Block, code: u32, insns: u64) v
         p.span_since = t;
     }
     p.span_insns +|= @intCast(b.ninsn -| code);
-    if (p.span_insns < span_insns_limit or st.fp_again != 0) return;
+    if (p.span_insns < span_insns_limit or again.* != 0) return;
     const e = fpMark(cpu, b.pc, insns) orelse {
         p.span_insns = 0;
         return;
     };
     e.narrow = 1;
-    st.fp_again = s + 1;
+    again.* = s + 1;
 }
 
 /// Whether the block at pc is compiled without span checks.
@@ -2982,14 +2987,19 @@ pub fn Jit(comptime I: type) type {
         /// blocks would run interpreted until each is hot again and then
         /// gather into other, often smaller, regions.
         pub inline fn fpRelevel(cpu: *Cpu) void {
-            if (cpu.priv.jit.fp_again != 0) fpRelevelSlot(cpu);
+            if (relevelSlot(cpu).* != 0) fpRelevelSlot(cpu);
+        }
+
+        inline fn relevelSlot(cpu: *Cpu) *u32 {
+            return if (x86_blocks) &cpu.priv.jit.x86_again else &cpu.priv.jit.fp_again;
         }
 
         noinline fn fpRelevelSlot(cpu: *Cpu) void {
             @branchHint(.cold);
             const st = &cpu.priv.jit;
-            const s = st.fp_again - 1;
-            st.fp_again = 0;
+            const again = relevelSlot(cpu);
+            const s = again.* - 1;
+            again.* = 0;
             if (s >= cpu.priv.lay.npool) return; // (the pool never shrinks)
             const p = &pool(cpu)[s];
             if (p.owner == 0) return;
@@ -2999,7 +3009,7 @@ pub fn Jit(comptime I: type) type {
             const narrow = p.span_insns >= span_insns_limit;
             // (A module that could not be raised is still lowered.)
             if (!lower and !narrow and p.fp_up == fp_no_raise) return;
-            var level = I.fpStateLevel(cpu);
+            var level = if (@hasDecl(I, "fpStateLevel")) I.fpStateLevel(cpu) else old;
             var hold: u32 = 0;
             var rg: Region = .{ .cpu = cpu };
             for (p.members, p.member_op) |m, o| {

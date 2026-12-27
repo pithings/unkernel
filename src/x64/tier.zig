@@ -399,6 +399,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
     cpu.priv.x64.debug_changed = false;
     const irq = cpu.irq_pending;
     if (irq) |p| if (p.* != 0 and regs.interrupt_shadow == 0) return stopEvent(cpu, .interrupt, .entry, 0);
+    if (jc.enabled) jit.C.fpRelevel(cpu);
     const x: [*]u64 = @ptrCast(&regs.gpr);
     const h = &cpu.priv.hart;
     const s: c.St = .{ .r = regs, .h = h, .m = cpu };
@@ -519,6 +520,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                     continue;
                 }
                 jc.handedBack(cpu);
+                jc.spanHandBack(cpu, xs, blk, code, cpu.icount +% (start - left), true);
                 o = first_op + code;
                 cap = 0;
             } else if (blk.jx.st != jc.never) {

@@ -782,6 +782,10 @@ pub fn storePc(e: *Emit) void {
 pub const selfLoop = branch.selfLoop;
 pub const loopPreheader = mem.loopPreheader;
 
+pub fn beginModule(e: *Emit, cpu: *Cpu, b: *const Block, rg: ?*const jc.Region) void {
+    mem.beginModule(e, cpu, b, rg);
+}
+
 pub fn beginRegion(e: *Emit, cpu: *Cpu, rg: *const jc.Region, use: Use) void {
     mem.beginRegion(e, cpu, rg, use);
 }
