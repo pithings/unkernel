@@ -3497,6 +3497,69 @@ test "a64 jit: scalar fused FMADD at FP level 1: overflow, underflow, inexact ze
     }
 }
 
+test "a64 jit: scalar fused FMADD/FMSUB/FNMADD/FNMSUB with FPSR.IXC clear handles exact results inline" {
+    const Case = struct { n: f64, m: f64, a: f64, exact: bool };
+    const cases = [_]Case{
+        .{ .n = 0.25, .m = 0.5, .a = 1.0, .exact = true },
+        .{ .n = -3.75, .m = 2.5, .a = -0.125, .exact = true },
+        .{ .n = 0.0, .m = 7.0, .a = 1.5, .exact = true },
+        .{ .n = 1.0, .m = 1.0, .a = 1e-17, .exact = false }, // inexact sum
+        .{ .n = 0.1, .m = 0.2, .a = 0.0, .exact = false }, // inexact product
+        .{ .n = 1e-200, .m = 1e-200, .a = 1.0, .exact = false }, // tiny underflow product + 1.0 (inexact!)
+        .{ .n = 0x1p-960, .m = 0x1p-60, .a = 0.0, .exact = false }, // near-underflow product
+        .{ .n = 1e308, .m = 2.0, .a = -1e308, .exact = false }, // product overflows even if fma finite
+    };
+    const words_d = [_]u32{
+        0x1f42_0c20, // fmadd d0, d1, d2, d3
+        0x1f42_8c20, // fmsub d0, d1, d2, d3
+        0x1f62_0c20, // fnmadd d0, d1, d2, d3
+        0x1f62_8c20, // fnmsub d0, d1, d2, d3
+    };
+    const words_s = [_]u32{
+        0x1f02_0c20, // fmadd s0, s1, s2, s3
+        0x1f02_8c20, // fmsub s0, s1, s2, s3
+        0x1f22_0c20, // fnmadd s0, s1, s2, s3
+        0x1f22_8c20, // fnmsub s0, s1, s2, s3
+    };
+    for ([_]bool{ true, false }) |dbl| {
+        const ws = if (dbl) words_d else words_s;
+        for (ws) |w| {
+            var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+            defer for (&ms) |*m| m.deinit();
+            for (&ms) |*m| {
+                m.code(0x10000, &.{ w, svc });
+                if (jc.enabled) m.cpu.priv.jit.threshold = 1;
+            }
+            // Compile at FP level 0 (FPSR == 0)
+            for (&ms) |*m| {
+                m.regs = .{};
+                m.regs.pc = 0x10000;
+                m.regs.v[1] = if (dbl) @as(u64, @bitCast(@as(f64, 0.5))) else @as(u32, @bitCast(@as(f32, 0.5)));
+                m.regs.v[2] = if (dbl) @as(u64, @bitCast(@as(f64, 2.0))) else @as(u32, @bitCast(@as(f32, 2.0)));
+                m.regs.v[3] = if (dbl) @as(u64, @bitCast(@as(f64, 1.0))) else @as(u32, @bitCast(@as(f32, 1.0)));
+            }
+            try t.expectEqual(ms[1].runRef(10), ms[0].run(10));
+            try t.expectEqual(ms[1].runRef(10), ms[0].run(10));
+            for (cases) |x| {
+                if (!dbl and (@abs(x.n) > 1e30 or (@abs(x.n) < 1e-35 and x.n != 0))) continue;
+                const before_gen = if (kwemu.stats_on) ms[0].cpu.priv.stats.generic_ops else 0;
+                for (&ms) |*m| {
+                    m.regs = .{};
+                    m.regs.pc = 0x10000;
+                    m.regs.v[1] = if (dbl) @as(u64, @bitCast(x.n)) else @as(u32, @bitCast(@as(f32, @floatCast(x.n))));
+                    m.regs.v[2] = if (dbl) @as(u64, @bitCast(x.m)) else @as(u32, @bitCast(@as(f32, @floatCast(x.m))));
+                    m.regs.v[3] = if (dbl) @as(u64, @bitCast(x.a)) else @as(u32, @bitCast(@as(f32, @floatCast(x.a))));
+                }
+                try t.expectEqual(ms[1].runRef(10), ms[0].run(10));
+                try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+                if (jc.enabled and jc.simd_ok and jc.fma_ok and kwemu.stats_on and x.exact) {
+                    try t.expectEqual(before_gen, ms[0].cpu.priv.stats.generic_ops);
+                }
+            }
+        }
+    }
+}
+
 test "a64 jit: scalar FADD, FSUB and FSQRT at FP level 1 hand back only what is not finite" {
     const Case = struct { n: f64, m: f64, word: u32, handback: bool };
     const add_d = 0x1e62_2820; // fadd d0, d1, d2

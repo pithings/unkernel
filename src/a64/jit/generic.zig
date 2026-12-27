@@ -872,6 +872,22 @@ fn inRangeOrZero(e: *Emit, l: u32, dbl: bool) void {
     e.op(W.i32_or);
 }
 
+/// Push the i32 "float bits in local l have biased exponent in [60, 2043]
+/// (double) or [30, 251] (single)", where both TwoProd's FMA error and
+/// Knuth TwoSum are overflow- and underflow-free.
+fn fmaExactRange(e: *Emit, l: u32, dbl: bool) void {
+    const top: u6 = if (dbl) 53 else 56;
+    const lo: u64 = if (dbl) 60 else 30;
+    const hi: u64 = if (dbl) 2043 else 251;
+    e.get(l);
+    e.k64(if (dbl) 1 else 33);
+    e.op(W.i64_shl);
+    e.k64(lo << top);
+    e.op(W.i64_sub);
+    e.k64((hi - lo + 1) << top);
+    e.op(W.i64_lt_u);
+}
+
 /// Push the i32 "double l has biased exponent in 580..1460" (safe for Dekker TwoProd + Knuth TwoSum).
 fn fmaRangeD(e: *Emit, l: u32) void {
     e.get(l);
@@ -1774,9 +1790,15 @@ fn fmaFused(e: *Emit, f: Fast, at: At) void {
         cm.setScalar(e, vlo(f.d));
     }
     e.op(W.@"else");
-    // t1 = "an exact zero", the operands looked at only for a zero result
+    // t1 = "exact result with no flag (exact zero, or exact non-zero with
+    // FPSR.IXC clear)": FPCR fast and FZ clear is required for both.
     e.k64(0);
     e.set(t1);
+    e.get(t7);
+    e.k64(@as(u32, @bitCast(fpcr_fast_mask)) | c.FPCR_FZ);
+    e.op(W.i64_and);
+    e.op(W.i64_eqz);
+    e.open(W.@"if", W.void_t);
     isZero(e, t0, dbl);
     e.open(W.@"if", W.void_t);
     const ln = srcLocal(e, vlo(f.n), cm.l_t + 4);
@@ -1792,14 +1814,78 @@ fn fmaFused(e: *Emit, f: Fast, at: At) void {
     // and never rounds to zero, so a zero result is the exact one.
     fineProduct(e, ln, lm, dbl);
     e.op(W.i32_or);
-    // FPCR allows the fast path and FZ is clear.
-    e.get(t7);
-    e.k64(@as(u32, @bitCast(fpcr_fast_mask)) | c.FPCR_FZ);
-    e.op(W.i64_and);
-    e.op(W.i64_eqz);
-    e.op(W.i32_and);
     e.op(W.i64_ext_u);
     e.set(t1);
+    e.op(W.@"else");
+    // Exact non-zero FMA with FPSR.IXC clear: prove p = fl(±Vn * Vm) is exact
+    // via fused FMA error (p_err = ±Vn * Vm - p == 0) and ±Va + p is exact via
+    // Knuth TwoSum (s_err == 0), both in the overflow/underflow-free range.
+    inRange(e, t0, dbl);
+    e.open(W.@"if", W.void_t);
+    const u = cm.l_u;
+    const t3 = cm.l_t + 3;
+    const en = srcLocal(e, vlo(f.n), cm.l_t + 4);
+    const em = srcLocal(e, vlo(f.m), cm.l_t + 5);
+    const ea = srcLocal(e, vlo(f.a), cm.l_t + 6);
+    // u = p = fl((neg_p ? -Vn : Vn) * Vm), u + 1 = p_err = (±Vn * Vm) - p
+    cm.getV(e, f.n);
+    cm.getV(e, f.m);
+    e.vop(if (dbl) cm.S.f64x2_mul else cm.S.f32x4_mul);
+    if (neg_p) e.vop(if (dbl) cm.S.f64x2_neg else cm.S.f32x4_neg);
+    e.tee(cm.l_q + 1);
+    if (dbl) {
+        e.vlane(cm.S.i64x2_extract_lane, 0);
+    } else {
+        e.vlane(cm.S.i32x4_extract_lane, 0);
+        e.op(W.i64_ext_u);
+    }
+    e.set(u);
+    cm.getV(e, f.n);
+    cm.getV(e, f.m);
+    e.get(cm.l_q + 1);
+    e.vop(if (dbl) cm.S.f64x2_neg else cm.S.f32x4_neg);
+    e.vop(if (dbl)
+        (if (neg_p) cm.S.f64x2_relaxed_nmadd else cm.S.f64x2_relaxed_madd)
+    else if (neg_p) cm.S.f32x4_relaxed_nmadd else cm.S.f32x4_relaxed_madd);
+    if (dbl) {
+        e.vlane(cm.S.i64x2_extract_lane, 0);
+    } else {
+        e.vlane(cm.S.i32x4_extract_lane, 0);
+        e.op(W.i64_ext_u);
+    }
+    e.set(u + 1);
+    const z_loc: u32 = if (neg_a) blk: {
+        e.get(ea);
+        e.k64(if (dbl) @as(u64, 1) << 63 else @as(u64, 1) << 31);
+        e.op(W.i64_xor);
+        e.set(u + 2);
+        break :blk u + 2;
+    } else ea;
+    inRangeOrZero(e, en, dbl);
+    inRangeOrZero(e, em, dbl);
+    e.op(W.i32_and);
+    fmaExactRange(e, u, dbl);
+    isZero(e, u, dbl);
+    isZero(e, en, dbl);
+    isZero(e, em, dbl);
+    e.op(W.i32_or);
+    e.op(W.i32_and);
+    e.op(W.i32_or);
+    e.op(W.i32_and);
+    fmaExactRange(e, z_loc, dbl);
+    isZero(e, z_loc, dbl);
+    e.op(W.i32_or);
+    e.op(W.i32_and);
+    isZero(e, u + 1, dbl);
+    e.op(W.i32_and);
+    e.open(W.@"if", W.void_t);
+    twoSum(e, dbl, u, z_loc, u + 3, u + 4, t3);
+    isZero(e, u + 4, dbl);
+    e.op(W.i64_ext_u);
+    e.set(t1);
+    e.close();
+    e.close();
+    e.close();
     e.close();
     e.get(t1);
     e.op(W.i32_wrap);
