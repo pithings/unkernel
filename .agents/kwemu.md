@@ -472,14 +472,14 @@ region left from.
   another module's block in that block's `hits` (emitted only in modules
   that can still grow), and the exit that reaches the threshold returns
   to `run`, whose `noteExit` (with `cur_slot`) grows the region.
-  Both front ends use the same
-  chaining path: the transfer cache is keyed by the ISA's full block key,
-  an x86 block's with bit 62 flipped (`xfer_x86`, a key no A64 branch
-  target and no A64 block pc can equal), so both ISAs' blocks of one pc
-  never take each other's entry, though the kernel runs one ISA per
-  address space and every `kw_set_pgd` clears the cache. Checked-entry stops return
-  to the dispatcher; x86 also returns when a generic instruction changes
-  debug state or leaves an interrupt shadow.
+  Both front ends use the same chaining path: the transfer cache is
+  keyed by the ISA's full block key, an x86 block's with bit 62 flipped
+  (`xfer_x86`, a key no A64 branch target and no A64 block pc can equal),
+  so both ISAs' blocks of one pc never take each other's entry, though
+  the kernel runs one ISA per address space and every `kw_set_pgd` clears
+  the cache. Checked-entry stops return to the dispatcher; x86 also
+  returns when a generic instruction changes debug state or leaves an
+  interrupt shadow.
 - **Module format v2** (caps bit 8, `emitRegionV2`, off by default). A
   region's members are split into clusters, the strongly connected
   components of their branches (`I.clusterEdges`), and each cluster is a

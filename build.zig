@@ -375,15 +375,16 @@ pub fn build(b: *std.Build) void {
         unit_x64_wasm_nosimd.addArgs(&.{ "--name", "x64-nosimd" });
         unit_x64_wasm_nosimd.setEnvironmentVariable("KWEMU_JIT_SIMD", "0");
         unit_x64_wasm_nosimd.has_side_effects = true;
-        for ([_][]const u8{ "chain", "v2", "v2-notail" }) |format| {
+        for ([_][]const u8{ "chain", "loop", "v2", "v2-notail" }) |format| {
             for ([_]bool{ true, false }) |simd| {
                 const run = b.addSystemCommand(&.{"node"});
                 run.addFileArg(b.path("test/kwemu-unit-wasm.mjs"));
                 run.addFileArg(unit_x64_wasm.getEmittedBin());
                 run.addArgs(&.{ "--name", b.fmt("x64-{s}{s}", .{ format, if (simd) "" else "-nosimd" }) });
                 run.setEnvironmentVariable("KWEMU_JIT_CHAIN", "1");
-                if (!std.mem.eql(u8, format, "chain")) run.setEnvironmentVariable("KWEMU_JIT_V2", "1");
-                if (std.mem.eql(u8, format, "v2-notail")) run.setEnvironmentVariable("KWEMU_JIT_TAIL", "0");
+                const v2 = std.mem.startsWith(u8, format, "v2");
+                if (v2) run.setEnvironmentVariable("KWEMU_JIT_V2", "1");
+                if (std.mem.eql(u8, format, "loop") or std.mem.eql(u8, format, "v2-notail")) run.setEnvironmentVariable("KWEMU_JIT_TAIL", "0");
                 if (!simd) run.setEnvironmentVariable("KWEMU_JIT_SIMD", "0");
                 run.has_side_effects = true;
                 test_x64_units.dependOn(&run.step);
