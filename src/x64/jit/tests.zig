@@ -4582,6 +4582,44 @@ test "x64 jit: IRET and POPF load RF and TF before a warm block" {
     };
 }
 
+test "x64 jit: system calls are recognised by their exact bytes" {
+    const forms = [_][]const u8{
+        &.{ 0x0f, 0x05 },
+        &.{ 0xcd, 0x80 },
+        &.{ 0xcd, 0x81 },
+        &.{ 0x0f, 0x34 },
+        &.{ 0x0f, 0x07 },
+        &.{ 0x66, 0x0f, 0x05 },
+        &.{ 0x48, 0x0f, 0x05 },
+        &.{ 0xf3, 0x0f, 0x05 },
+        &.{ 0xf0, 0x0f, 0x05 },
+        &.{ 0x2e, 0xcd, 0x80 },
+        &.{ 0xf0, 0xcd, 0x80 },
+        &.{ 0x48, 0xcd, 0x80 },
+    };
+    for ([_]bool{ false, true }) |compat| for (forms) |form| for ([_]usize{ 0, 1, 3 }) |lead| for (0..4) |how| {
+        var ms: [2]Machine = .{ try Machine.init(t.allocator, compat), try Machine.init(t.allocator, compat) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            for (0..lead) |k| m.code(0x10000 + k * 3, &.{ 0x83, 0xc3, 0xff }); // add ebx, -1
+            m.code(0x10000 + lead * 3, form);
+            m.code(0x10000 + lead * 3 + form.len, &.{ 0x90, 0xcc });
+            m.setupStack(0x40000);
+        }
+        for (0..4) |_| {
+            for (&ms) |*m| {
+                m.regs.rip = 0x10000;
+                m.regs.gpr[state.RCX] = 0x1234;
+                m.regs.gpr[11] = 0x5678;
+                m.regs.rflags = 0xa47 | (if (how & 1 != 0) @as(u64, 0x10000) else 0);
+                m.regs.interrupt_shadow = how >> 1;
+            }
+            const a = ms[0].run(50);
+            try expectEqMachines(&ms[0], &ms[1], a, ms[1].runRef(50));
+        }
+    };
+}
+
 test "x64 jit: decoded INC, DEC and NEG leave the reference's flags" {
     const vals = [_]u64{ 0, 1, 0xf, 0x10, 0x7f, 0x80, 0xff, 0x7fff, 0x8000, 0xffff, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, 0xffff_ffff_ffff_ffff };
     for ([_]bool{ false, true }) |compat| for ([_]u8{ 0xc0, 0xc8, 0xd8 }) |rm| for ([_]bool{ false, true }) |memory| for ([_]u8{ 8, 16, 32, 64 }) |size| {

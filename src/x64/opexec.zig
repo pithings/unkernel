@@ -1683,6 +1683,18 @@ pub noinline fn execVecOp(r: *Regs, op: Op) void {
     }
 }
 
+/// The system call a generic op of `len` bytes at `raw` is, as c.syscall's
+/// kind: SYSCALL (64-bit mode) or INT 80h, without prefixes. Both tiers
+/// recognise them before unpacking the instruction.
+inline fn syscallKind(raw: [*]const u8, len: usize, is_compat: bool) ?u64 {
+    if (len != 2) return null;
+    return switch (std.mem.readInt(u16, raw[0..2], .big)) {
+        0x0f05 => if (is_compat) null else 0,
+        0xcd80 => 1,
+        else => null,
+    };
+}
+
 fn genericOp(s: c.St, o: [*]const Op, first_op: [*]const Op, raw_base: [*]const u8, vpage: u64, cap: u64) ?Result {
     const r = s.r;
     const cpu = s.m;
@@ -1691,6 +1703,16 @@ fn genericOp(s: c.St, o: [*]const Op, first_op: [*]const Op, raw_base: [*]const 
     const next_va = c.maskVa(r, cur_va +% o[0].len);
     // (an op that falls back here keeps other data in imm; its bytes follow the block's previous ones)
     const raw_at: usize = if (o[0].h == .generic) @intCast(o[0].imm & 0xfff) else o[0].off - first_op[0].off;
+    if (syscallKind(raw_base + raw_at, o[0].len, is_compat)) |kind| {
+        // ctrl.execSyscall and ctrl.execInt
+        if (kind == 0) {
+            r.gpr[c.RCX] = next_va;
+            r.gpr[11] = r.rflags;
+        }
+        r.rip = next_va;
+        _ = c.syscall(s, kind);
+        return .{ .next = .trap, .op = o, .left = cap };
+    }
     var insn: d.Insn = undefined;
     if (!(o[0].h == .generic and ops.unpackInto(o[0], raw_base + raw_at, &insn))) {
         var rr: RawReader = .{ .ptr = raw_base + raw_at, .len = o[0].len };
@@ -2407,6 +2429,7 @@ pub fn jitGeneric(regs_ptr: u64, cpu_ptr: u64, meta: u64, pc_va: u64) callconv(.
     if (first_op[k].h != .generic) {
         if (jitScalarFp(.{ .r = r, .h = &cpu.priv.hart, .m = cpu }, first_op[k], pc_va)) |res| return res;
     }
+    if (syscallKind(raw_base + raw_off, len, r.is_compat != 0) != null) return 1;
     var insn: d.Insn = undefined;
     if (!(first_op[k].h == .generic and ops.unpackInto(first_op[k], raw_base + raw_off, &insn))) {
         var rr: RawReader = .{ .ptr = raw_base + raw_off, .len = len };
