@@ -2120,7 +2120,7 @@ parts that are easy to get wrong.
   while a program runs (resources and contexts), which `Kernel.snapshot()`
   refuses at once, before the guest parks (a task waiting on the device
   might not park in time, and the reason would be lost).
-- Test: `node test/gpu/check.mjs` (testing.md).
+- Tests: `pnpm test:virtio-gpu`, `node test/gpu/check.mjs` (testing.md).
 
 ### virtio-gpu 3D (`js/core/gl-gpu.ts`)
 
