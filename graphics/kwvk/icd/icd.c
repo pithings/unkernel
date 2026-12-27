@@ -489,6 +489,7 @@ static void pd_init(struct kw_physical_device *pd, struct kw_reply *rep, int wgp
 	f->shaderSampledImageArrayDynamicIndexing = 1;
 	f->shaderUniformBufferArrayDynamicIndexing = 1;
 	f->shaderStorageBufferArrayDynamicIndexing = 1;
+	f->shaderStorageImageArrayDynamicIndexing = 1;
 	/* the host narrows vertex buffers and WGSL's accesses are in bounds */
 	f->robustBufferAccess = 1;
 	/* a pipeline variant per format of the bound view (Conn.storageVariant) */
