@@ -4614,19 +4614,20 @@ static int shm_memfd(size_t size)
 }
 
 /*
- * kwshm (drivers/misc/kwshm.c): /dev/kwshm exists only with a host device
- * (CLI --shm). With one: a 1 MiB memfd, half of it written (the rest are
- * holes, allocated by the export), exports as 256 pages with an id; an
- * unaligned offset, a range past the end and a pipe are refused (EINVAL);
- * while exported its pages are pinned, so F_SEAL_WRITE fails with EBUSY
- * (the extra references that also stop migration); after KWSHM_IOC_RELEASE
- * a second release is ENOENT, and a range export released by closing
- * /dev/kwshm no longer blocks the seal either.
+ * kwshm (drivers/misc/kwshm.c): /dev/kwshm (its minor from /proc/misc;
+ * chrdev_node) exists only with a host device (CLI --shm). With one: a
+ * 1 MiB memfd, half of it written (the rest are holes, allocated by the
+ * export), exports as 256 pages with an id; an unaligned offset, a range
+ * past the end and a pipe are refused (EINVAL); while exported its pages
+ * are pinned, so F_SEAL_WRITE fails with EBUSY (the extra references that
+ * also stop migration); after KWSHM_IOC_RELEASE a second release is ENOENT,
+ * and a range export released by closing /dev/kwshm no longer blocks the
+ * seal either.
  */
 static void shm_checks(void)
 {
-	const char *node = "/tmp/.kwtest-kwshm";
-	int minor = misc_minor("kwshm"), dev, fd, fd2, p[2] = { -1, -1 };
+	const char *node;
+	int minor = misc_minor("kwshm"), made = 0, dev, fd, fd2, p[2] = { -1, -1 };
 	struct kwshm_export e = { 0 }, bad = { 0 }, r = { 0 };
 	int rc, rc_unal, rc_past, rc_pipe, seal_busy, seal_after, rel2, seal_closed;
 	static char half[512 * 1024];
@@ -4635,8 +4636,16 @@ static void shm_checks(void)
 		CHECK(1, "kwshm: no host device (skipped; CLI --shm adds one)");
 		return;
 	}
-	dev = mknod(node, S_IFCHR | 0600, makedev(10, minor)) ? -1 : open(node, O_RDWR);
-	unlink(node);
+	node = chrdev_node("/dev/kwshm", "/tmp/.kwtest-kwshm", 10, minor, &made);
+	dev = node ? open(node, O_RDWR) : -1;
+	if (dev < 0) {
+		CHECK(0, "kwshm: open %s: %s", node ? node : "a device node", strerror(errno));
+		if (made)
+			unlink(node);
+		return;
+	}
+	if (made)
+		unlink(node);
 	fd = shm_memfd(1 << 20);
 	memset(half, 0x5a, sizeof(half));
 	if (fd >= 0)
@@ -4670,7 +4679,7 @@ static void shm_checks(void)
 	close(dev);
 	seal_closed = fcntl(fd2, F_ADD_SEALS, F_SEAL_WRITE) ? errno : 0;
 	close(fd2);
-	CHECK(dev >= 0 && !rc && e.id > 0 && e.size == 1 << 20 && e.pages == 256 && rc_unal == EINVAL &&
+	CHECK(!rc && e.id > 0 && e.size == 1 << 20 && e.pages == 256 && rc_unal == EINVAL &&
 	      rc_past == EINVAL && rc_pipe == EINVAL && seal_busy == EBUSY && rel2 == ENOENT && !seal_after &&
 	      r.size == 10000 && r.pages == 3 && !seal_closed,
 	      "kwshm: export id %u, %llu bytes in %u pages (%s); refused: unaligned %s, past the end %s, a pipe %s; "
