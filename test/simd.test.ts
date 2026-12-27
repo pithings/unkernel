@@ -3,7 +3,8 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // The SDK's Wasm SIMD module (js/core/simd.ts): it loads, each export agrees
 // with a plain loop, and the embedded bytes are the build of simd.zig. The
-// callers' own paths are covered by test:block, test:net and test:display.
+// callers' own paths are covered by test:block, test:net, test:display and
+// test:virtio-gpu.
 //
 //   node --test test/simd.test.ts
 import assert from "node:assert/strict";

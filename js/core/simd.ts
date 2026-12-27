@@ -3,9 +3,9 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 
 // The SDK's Wasm SIMD helpers: one small module for the zero-block scan
-// (zero-scan.ts), XRGB8888/ARGB8888 to RGBA conversion (display.ts) and checksum
-// sums (net-checksum.ts). Generated from simd.zig with Zig 0.16.0, from the
-// repository root:
+// (zero-scan.ts), XRGB8888/ARGB8888 to RGBA conversion (display.ts, and the
+// reverse in graphics/js/virtio-gpu.ts) and checksum sums (net-checksum.ts). Generated
+// from simd.zig with Zig 0.16.0, from the repository root:
 // zig build-exe js/core/simd.zig -target wasm32-freestanding -mcpu=mvp+simd128 \
 //   -O ReleaseFast -fno-entry -fstrip -rdynamic --stack 0 --global-base=16 \
 //   --initial-memory=131072 --max-memory=131072 -femit-bin=/tmp/simd.wasm
