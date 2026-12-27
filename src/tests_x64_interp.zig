@@ -455,18 +455,16 @@ test "x64 REP string: huge counts yield per chunk and resume" {
             if (m.regs.rip != insn_pc) break;
             const done = before - m.regs.gpr[c.RCX];
             errdefer std.debug.print("done={}\n", .{done});
-            // (3 units an element on the per-element path)
-            try t.expect(done > 0 and done * case.size <= 64 * 1024 and (!case.df or done <= ctrl.rep_chunk / 3 + 1));
+            // (64 bytes a unit; the last batch may pass the limit)
+            try t.expect(done > 0 and done * case.size <= 64 * ctrl.rep_chunk + 4096);
         }
         try t.expectEqual(@as(u32, 1), faults);
-        // (a forward copy is a bulk one: 64 bytes a unit)
-        try t.expect(calls >= (if (case.df) 3 * count / ctrl.rep_chunk else len / (64 * ctrl.rep_chunk)));
+        try t.expect(calls >= len / (64 * ctrl.rep_chunk));
         try t.expectEqual(@as(u64, 0), m.regs.gpr[c.RCX]);
         for (0..n_pages) |p| {
             try t.expectEqualSlices(u8, m.mapPage(src + p * 4096, PTE_R), m.mapPage(dst + p * 4096, PTE_R | PTE_W));
         }
-        // The work is charged to the budget, 3 units an element (one per 64
-        // bytes of a bulk copy), through Priv.rep_charge, which the loops
+        // The work is charged to the budget, a unit per 64 bytes, through Priv.rep_charge, which the loops
         // take (it stays there when no loop takes it).
         m.regs.gpr[c.RCX] = count;
         m.regs.gpr[c.RSI] = if (case.df) src + len - case.size else src;
@@ -475,7 +473,7 @@ test "x64 REP string: huge counts yield per chunk and resume" {
         const before = m.cpu.icount + m.cpu.priv.x64.rep_charge;
         try t.expectEqual(@as(u32, kw.KW_EV_BREAKPOINT), m.run(reference, 1 << 40));
         const charged = m.cpu.icount + m.cpu.priv.x64.rep_charge - before;
-        try t.expect(charged >= (if (case.df) 3 * count else len / 64));
+        try t.expect(charged >= len / 64);
     };
 }
 

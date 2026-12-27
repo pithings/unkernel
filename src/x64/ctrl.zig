@@ -507,7 +507,8 @@ fn writeStringValue(s: c.St, va: u64, size: u8, value: u64) c.Error!void {
 /// bytes scanned or compared (SCAS, CMPS) or 64 bytes loaded, copied or
 /// filled (LODS, MOVS, STOS) one unit on the host-memory paths. The same
 /// units are charged to the budget (`repCharge`), so a REP instruction
-/// ends a time slice about as soon as other code would.
+/// ends a time slice about as soon as other code would. Compiled MOVS and
+/// STOS (jit/string.zig) charge what a batch here does.
 pub const rep_chunk: u32 = 1024;
 
 const Scan = enum { lods, scas, cmps };
@@ -624,6 +625,118 @@ noinline fn repScanBatch(s: c.St, insn: d.Insn, comptime kind: Scan, cnt: u64, s
     return k;
 }
 
+/// The elements a batch of MOVS or STOS may take from the one at `va` (its
+/// address register `reg`), up or, with DF set, down: those wholly in the
+/// page of `va`, its segment and the address size. 0 when the next element
+/// needs the per-element path, which also raises its faults.
+fn batchRoom(s: c.St, insn: d.Insn, segment: u8, va: u64, reg: u64, step: u64, down: bool, writing: bool) u64 {
+    const off = va & 0xfff;
+    if (off + step > 4096 or !batchAligned(s, va, step)) return 0;
+    const bytes = stringBatchBytes(s, segment, va, writing) catch return 0;
+    if (down) {
+        if (s.r.is_compat != 0) {
+            // Only an expand-up segment has no bound below, and the element
+            // at `va` must itself end within the limit.
+            if ((s.r.seg_attr[segment - 1] & 0xc00) == 0x400 or bytes < step) return 0;
+        }
+        return @min(off, reg) / step + 1;
+    }
+    const addr_mask: u64 = if (insn.addr_size == 32) 0xffff_ffff else 0xffff;
+    const address_bytes = if (insn.addr_size == 64) @as(u64, 4096) else addr_mask - reg + 1;
+    return @min(@as(u64, 4096) - off, @min(bytes, address_bytes)) / step;
+}
+
+fn copyElements(comptime T: type, dst: u64, src: u64, n: u64, down: bool) void {
+    for (0..@intCast(n)) |i| {
+        const at = (if (down) n - 1 - i else i) * @sizeOf(T);
+        Cpu.hostWrite(T, dst + at, Cpu.hostRead(T, src + at));
+    }
+}
+
+/// Copies `n` elements at the host addresses `src` and `dst` (the lowest
+/// ones) as MOVS does, one after the other: memmove, unless an element
+/// reads what an earlier one wrote.
+fn copyBatch(dst: u64, src: u64, n: u64, step: u64, down: bool) void {
+    const total = n * step;
+    // how far the elements written run ahead of those still to be read
+    const ahead = if (down) src -% dst else dst -% src;
+    if (ahead >= total or ahead == 0) {
+        const len: usize = @intCast(total);
+        return @memmove(@as([*]u8, @ptrFromInt(@as(usize, @intCast(dst))))[0..len], @as([*]const u8, @ptrFromInt(@as(usize, @intCast(src))))[0..len]);
+    }
+    switch (step) {
+        1 => copyElements(u8, dst, src, n, down),
+        2 => copyElements(u16, dst, src, n, down),
+        4 => copyElements(u32, dst, src, n, down),
+        else => copyElements(u64, dst, src, n, down),
+    }
+}
+
+/// `value` with its low `size` bits in every element of 64 bits.
+fn repeated(value: u64, size: u8) u64 {
+    return switch (size) {
+        8 => (value & 0xff) * 0x0101_0101_0101_0101,
+        16 => (value & 0xffff) * 0x0001_0001_0001_0001,
+        32 => (value & 0xffff_ffff) * 0x0000_0001_0000_0001,
+        else => value,
+    };
+}
+
+fn fillBatch(dst: u64, value: u64, size: u8, n: u64) void {
+    const total = n * (size >> 3);
+    const v = repeated(value, size);
+    if (v == repeated(v, 8)) {
+        return @memset(@as([*]u8, @ptrFromInt(@as(usize, @intCast(dst))))[0..@intCast(total)], @truncate(v));
+    }
+    var i: u64 = 0;
+    while (i + 8 <= total) : (i += 8) Cpu.hostWrite(u64, dst + i, v);
+    while (i < total) : (i += size >> 3) {
+        if (size == 16) Cpu.hostWrite(u16, dst + i, @truncate(v)) else Cpu.hostWrite(u32, dst + i, @truncate(v));
+    }
+}
+
+/// One batch of MOVS or STOS on host memory: the elements left in the
+/// current page of each operand. Commits RSI and RDI for them and returns
+/// their number; 0 when the next element needs the per-element path (it
+/// crosses a page or a bound, #AC applies, or its page holds decoded code).
+/// A fault comes before anything of the batch is done, at the first
+/// element's address, as the per-element path's would.
+fn moveBatch(s: c.St, insn: d.Insn, comptime store_only: bool, cnt: u64, source_segment: u8, down: bool) c.Error!u64 {
+    const size: u8 = if ((insn.op & 1) == 0) 8 else insn.op_size;
+    const step: u64 = size >> 3;
+    const rdi = c.getAddrReg(s.r, c.RDI, insn.addr_size);
+    const dst_va = c.maskVa(s.r, rdi +% c.segBase(s.r, 1));
+    var n = cnt;
+    var rsi: u64 = 0;
+    var src: u64 = 0;
+    if (!store_only) {
+        rsi = c.getAddrReg(s.r, c.RSI, insn.addr_size);
+        const src_va = c.maskVa(s.r, rsi +% c.segBase(s.r, source_segment));
+        n = @min(n, batchRoom(s, insn, source_segment, src_va, rsi, step, down, false));
+        if (n == 0) return 0;
+        n = @min(n, batchRoom(s, insn, 1, dst_va, rdi, step, down, true));
+        if (n == 0) return 0;
+        src = @intFromPtr(try s.m.readPtr(u8, src_va));
+    } else {
+        n = @min(n, batchRoom(s, insn, 1, dst_va, rdi, step, down, true));
+        if (n == 0) return 0;
+    }
+    const dst = s.m.writeFast(dst_va, 1) orelse blk: {
+        try s.m.probe(dst_va, .write);
+        break :blk s.m.writeFast(dst_va, 1) orelse return 0;
+    };
+    const bytes = n * step;
+    const below = if (down) bytes - step else 0;
+    if (store_only) {
+        fillBatch(dst - below, c.getGpr(s.r, c.RAX, size, false), size, n);
+    } else {
+        copyBatch(dst - below, src - below, n, step, down);
+        c.setAddrReg(s.r, c.RSI, insn.addr_size, if (down) rsi -% bytes else rsi +% bytes);
+    }
+    c.setAddrReg(s.r, c.RDI, insn.addr_size, if (down) rdi -% bytes else rdi +% bytes);
+    return n;
+}
+
 /// Adds the work of a REP string instruction beyond the one instruction
 /// its loop charges to the budget (`Priv.rep_charge`).
 fn repCharge(s: c.St, units: u64) void {
@@ -661,114 +774,47 @@ pub fn execString(s: c.St, insn: d.Insn, next_rip: u64) c.Error!c.Exit {
 
     switch (insn.op) {
         0xa4, 0xa5 => {
-            if (has_rep and !df_neg and (s.r.is_compat == 0 or (rsi < 0x1_0000_0000 and rdi < 0x1_0000_0000))) {
-                while (cnt > 0) {
-                    const src_va = c.maskVa(s.r, (rsi & addr_mask) +% base_src);
-                    const dst_va = c.maskVa(s.r, (rdi & addr_mask) +% base_dst);
-                    const s_off = src_va & 0xfff;
-                    const d_off = dst_va & 0xfff;
-                    const n_bytes = @min((@as(u64, 4096) - s_off), (@as(u64, 4096) - d_off));
-                    const source_bytes = try stringBatchBytes(s, source_segment, src_va, false);
-                    const dest_bytes = try stringBatchBytes(s, 1, dst_va, true);
-                    const address_bytes = if (insn.addr_size == 64) @as(u64, 4096) else @min(addr_mask - rsi + 1, addr_mask - rdi + 1);
-                    const n_items = @min(n_bytes, @min(address_bytes, @min(source_bytes, dest_bytes))) / step;
-                    if (n_items > 1 and batchAligned(s, src_va, step) and batchAligned(s, dst_va, step)) {
-                        const batch = @min(cnt, n_items);
-                        const sh = s.m.readFast(src_va, 1);
-                        const dh = s.m.writeFast(dst_va, 1);
-                        if (sh != null and dh != null) {
-                            const sp: [*]const u8 = @ptrFromInt(@as(usize, @intCast(sh.?)));
-                            const dp: [*]u8 = @ptrFromInt(@as(usize, @intCast(dh.?)));
-                            const total: usize = @intCast(batch * step);
-                            if ((dh.? +% total <= sh.? or sh.? +% total <= dh.?)) {
-                                for (0..total) |idx| dp[idx] = sp[idx];
-                                rsi = (rsi +% batch * step) & addr_mask;
-                                rdi = (rdi +% batch * step) & addr_mask;
-                                cnt -= batch;
-                                c.setAddrReg(s.r, c.RSI, insn.addr_size, rsi);
-                                c.setAddrReg(s.r, c.RDI, insn.addr_size, rdi);
-                                c.setAddrReg(s.r, c.RCX, insn.addr_size, cnt);
-                                units += (total + 63) / 64;
-                                if (cnt > 0 and units >= rep_chunk) return repYield(s, insn, next_rip);
-                                continue;
-                            }
-                        }
-                    }
-                    const sv = try readStringValue(s, source_segment, src_va, size);
-                    try writeStringValue(s, dst_va, size, sv);
-                    rsi = (rsi +% step) & addr_mask;
-                    rdi = (rdi +% step) & addr_mask;
-                    cnt -= 1;
-                    c.setAddrReg(s.r, c.RSI, insn.addr_size, rsi);
-                    c.setAddrReg(s.r, c.RDI, insn.addr_size, rdi);
-                    c.setAddrReg(s.r, c.RCX, insn.addr_size, cnt);
-                    units += 3;
-                    if (cnt > 0 and units >= rep_chunk) return repYield(s, insn, next_rip);
-                }
-                c.setAddrReg(s.r, c.RSI, insn.addr_size, rsi);
-                c.setAddrReg(s.r, c.RDI, insn.addr_size, rdi);
-                if (has_rep) c.setAddrReg(s.r, c.RCX, insn.addr_size, 0);
-                return .next;
-            }
             while (cnt > 0) {
-                const src_va = c.maskVa(s.r, (rsi & addr_mask) +% base_src);
-                const dst_va = c.maskVa(s.r, (rdi & addr_mask) +% base_dst);
+                const k = try moveBatch(s, insn, false, cnt, source_segment, df_neg);
+                if (k != 0) {
+                    cnt -= k;
+                    if (has_rep) c.setAddrReg(s.r, c.RCX, insn.addr_size, cnt);
+                    units += (k * step + 63) / 64;
+                    if (cnt > 0 and units >= rep_chunk) return repYield(s, insn, next_rip);
+                    continue;
+                }
+                rsi = c.getAddrReg(s.r, c.RSI, insn.addr_size);
+                rdi = c.getAddrReg(s.r, c.RDI, insn.addr_size);
+                const src_va = c.maskVa(s.r, rsi +% base_src);
+                const dst_va = c.maskVa(s.r, rdi +% base_dst);
                 const sv = try readStringValue(s, source_segment, src_va, size);
                 try writeStringValue(s, dst_va, size, sv);
-                rsi = (if (df_neg) rsi -% step else rsi +% step) & addr_mask;
-                rdi = (if (df_neg) rdi -% step else rdi +% step) & addr_mask;
                 cnt -= 1;
-                c.setAddrReg(s.r, c.RSI, insn.addr_size, rsi);
-                c.setAddrReg(s.r, c.RDI, insn.addr_size, rdi);
+                c.setAddrReg(s.r, c.RSI, insn.addr_size, if (df_neg) rsi -% step else rsi +% step);
+                c.setAddrReg(s.r, c.RDI, insn.addr_size, if (df_neg) rdi -% step else rdi +% step);
                 if (has_rep) c.setAddrReg(s.r, c.RCX, insn.addr_size, cnt);
                 units += 3;
-                if (has_rep and cnt > 0 and units >= rep_chunk) return repYield(s, insn, next_rip);
+                if (cnt > 0 and units >= rep_chunk) return repYield(s, insn, next_rip);
             }
         },
         0xaa, 0xab => {
-            const fill_val = c.getGpr(s.r, c.RAX, size, false);
-            if (has_rep and !df_neg and size == 8) {
-                const fill_byte: u8 = @truncate(fill_val);
-                while (cnt > 0) {
-                    const dst_va = c.maskVa(s.r, (rdi & addr_mask) +% base_dst);
-                    const segment_bytes = try stringBatchBytes(s, 1, dst_va, true);
-                    const address_bytes = if (insn.addr_size == 64) @as(u64, 4096) else addr_mask - rdi + 1;
-                    const n_bytes = @min(@as(u64, 4096) - (dst_va & 0xfff), @min(segment_bytes, address_bytes));
-                    if (n_bytes > 1) {
-                        if (s.m.writeFast(dst_va, 1)) |dh| {
-                            const batch = @min(cnt, n_bytes);
-                            const dp: [*]u8 = @ptrFromInt(@as(usize, @intCast(dh)));
-                            for (0..@intCast(batch)) |idx| dp[idx] = fill_byte;
-                            rdi = (rdi +% batch) & addr_mask;
-                            cnt -= batch;
-                            c.setAddrReg(s.r, c.RDI, insn.addr_size, rdi);
-                            c.setAddrReg(s.r, c.RCX, insn.addr_size, cnt);
-                            units += (batch + 63) / 64;
-                            if (cnt > 0 and units >= rep_chunk) return repYield(s, insn, next_rip);
-                            continue;
-                        }
-                    }
-                    try writeStringValue(s, dst_va, 8, fill_byte);
-                    rdi = (rdi +% 1) & addr_mask;
-                    cnt -= 1;
-                    c.setAddrReg(s.r, c.RDI, insn.addr_size, rdi);
-                    c.setAddrReg(s.r, c.RCX, insn.addr_size, cnt);
-                    units += 2;
-                    if (cnt > 0 and units >= rep_chunk) return repYield(s, insn, next_rip);
-                }
-                c.setAddrReg(s.r, c.RDI, insn.addr_size, rdi);
-                if (has_rep) c.setAddrReg(s.r, c.RCX, insn.addr_size, 0);
-                return .next;
-            }
             while (cnt > 0) {
-                const dst_va = c.maskVa(s.r, (rdi & addr_mask) +% base_dst);
-                try writeStringValue(s, dst_va, size, fill_val);
-                rdi = (if (df_neg) rdi -% step else rdi +% step) & addr_mask;
+                const k = try moveBatch(s, insn, true, cnt, source_segment, df_neg);
+                if (k != 0) {
+                    cnt -= k;
+                    if (has_rep) c.setAddrReg(s.r, c.RCX, insn.addr_size, cnt);
+                    units += (k * step + 63) / 64;
+                    if (cnt > 0 and units >= rep_chunk) return repYield(s, insn, next_rip);
+                    continue;
+                }
+                rdi = c.getAddrReg(s.r, c.RDI, insn.addr_size);
+                const dst_va = c.maskVa(s.r, rdi +% base_dst);
+                try writeStringValue(s, dst_va, size, c.getGpr(s.r, c.RAX, size, false));
                 cnt -= 1;
-                c.setAddrReg(s.r, c.RDI, insn.addr_size, rdi);
+                c.setAddrReg(s.r, c.RDI, insn.addr_size, if (df_neg) rdi -% step else rdi +% step);
                 if (has_rep) c.setAddrReg(s.r, c.RCX, insn.addr_size, cnt);
                 units += 2;
-                if (has_rep and cnt > 0 and units >= rep_chunk) return repYield(s, insn, next_rip);
+                if (cnt > 0 and units >= rep_chunk) return repYield(s, insn, next_rip);
             }
         },
         0xac, 0xad => {
