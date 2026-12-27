@@ -447,9 +447,10 @@ async function clockChecks() {
 		code: 0,
 	});
 	const cpu = await sh("/root/work/clock.wasm cpu");
-	const c = /^start (\d+) (\d+)\ncompute (\d+) (\d+)\nsleep (\d+) (\d+)\n$/.exec(cpu.stdout)?.slice(1).map(Number);
-	if (c && c[0]! < 50 && c[1]! < 50 && c[2]! >= 150 && c[3]! >= 150 && c[4]! < 30 && c[5]! < 30)
-		console.log(`ok   clocks: CPU time (process, thread ms): ${c[0]}, ${c[1]} at the start, ${c[2]}, ${c[3]} over 300 ms computing, ${c[4]}, ${c[5]} over a 300 ms sleep`);
+	const c = /^start (\d+) (\d+)\ncompute (\d+) (\d+) in (\d+)\nsleep (\d+) (\d+)\n$/.exec(cpu.stdout)?.slice(1).map(Number);
+	// One thread's CPU time cannot outgrow the wall time (plus the step it is counted in).
+	if (c && c[0]! < 50 && c[1]! < 50 && c[2]! >= 200 && c[3]! >= 200 && c[2]! <= c[4]! + 20 && c[3]! <= c[4]! + 20 && c[5]! < 30 && c[6]! < 30)
+		console.log(`ok   clocks: CPU time (process, thread ms): ${c[0]}, ${c[1]} at the start, ${c[2]}, ${c[3]} over ${c[4]} ms computing, ${c[5]}, ${c[6]} over a 300 ms sleep`);
 	else {
 		failed++;
 		console.log(`FAIL clocks: CPU time: ${JSON.stringify(cpu.stdout)} ${JSON.stringify(cpu.stderr)}`);
@@ -914,11 +915,16 @@ async function moduleChecks() {
 			console.log(`FAIL ${name}: ${JSON.stringify(r.stdout)} ${JSON.stringify(r.stderr)} exit ${r.exitCode}, ${got} modules sent, want ${JSON.stringify(stdout)} and ${sent}`);
 		}
 	};
+	// Until kwwasi takes the file as settled: by the guest's clock, which may be 0.1 s behind the host's (whole seconds, so 3 for over 2 s).
+	const settle = async (file: string) => {
+		const r = await sh(`for i in $(seq 100); do [ $(($(date +%s) - $(stat -c %Z ${file}))) -ge 3 ] && exit; sleep 0.1; done; exit 1`);
+		assert.equal(r.exitCode, 0, `${file} is not 2 s old after 10 s: ${r.stderr}`);
+	};
 	const A = "variant A\n", B = "variant B\n";
 	const v = "/tmp/w/v.wasm";
 	await sh(`cp /root/work/verA.wasm ${v} && chmod +x ${v}`);
 	await runs("a module changed just now is sent each time", `${v} && ${v}`, A + A, 2);
-	await sleep(2100);
+	await settle(v);
 	await runs("one that has not changed for 2 s is sent once", `${v} && ${v} && ${v}`, A + A + A, 1);
 	await runs("rewritten in place three times in a row, same size: sent each time",
 		`cat /root/work/verB.wasm > ${v} && ${v} && cat /root/work/verA.wasm > ${v} && ${v} && cat /root/work/verB.wasm > ${v} && ${v}`, B + A + B, 3);
@@ -933,7 +939,7 @@ async function moduleChecks() {
 	// A host file system: the host's edits show once the mount's attribute cache (1 s) expires.
 	const hv = path.join(dir, "v9.wasm"), g = "/mnt/kw/v9.wasm";
 	copyFileSync(path.join(dir, "verA.wasm"), hv);
-	await sleep(2100);
+	await settle(g);
 	await runs("on a 9p mount: sent once", `${g} && ${g}`, A + A, 1);
 	writeFileSync(hv, readFileSync(path.join(dir, "verB.wasm")));
 	await sleep(1100);
