@@ -2235,6 +2235,59 @@ static void fp_checks(char *self)
 	      up > dn, x87_ok, WIFEXITED(st) ? WEXITSTATUS(st) : -1);
 }
 
+static sigjmp_buf ft_jmp;
+static volatile int ft_sig;
+static greg_t ft_regs[3]; /* REG_TRAPNO, REG_ERR, REG_CR2 */
+
+static void on_fault_trapno(int sig, siginfo_t *si, void *ucv)
+{
+	const greg_t *g = ((ucontext_t *)ucv)->uc_mcontext.gregs;
+
+	(void)si;
+	ft_sig = sig;
+	ft_regs[0] = g[20];
+	ft_regs[1] = g[19];
+	ft_regs[2] = g[22];
+	siglongjmp(ft_jmp, 1);
+}
+
+/*
+ * A signal frame's trapno, err and cr2 are those of the last fault that raised
+ * a signal, not of a page fault that raised none.
+ */
+static void fault_trapno_checks(void)
+{
+	struct sigaction sa = { .sa_sigaction = on_fault_trapno, .sa_flags = SA_SIGINFO }, segv, usr1;
+	char *m = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	greg_t bad = (greg_t)(uintptr_t)m + 4096 + 8;
+	int ok;
+
+	if (m == MAP_FAILED) {
+		CHECK(0, "fault trapno: mmap: %s", strerror(errno));
+		return;
+	}
+	mprotect(m + 4096, 4096, PROT_NONE);
+	sigaction(SIGSEGV, &sa, &segv);
+	sigaction(SIGUSR1, &sa, &usr1);
+	ft_sig = 0;
+	if (!sigsetjmp(ft_jmp, 1))
+		(void)*(volatile char *)(m + 4096 + 8);
+	ok = ft_sig == SIGSEGV && ft_regs[0] == 14 && ft_regs[1] == 4 && ft_regs[2] == bad;
+	CHECK(ok, "fault trapno: SIGSEGV: signal %d, trapno %lld, err %#llx, cr2 %#llx", ft_sig,
+	      (long long)ft_regs[0], (long long)ft_regs[1], (long long)ft_regs[2]);
+	ft_sig = 0;
+	if (!sigsetjmp(ft_jmp, 1)) {
+		*(volatile char *)m = 1; /* a write fault that raises no signal */
+		kill(getpid(), SIGUSR1);
+	}
+	ok = ft_sig == SIGUSR1 && ft_regs[0] == 14 && ft_regs[1] == 4 && ft_regs[2] == bad;
+	CHECK(ok, "fault trapno: kill() after a handled fault: signal %d, trapno %lld, err %#llx, cr2 %#llx", ft_sig,
+	      (long long)ft_regs[0], (long long)ft_regs[1], (long long)ft_regs[2]);
+	sigaction(SIGSEGV, &segv, NULL);
+	sigaction(SIGUSR1, &usr1, NULL);
+	munmap(m, 8192);
+}
+
 static volatile int kwt_vsig_count;
 static void kwt_vsig_handler(int sig)
 {
@@ -2305,6 +2358,7 @@ static void isa_result_checks(char *self)
 	vreg_checks();
 	tpidr_checks();
 	excl_checks();
+	fault_trapno_checks();
 }
 #endif
 
