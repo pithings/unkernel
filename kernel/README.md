@@ -39,6 +39,52 @@ images. `KSRC`, `KOUT`, `KOUT_SMP` and `KW_BUILD` build another tree or into
 another output root; the header of `build.sh` lists every variable.
 Downloads are pinned (`build.sh`, `tools/env.sh`, `guest/**/pins.sh`).
 
+## Optional UnARM CPU
+
+An ordinary build uses this checkout's kwemu. To compare it with
+[UnARM v0.2.0](https://github.com/yuanhao/unarm/releases/tag/v0.2.0),
+build a separate pair of single-CPU and SMP libraries. UnARM optimizes
+eligible ARM64 instruction sequences for the Wasm JIT. Its adapter
+retains kwemu's decoder, interpreter, memory model and fault handling.
+
+The adapter patches CPU internals. The helper takes its matching kwemu
+revision from this repository's Git history and requires an identical
+`include/kw_emu.h` (ABI 9). Changes to kwemu after that revision only
+apply to the default build. The standalone UnARM SDK uses ABI 7.
+
+From the repository root with the usual build tools and Zig 0.16.0:
+
+```sh
+(
+  set -e
+  export KW_BUILD="$PWD/vendor/build-unarm"
+  export KW_BASE_OUT="$KW_BUILD/base" KWEMU_PAIR="$KW_BUILD/cpu"
+  mkdir -p "$KW_BUILD"
+  curl -fL https://github.com/yuanhao/unarm/releases/download/v0.2.0/unarm-0.2.0-source.tar.gz -o "$KW_BUILD/source.tar.gz"
+  kernel/tools/unarm.sh "$KW_BUILD/source.tar.gz" "$KWEMU_PAIR"
+  kernel/build.sh kernel
+  kernel/build.sh smp
+  KW_SMP=1 kernel/build.sh base
+  for n in 1 2; do
+    node js/cli.ts --kernel "$KW_BASE_OUT/unkernel.wasm" --distro none --cpus "$n" --append "console=hvc0 rdinit=/usr/bin/kwtest"
+  done
+)
+```
+
+The helper checks the release SHA-256 before extraction, builds both
+archives and tests them against the reference interpreter. Use a fresh
+output directory. A shallow clone may need to fetch the CPU revision
+named by the helper. Add `--test` before the archive to run the staged
+CPU suite too. Set `QEMU_AARCH64` and `WASM_OPT` for the differential
+and memory32 checks.
+
+`KWEMU_PAIR` takes a trusted directory containing `include/kw_emu.h`,
+`up/lib/libkwemu.a` and `smp/lib/libkwemu.a` (with Wasm atomics).
+It conflicts with `KWEMU`, `KWEMU_SMP`, stats and `KWEMU_JIT=0`.
+Both archive digests enter the build ID so a change to either requires
+rebuilding both kernels. Leave `KBUILD_BUILD_VERSION` unset for this
+check. Run `bash test/kwemu-pair.sh` to test selection without Linux.
+
 ## Run
 
 ```sh
