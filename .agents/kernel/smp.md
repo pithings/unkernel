@@ -258,9 +258,16 @@ times, all resumed in place, and restarted 6 kthreads on 2 CPUs, 21 on 4.
   `cpu_relax()` with interrupts on, so a CPU spinning on a lock still
   answers the holder's TLB shootdown.
 - `kw_irq_raise(cpu, bits)` (irq.c) ORs the bits into the target's word and
-  does `memory.atomic.notify`. A secondary idles in `memory.atomic.wait32`
-  on its word with the timer's timeout (it blocks its thread; no JSPI).
-  CPU 0 idles in `poll_oneoff` as on UP, and its host also ends that wait
+  does `memory.atomic.notify`. Before sleeping, an SMP CPU with more than
+  one CPU online and no park cycle pending adaptively polls its pending
+  word for up to `kw_idle_poll_us=` (100 µs by default, 0 disables; boot
+  parameter, writable in `/sys/module/kernel/parameters/`): the per-CPU
+  window starts at 0, grows on short IRQ wakeups (10 µs doubling up to the
+  cap), and halves back to 0 on poll misses or longer sleeps so an idle
+  guest spends no host CPU; CPU 0 skips polling when its 20 ms host yield
+  is due. After polling misses, a secondary idles in `memory.atomic.wait32`
+  on its word with the remaining timeout (it blocks its thread; no JSPI),
+  and CPU 0 idles in `poll_oneoff` as on UP, whose host also ends that wait
   on `Atomics.waitAsync` of `wasm_host_irqs`.
 - `kw_irq_enable_pending()` runs the handlers with interrupts still off,
   then sets the flag. `user_mode_loop()` enables without delivering, since

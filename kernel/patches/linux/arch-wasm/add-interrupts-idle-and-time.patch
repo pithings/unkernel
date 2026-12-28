@@ -25,15 +25,15 @@ it from each other at every block.
 Co-developed-by: Joel Severin <joel.severin@icemanor.se>
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/include/asm/irq.h      |  62 +++++
- arch/wasm/include/asm/irq_work.h |  15 ++
- arch/wasm/include/asm/irqflags.h |  98 ++++++++
+ arch/wasm/include/asm/irq.h      |  62 ++++
+ arch/wasm/include/asm/irq_work.h |  15 +
+ arch/wasm/include/asm/irqflags.h |  98 +++++++
  arch/wasm/include/asm/time.h     |  25 ++
- arch/wasm/kernel/irq.c           | 396 +++++++++++++++++++++++++++++++
+ arch/wasm/kernel/irq.c           | 485 +++++++++++++++++++++++++++++++
  arch/wasm/kernel/irqflags.c      |  10 +
- arch/wasm/kernel/sync.c          |  75 ++++++
- arch/wasm/kernel/time.c          | 127 ++++++++++
- 8 files changed, 808 insertions(+)
+ arch/wasm/kernel/sync.c          |  75 +++++
+ arch/wasm/kernel/time.c          | 127 ++++++++
+ 8 files changed, 897 insertions(+)
  create mode 100644 arch/wasm/include/asm/irq.h
  create mode 100644 arch/wasm/include/asm/irq_work.h
  create mode 100644 arch/wasm/include/asm/irqflags.h
@@ -267,7 +267,7 @@ diff --git a/arch/wasm/kernel/irq.c b/arch/wasm/kernel/irq.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/irq.c
-@@ -0,0 +1,396 @@
+@@ -0,0 +1,485 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Interrupts. There is no asynchronous delivery: pending "interrupts" (the
@@ -287,6 +287,7 @@ new file mode 100644
 +#include <linux/sched.h>
 +#include <linux/atomic.h>
 +#include <linux/export.h>
++#include <linux/moduleparam.h>
 +#include <asm/irq.h>
 +#include <asm/irq_regs.h>
 +#include <asm/kwprof.h>
@@ -557,17 +558,89 @@ new file mode 100644
 +#endif
 +}
 +
++#ifdef CONFIG_SMP
++/*
++ * Adaptive idle polling (haltpoll, kw_idle_poll_us=, writable at run time):
++ * waking a host thread from memory.atomic.wait32 or JSPI poll_oneoff costs
++ * ~15-35 us. When cross-CPU wakeups (pipes, sockets, futexes, IPIs) arrive
++ * frequently, poll the per-CPU IRQ word briefly before blocking the host
++ * thread; shrink back to 0 when the CPU stays idle so an idle guest uses no
++ * host CPU. 0 disables polling.
++ */
++static unsigned int kw_idle_poll_us = 100;
++core_param(kw_idle_poll_us, kw_idle_poll_us, uint, 0644);
++static DEFINE_PER_CPU(u64, kw_idle_poll_ns);
++
++static bool kw_smp_idle_poll(long long *timeout_p)
++{
++	u64 max_ns = (u64)READ_ONCE(kw_idle_poll_us) * NSEC_PER_USEC;
++	u64 poll_ns, limit, t0, now;
++	long long timeout = *timeout_p;
++	unsigned int spins = 0;
++
++	if (!max_ns || num_online_cpus() <= 1 || unlikely(READ_ONCE(kw_park_final))) {
++		__this_cpu_write(kw_idle_poll_ns, 0);
++		return false;
++	}
++	poll_ns = min(__this_cpu_read(kw_idle_poll_ns), max_ns);
++	if (!poll_ns)
++		return false;
++	t0 = wasm_cpu_clock_get_monotonic();
++	if (smp_processor_id() == 0 && kw_yield_due(t0))
++		return false;
++	limit = (timeout > 0 && (u64)timeout < poll_ns) ? (u64)timeout : poll_ns;
++	for (;;) {
++		if (kw_irq_pending())
++			return true;
++		if (!(++spins & 63)) {
++			now = wasm_cpu_clock_get_monotonic();
++			if (now - t0 >= limit)
++				break;
++		}
++	}
++	/* Poll missed: shrink the window and account for elapsed time. */
++	poll_ns >>= 1;
++	if (poll_ns < 5 * NSEC_PER_USEC)
++		poll_ns = 0;
++	__this_cpu_write(kw_idle_poll_ns, poll_ns);
++	if (timeout > 0) {
++		long long rem = timeout - (long long)(now - t0);
++		*timeout_p = rem > 0 ? rem : 0;
++		if (*timeout_p == 0)
++			return true;
++	}
++	return false;
++}
++
++static void kw_smp_idle_adapt(u64 slept)
++{
++	u64 max_ns = (u64)READ_ONCE(kw_idle_poll_us) * NSEC_PER_USEC;
++	u64 poll_ns = __this_cpu_read(kw_idle_poll_ns);
++
++	if (!max_ns || num_online_cpus() <= 1 || unlikely(READ_ONCE(kw_park_final))) {
++		__this_cpu_write(kw_idle_poll_ns, 0);
++		return;
++	}
++	if (kw_irq_pending() && slept < max_ns) {
++		poll_ns = poll_ns ? min(max_ns, poll_ns * 2)
++				  : min(max_ns, (u64)(10 * NSEC_PER_USEC));
++	} else {
++		poll_ns >>= 1;
++		if (poll_ns < 5 * NSEC_PER_USEC)
++			poll_ns = 0;
++	}
++	__this_cpu_write(kw_idle_poll_ns, poll_ns);
++}
++#else
 +/*
 + * CPU 0 has nothing to run: sleep in the host until @timeout (ns, -1: none)
-+ * or a host event. Once init runs, the first long enough idle brings up
-+ * the other CPUs instead (kw_smp_idle()).
++ * or a host event.
 + */
 +static void kw_idle(long long timeout)
 +{
-+	if (kw_smp_idle(timeout))
-+		return;
 +	wasm_idle(timeout);
 +}
++#endif
 +
 +/* Called with interrupts disabled; the generic idle loop re-enables them. */
 +void arch_cpu_idle(void)
@@ -605,13 +678,29 @@ new file mode 100644
 +	kw_stack_drain();
 +	if (!kw_irq_pending() && timeout != 0) {
 +		__this_cpu_or(kw_slice_recut, KW_RECUT_GAP);
-+		if (smp_processor_id() == 0)
-+			kw_idle(timeout);	/* the host's devices may wake it too */
-+		else
-+			/* Until an IPI (kw_irq_raise()) or the timer; no JSPI needed. */
-+			__builtin_wasm_memory_atomic_wait32((int *)kw_this_irq_word(),
-+							    0, timeout);
++		if (smp_processor_id() == 0 && kw_smp_idle(timeout))
++			goto poll_irqs;
++		if (!kw_smp_idle_poll(&timeout)) {
++			u64 t0 = READ_ONCE(kw_idle_poll_us) && num_online_cpus() > 1 &&
++				 !READ_ONCE(kw_park_final)
++				 ? wasm_cpu_clock_get_monotonic() : 0;
++
++			if (smp_processor_id() == 0)
++				wasm_idle(timeout);	/* the host's devices may wake it too */
++			else
++				/* Until an IPI (kw_irq_raise()) or the timer; no JSPI needed. */
++				__builtin_wasm_memory_atomic_wait32((int *)kw_this_irq_word(),
++								    0, timeout);
++			if (t0) {
++				u64 now = wasm_cpu_clock_get_monotonic();
++
++				if (smp_processor_id() == 0)
++					kw_last_yield_ns = now;
++				kw_smp_idle_adapt(now - t0);
++			}
++		}
 +	}
++poll_irqs:
 +#else
 +	if (!READ_ONCE(wasm_host_irqs) && timeout != 0) {
 +		__this_cpu_or(kw_slice_recut, KW_RECUT_GAP);
