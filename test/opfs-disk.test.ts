@@ -5,7 +5,8 @@
 // in-memory directory that stands in for OPFS: extents, the two-slot
 // header, lazy handles and request order, discard, flush and crashes,
 // write generations and snapshots, seeding cut off by a crash, growing,
-// the lock, export, detach and failed writes.
+// the lock, export, detach and failed writes, and a move from IndexedDB
+// (migrateDataDisk(), over idb-fake.ts).
 //
 //   node --test test/opfs-disk.test.ts
 import test from "node:test";
@@ -13,8 +14,9 @@ import assert from "node:assert/strict";
 import { CowDisk, ZeroBase, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
 import { decodeKwsparse, encodeKwsparse } from "../js/core/kwsparse.ts";
 import { DiskInUseError, OPFS_EXTENT, OpfsDisk, decodeHeader, encodeHeaderSlot, type OpfsDiskDir, type OpfsHeader, type OpfsSyncFile } from "../js/core/opfs-disk.ts";
-import { DATA_DISK_FENCE, fencedIdentity, importDataDisk, isFencedIdentity, openDataDisk } from "../js/web/disk.ts";
+import { DATA_DISK_FENCE, fencedIdentity, importDataDisk, isFencedIdentity, migrateDataDisk, openDataDisk } from "../js/web/disk.ts";
 import { opfsDir } from "../js/web/opfs.ts";
+import { FakeIdbFactory, inProfile } from "./idb-fake.ts";
 
 const B = 4096;
 const E = OPFS_EXTENT;
@@ -579,8 +581,8 @@ test("export: kwsparse of the blocks that are not all zeros; import replaces the
 	d.close();
 	const other = encodeKwsparse({ size: 2 * t.size, blocks: [[7, fill(7)]] });
 	const r = await importDataDisk(other, { backend: "opfs", dir, ...quiet });
-	assert.deepEqual(r, { size: 2 * t.size, blocks: 1 });
 	const back = await openDataDisk({ backend: "opfs", dir, template: t.bytes, ...quiet });
+	assert.deepEqual(r, { size: 2 * t.size, blocks: 1, uid: back.uid });
 	assert.equal(back.size, 2 * t.size);
 	assert.notEqual(back.uid, uid);
 	assert.equal(back.header?.origin, "imported");
@@ -588,6 +590,65 @@ test("export: kwsparse of the blocks that are not all zeros; import replaces the
 	assert.deepEqual(await rd(back, 7 * B, B), fill(7));
 	assert.deepEqual(dir.extents(), [0]);
 	back.close();
+});
+
+test("import with a snapshot's uid and gen: the disk is that snapshot's (its identity and generation), until its first write", async () => {
+	const dir = new FakeDir();
+	const t = template();
+	const img = encodeKwsparse({ size: t.size, blocks: [[3, fill(3)]] });
+	await assert.rejects(importDataDisk(img, { backend: "opfs", dir, uid: "XYZ", ...quiet }), /uid: hex digits only/);
+	const r = await importDataDisk(img, { backend: "opfs", dir, uid: "0123abcd", gen: 5, ...quiet });
+	assert.deepEqual(r, { size: t.size, blocks: 1, uid: "0123abcd" });
+	const d = await openDataDisk({ backend: "opfs", dir, template: t.bytes, ...quiet });
+	assert.deepEqual(d.snapshotState(), { name: "kwdisk:kwdata-v1", identity: `store kwdisk:kwdata-v1 kwdata-v1 size=${t.size} bs=${B} uid=0123abcd`, gen: 5 });
+	assert.deepEqual(await rd(d, 3 * B, B), fill(3));
+	await d.write(0, [fill(1)]);
+	assert.equal(d.gen, 6, "the restored kernel's first write starts the next generation");
+	d.close();
+});
+
+test("import with a snapshot's uid and gen, twice: the first write takes a new uid, so one life's later snapshot never passes for the other's disk", async () => {
+	const dir = new FakeDir();
+	const t = template();
+	const img = encodeKwsparse({ size: t.size, blocks: [[3, fill(3)]] });
+	const tpl = { name: "kwdisk:kwdata-v1", identity: `store kwdisk:kwdata-v1 kwdata-v1 size=${t.size} bs=${B} uid=0123abcd`, gen: 5 };
+	// A page imports the template disk of a snapshot (uid 0123abcd, generation 5), the user works, the page suspends.
+	const life = async (v: number) => {
+		await importDataDisk(img, { backend: "opfs", dir, uid: "0123abcd", gen: 5, ...quiet });
+		const d = await openDataDisk({ backend: "opfs", dir, template: t.bytes, ...quiet });
+		assert.deepEqual(d.snapshotState(), tpl, "until its first write, the disk is the template snapshot's");
+		await d.write(0, [fill(v)]);
+		const { state, done } = d.snapshotSeal();
+		await done;
+		d.close();
+		return state;
+	};
+	const first = await life(1), second = await life(2);
+	assert.equal(first.gen, 6);
+	assert.equal(second.gen, 6);
+	assert.notEqual(second.identity, first.identity, "the first life's suspend snapshot does not match the second life's blocks");
+	assert.doesNotMatch(first.identity, /uid=0123abcd/);
+	const d = await openDataDisk({ backend: "opfs", dir, template: t.bytes, ...quiet });
+	assert.deepEqual(d.snapshotState(), second, "the new uid is durable with its generation");
+	assert.equal(d.header?.nextUid, undefined);
+	d.close();
+});
+
+test("migrate to OPFS: a disk imported with a snapshot's uid keeps the uid its first write generation takes", async () => {
+	const idb = new FakeIdbFactory();
+	await inProfile(idb, async () => {
+		const t = template();
+		await importDataDisk(encodeKwsparse({ size: t.size, blocks: [[3, fill(3)]] }), { uid: "0123abcd", gen: 5, ...quiet });
+		const next = idb.records("kwdisk:kwdata-v1", "meta")!.get("nextUid");
+		const dir = new FakeDir();
+		const m = await migrateDataDisk({ dir, checkSpace: false, ...quiet });
+		assert.deepEqual([m.uid, m.gen, m.kept], ["0123abcd", 5, true]);
+		const d = await openDataDisk({ backend: "opfs", dir, template: t.bytes, ...quiet });
+		assert.equal(d.header?.nextUid, next);
+		await d.write(0, [fill(1)]);
+		assert.deepEqual([d.uid, d.gen], [next, 6]);
+		d.close();
+	});
 });
 
 test("detach: the requests in flight finish, then every request fails and the files are let go", async () => {

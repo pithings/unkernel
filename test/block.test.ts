@@ -72,16 +72,17 @@ class FakeStore implements OverlayStore {
 	saves: Array<() => void> = [];
 	reads: Array<() => void> = [];
 	log: Array<[string, ...number[][]]> = [];
-	/** meta: the write generation (save()'s meta.gen) and the store's id. */
+	/** meta: the write generation (save()'s meta.gen), the store's id and the one its next generation takes. */
 	gen = 0;
 	uid = "fake-uid";
+	nextUid: string | undefined;
 
 	constructor(blocks = new Map<number, Uint8Array>()) {
 		this.blocks = blocks;
 	}
 
 	async open(): Promise<StoreIndex> {
-		return { keys: new Set(this.blocks.keys()), initialized: true, gen: this.gen, uid: this.uid };
+		return { keys: new Set(this.blocks.keys()), initialized: true, gen: this.gen, uid: this.uid, nextUid: this.nextUid };
 	}
 
 	getBlocks(list: number[]): Promise<Map<number, Uint8Array>> {
@@ -93,7 +94,7 @@ class FakeStore implements OverlayStore {
 		return d.promise;
 	}
 
-	save(puts: Array<[number, Uint8Array]>, dels: number[], meta?: { gen: number }): Promise<void> {
+	save(puts: Array<[number, Uint8Array]>, dels: number[], meta?: { gen: number; uid?: string }): Promise<void> {
 		this.log.push(["save", puts.map(([b]) => b), dels.slice()]);
 		const commit = () => {
 			if (this.failNext) {
@@ -103,6 +104,10 @@ class FakeStore implements OverlayStore {
 			for (const [b, v] of puts) this.blocks.set(b, v.slice());
 			for (const b of dels) this.blocks.delete(b);
 			if (meta) this.gen = meta.gen;
+			if (meta?.uid !== undefined) {
+				this.uid = meta.uid;
+				this.nextUid = undefined;
+			}
 		};
 		if (!this.holdSaves) return Promise.resolve().then(commit);
 		const d = deferred();
@@ -802,6 +807,30 @@ test("snapshots: a CowDisk's write generation starts with the first write after 
 	assert.equal(snapshotDiskMismatch([d.snapshotState()], [d2]), null);
 	await wr(d2, 0, fill(4));
 	assert.match(snapshotDiskMismatch([d.snapshotState()], [d2]) ?? "", /written after the snapshot \(generation 7, the snapshot has 6\)/);
+});
+
+test("snapshots: a store's next uid (an import with a snapshot's uid) is the CowDisk's from its first write, and saved with that generation", async () => {
+	const store = new FakeStore();
+	store.gen = 5;
+	store.uid = "0123abcd";
+	store.nextUid = "4567ef";
+	const d = await new CowDisk(new ZeroBase(64 * B), { store, log: () => {} }).open();
+	const imported = d.snapshotState();
+	assert.match(imported.identity, /uid=0123abcd$/);
+	await wr(d, 0, fill(1));
+	assert.deepEqual([d.snapshotState().gen, d.snapshotState().identity.split(" ").at(-1)], [6, "uid=4567ef"], "before the save too (a seal now records it)");
+	store.failNext = 1;
+	await assert.rejects(async () => { await d.flush(); });
+	assert.deepEqual([store.gen, store.uid], [5, "0123abcd"], "a failed save changes nothing");
+	await d.flush();
+	assert.deepEqual([store.gen, store.uid, store.nextUid], [6, "4567ef", undefined], "the new uid in the generation's save");
+	await wr(d, B, fill(2));
+	await d.flush();
+	assert.equal(store.uid, "4567ef");
+	// The next session: the saved uid; the imported snapshot no longer matches.
+	const d2 = await new CowDisk(new ZeroBase(64 * B), { store, log: () => {} }).open();
+	assert.deepEqual(d2.snapshotState(), d.snapshotState());
+	assert.match(snapshotDiskMismatch([imported], [d2]) ?? "", /is not the disk of the snapshot/);
 });
 
 test("snapshots: a seal saves exactly the blocks written before it, even while the guest writes on", async () => {

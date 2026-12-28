@@ -31,10 +31,12 @@
 //
 // The header holds the identity (what the disk is: the data disk's
 // "<name>-<version> size=<bytes> bs=4096"), the size, a random uid (new when
-// the disk is formatted, unless the format copies another disk's), the
-// write generation (snapshots, below), and `complete`: a disk is usable only
-// once a format finished (its blocks durable, then the header). A disk
-// without a complete header is wiped and formatted again by its owner.
+// the disk is formatted, unless the format copies another disk's; one that
+// takes a snapshot's uid also holds the uid its first write generation
+// takes, nextUid), the write generation (snapshots, below), and `complete`:
+// a disk is usable only once a format finished (its blocks durable, then the
+// header). A disk without a complete header is wiped and formatted again by
+// its owner.
 //
 // Snapshots (core/block.ts): the generation goes up before the first write
 // after open and after each snapshotSeal(), and the header carrying it is
@@ -108,6 +110,8 @@ export interface OpfsHeader {
 	uid: string;
 	/** The write generation (snapshots). */
 	gen: number;
+	/** The uid the next write generation takes (OpfsFormat.nextUid), once. */
+	nextUid?: string;
 	/** A format finished: the disk may be used. */
 	complete: boolean;
 	/** How it was made: "template", "imported", "migrated", ... */
@@ -138,6 +142,13 @@ export interface OpfsFormat {
 	uid?: string;
 	/** Default 0. */
 	gen?: number;
+	/**
+	 * The uid the first write generation takes instead of `uid`: for a disk
+	 * given a machine snapshot's uid (importDataDisk()), so that its writes
+	 * never pass for that disk's (another import of the same image writes
+	 * under another uid).
+	 */
+	nextUid?: string;
 	origin?: string;
 	from?: string;
 	/** Blocks to write (a kwsparse image: the template or an import), 4 KiB each. */
@@ -212,7 +223,8 @@ function decodeSlot(s: Uint8Array): OpfsHeader | null {
 	try {
 		const h = JSON.parse(new TextDecoder().decode(json)) as OpfsHeader;
 		if (h?.v !== 1 || !Number.isSafeInteger(h.seq) || typeof h.identity !== "string" || !Number.isSafeInteger(h.size) ||
-			!Number.isSafeInteger(h.extent) || h.extent <= 0 || h.extent % BLOCK || typeof h.uid !== "string" || !Number.isSafeInteger(h.gen)) return null;
+			!Number.isSafeInteger(h.extent) || h.extent <= 0 || h.extent % BLOCK || typeof h.uid !== "string" || !Number.isSafeInteger(h.gen) ||
+			(h.nextUid !== undefined && typeof h.nextUid !== "string")) return null;
 		return h;
 	} catch {
 		return null;
@@ -415,11 +427,11 @@ export class OpfsDisk implements BlockDevice {
 		try { this.onError?.(e); } catch {}
 	}
 
-	/** A write is submitted: the first one after open or a seal starts a new generation, durable before the data. */
+	/** A write is submitted: the first one after open or a seal starts a new generation (with the header's nextUid, if any), durable before the data. */
 	#touch(): void {
 		if (!this.#sealed) return;
-		const h = this.header!;
-		this.#writeHeader({ ...h, gen: h.gen + 1 });
+		const { nextUid, ...h } = this.header!;
+		this.#writeHeader({ ...h, gen: h.gen + 1, ...(nextUid !== undefined ? { uid: nextUid } : {}) });
 		this.#sealed = false;
 	}
 
@@ -811,7 +823,7 @@ export class OpfsDisk implements BlockDevice {
 	 * all three. Until completeFormat() the disk refuses guest I/O, and a
 	 * disk opened after a cut-off format is not complete.
 	 */
-	async beginFormat({ identity, size, uid = newUid(), gen = 0, origin, from }: Omit<OpfsFormat, "image">): Promise<void> {
+	async beginFormat({ identity, size, uid = newUid(), gen = 0, nextUid, origin, from }: Omit<OpfsFormat, "image">): Promise<void> {
 		if (!this.#meta) throw new Error(`${this.name}: closed`);
 		if (!(size > 0) || size % 512) throw new Error(`${this.name}: bad size ${size}`);
 		await this.#idle();
@@ -819,7 +831,7 @@ export class OpfsDisk implements BlockDevice {
 		this.#dirty.clear();
 		this.complete = false;
 		this.extent = OPFS_EXTENT;
-		this.#writeHeader({ identity, size, extent: this.extent, uid, gen, complete: false, origin, from, created: Date.now() });
+		this.#writeHeader({ identity, size, extent: this.extent, uid, gen, ...(nextUid !== undefined ? { nextUid } : {}), complete: false, origin, from, created: Date.now() });
 		for (const n of await this.dir.list()) if (n !== META) await this.dir.remove(n);
 		this.#present.clear();
 		this.#sizes.clear();

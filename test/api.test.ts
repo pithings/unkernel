@@ -1242,6 +1242,46 @@ console.log(r.stdout + r.stderr);
 		}
 	});
 
+	// web/disk.ts's IndexedDB data disk (over an in-memory IndexedDB, idb-fake.ts), with a machine snapshot that travels with it.
+	test("data disk in IndexedDB: a snapshot travels with its exported disk to another browser (export, import with the snapshot's uid and gen, restore)", async (t) => {
+		const { importDataDisk, openDataDisk } = await import("../js/web/disk.ts");
+		const { FakeIdbFactory, inProfile } = await import("./idb-fake.ts");
+		const module = await WebAssembly.compile(readFileSync(kernelFile));
+		const tpl = bundledBoot(module).datadisk;
+		assert.ok(tpl, "the bundle carries the data disk template (kernel/build.sh datadisk)");
+		const quiet = { log: () => {} };
+		// The first browser: the guest writes to /data, a snapshot stops the machine, the page exports the disk.
+		const { snap, bytes } = await inProfile(new FakeIdbFactory(), async () => {
+			const disk = await openDataDisk({ template: tpl, ...quiet });
+			const vm = await boot(t, { kernel: module, disks: [disk], ...quiet });
+			const { waitFor } = screen(vm);
+			await waitFor(PROMPT);
+			const w = await vm.exec("sh", ["-c", "echo kept-$((6*7)) > /data/kept.txt && sync"], { user: "root" });
+			assert.equal(w.exitCode, 0, w.stderr);
+			const snap = sdk.decodeSnapshot(sdk.encodeSnapshot(await vm.snapshot({ stop: true })));
+			const { parts } = await disk.exportParts();
+			await disk.store!.close!();
+			return { snap, bytes: new Uint8Array(await new Blob(parts).arrayBuffer()) };
+		});
+		const saved = snap.disks[0]!;
+		const uid = /uid=([0-9a-f]+)$/.exec(saved.identity)?.[1];
+		assert.ok(uid, saved.identity);
+		// Another browser: the file imported as the snapshot's disk, then the restore.
+		await inProfile(new FakeIdbFactory(), async () => {
+			await importDataDisk(bytes, { uid, gen: saved.gen, ...quiet });
+			const disk = await openDataDisk({ template: tpl, ...quiet });
+			const vm = await boot(t, { kernel: module, disks: [disk], restore: snap, ...quiet });
+			const r = await vm.exec("cat", ["/data/kept.txt"]);
+			assert.equal(r.stdout.trim(), "kept-42");
+			const w = await vm.exec("sh", ["-c", "echo more > /data/more.txt && sync"], { user: "root" });
+			assert.equal(w.exitCode, 0, w.stderr);
+			assert.doesNotMatch(disk.snapshotState().identity, new RegExp(`uid=${uid}$`), "once written, a disk of its own");
+			assert.match(sdk.snapshotDiskMismatch([saved], [disk]) ?? "", /is not the disk of the snapshot/);
+			assert.equal((await vm.stop({ reason: "test end" })).kind, "stopped");
+			await disk.store!.close!();
+		});
+	});
+
 	// lz4 decompresses a cluster into its output pages as one buffer, which erofs maps with vm_map_ram(); the flat
 	// vmalloc (kernel.md, Memory model) cannot map scattered pages, so erofs bounces them through a contiguous buffer.
 	test("erofs: lz4 and lz4hc images, also with big physical clusters, read back what mkfs.erofs packed",
