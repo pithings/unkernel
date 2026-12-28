@@ -49,8 +49,10 @@ The host side: js.md, CPU threads.
   sees every CPU. kwparkd brings up what is left before a park cycle
   (`kw_smp_bringup_sync()`): a CPU that came up after a snapshot would
   find no state to resume. `kw.smp=boot` brings them up in `smp_init()`;
-  `kw.smp=NS` sets the idle in ns (0: the first). `kwtty serve` polls
-  every 25 ms, longer than that idle, and does not wait with `nosmp`,
+  `kw.smp=NS` sets the idle in ns (0: the first). `kwtty serve` writes
+  `/sys/module/kernel/parameters/kw_smp_bringup` to run
+  `kw_smp_bringup_sync()` at once (falling back to polling every 25 ms on
+  older kernels without it), and does not wait with `nosmp`,
   `kw.smp=boot` or a `maxcpus=` other than NR_CPUS (the kernel brings up
   what it will before init then).
 - **The data-segment flag.** With a shared memory every instance's start
