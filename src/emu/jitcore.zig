@@ -2160,7 +2160,7 @@ pub fn Jit(comptime I: type) type {
             }
             /// After the tag of the entry in `I.l_e` / `I.l_e32` matched: push
             /// the host address of `I.l_va` as a memory operand.
-            fn tlbHost(e: *Emit, tlb_off: u64) void {
+            pub fn tlbHost(e: *Emit, tlb_off: u64) void {
                 if (e.mem32) {
                     e.get(I.l_e32);
                     e.mem(W.i32_load, 2, e.tlbAt(tlb_off) + 8);
@@ -2274,6 +2274,59 @@ pub fn Jit(comptime I: type) type {
                 e.k64(12);
                 e.op(W.i64_shr_u);
                 e.op(W.i64_ne);
+            }
+
+            /// Verify an external tenured block (at `idx`, `pc`, tenured op number `op_num`,
+            /// length `ninsn`) before executing it inline: poll, budget, decode op and exec-TLB
+            /// generation (cached in `l_g` bit `g_bit` inside regions). Stops at `pc` on any miss.
+            pub fn checkExternalBlock(e: *Emit, idx: u32, pc: u64, op_num: u32, ninsn: u8, g_bit: u64) void {
+                I.poll(e);
+                e.get(l_jl);
+                e.k64(ninsn);
+                e.op(W.i64_lt_u);
+                e.op(W.i32_or);
+                e.open(W.@"if", W.void_t);
+                e.statInc(Jx.region_stop);
+                e.exit(pc, code_done_stop);
+                e.brExit();
+                e.close();
+                if (e.rg != null) {
+                    e.get(l_g);
+                    e.k64(g_bit);
+                    e.op(W.i64_and);
+                    e.op(W.i64_eqz);
+                    e.open(W.@"if", W.void_t);
+                }
+                const at = blocks_off + @as(u64, idx) * @sizeOf(Block);
+                const op_off = e.cpuAddr(at + @offsetOf(Block, "op"));
+                e.mem(W.i32_load, 2, op_off);
+                e.k32(@bitCast(op_num));
+                e.op(W.i32_ne);
+                const xset: u64 = tlb_x_off + 2 * ((pc >> 12) % xtlb_sets) * @sizeOf(XTlb) + @offsetOf(XTlb, "gen");
+                const tg_off = e.cpuAddr(at + @offsetOf(Block, "tgen"));
+                e.mem(W.i64_load, 3, tg_off);
+                e.tee(l_tg);
+                const s0_off = e.cpuAddr(xset);
+                e.mem(W.i64_load, 3, s0_off);
+                e.op(W.i64_ne);
+                e.get(l_tg);
+                const s1_off = e.cpuAddr(xset + @sizeOf(XTlb));
+                e.mem(W.i64_load, 3, s1_off);
+                e.op(W.i64_ne);
+                e.op(W.i32_and);
+                e.op(W.i32_or);
+                e.open(W.@"if", W.void_t);
+                e.statInc(Jx.region_stale);
+                e.exit(pc, code_done_stop);
+                e.brExit();
+                e.close();
+                if (e.rg != null) {
+                    e.get(l_g);
+                    e.k64(g_bit);
+                    e.op(W.i64_or);
+                    e.set(l_g);
+                    e.close();
+                }
             }
 
             /// Self-loop back edge: stop (pc = block start, done) when `I.poll`
@@ -2810,6 +2863,10 @@ pub fn Jit(comptime I: type) type {
             }
             var rg: Region = .{ .cpu = cpu };
             gatherRegion(cpu, b, &rg);
+            if (@hasDecl(I, "prepareRegion")) I.prepareRegion(cpu, &rg);
+            for (rg.idx[0..rg.n]) |x| {
+                if (cpu.blocks()[x].op == kwemu.op_gone) return windowClose(cpu) or true;
+            }
             install(cpu, &rg, b.pc >> 12, null, 0);
             // Making room in the tenured ring may have dropped b's ops.
             return windowClose(cpu) or b.op == kwemu.op_gone;
@@ -3070,6 +3127,10 @@ pub fn Jit(comptime I: type) type {
                 }
             }
             windowOpen(cpu);
+            if (@hasDecl(I, "prepareRegion")) I.prepareRegion(cpu, &rg);
+            for (rg.idx[0..rg.n]) |x| {
+                if (cpu.blocks()[x].op == kwemu.op_gone) return windowClose(cpu) or true;
+            }
             install(cpu, &rg, pool(cpu)[s].page, s, min_grow_n);
             // Making room in the tenured ring may have dropped b's ops.
             return windowClose(cpu) or b.op == kwemu.op_gone;

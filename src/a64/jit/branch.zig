@@ -50,13 +50,95 @@ const Block = kwemu.Block;
 const Region = jc.Region;
 const W = jc.W;
 const alu = @import("alu.zig");
+const tier = @import("../tier.zig");
 
 pub const kinds = [_]ops.H{
     .bcond_x, .cbz_x, .tbz_x, .b_f, .bl_f, .bcond, .cbz, .tbz, .b, .bl, .br, .blr, .goto, .mov_sp,
 };
 
 /// This family's part of the module's emission state (`e.x.branch`).
-pub const Ext = struct {};
+pub const Ext = struct {
+    /// Block-table index of the active tenured static TLSDESC resolver, or `maxInt(u32)`.
+    tls_idx: u32 = std.math.maxInt(u32),
+};
+
+/// Whether a block's ops `o` end in an AArch64 TLSDESC call (`blr xR` where
+/// `xR` was loaded from `[x0, #off]` and `x0` was formed as `x0 + #off` or
+/// `adr x0` + `ldr xR, [x0]`).
+fn isTlsdescCall(o: []const Op) bool {
+    if (o.len < 3) return false;
+    const last = o[o.len - 1];
+    if (last.h != .blr) return false;
+    const r = last.b;
+    if (r == 0 or r >= 31) return false;
+    const rbit = @as(u32, 1) << @intCast(r);
+    // Scan backwards at most 6 ops before `blr xR`.
+    var i: usize = o.len - 1;
+    const lo: usize = if (o.len > 7) o.len - 7 else 0;
+    var add_off: ?u64 = null;
+    var ldr_off: ?u64 = null;
+    var x0_dead = false;
+    while (i > lo) {
+        i -= 1;
+        const op = o[i];
+        // Small model: `ldr xR, [x0, #off]; ...; add x0, x0, #off; ...; blr xR`
+        if (add_off == null and !x0_dead and op.h == .add_i and op.a == 0 and op.b == 0 and op.d == 0) {
+            add_off = op.imm;
+            continue;
+        }
+        if (ldr_off == null and op.h == .ldr64_i and op.a == r and op.b == 0 and op.d == 0 and op.g == 0) {
+            if (add_off) |off| {
+                if (op.imm == off) return true;
+                return false;
+            }
+            if (!x0_dead and op.imm == 0) {
+                ldr_off = 0;
+                continue;
+            }
+            return false;
+        }
+        // Tiny/pre-added model: `movi x0, ...` or `add x0, x0, ...` feeding `ldr xR, [x0]`
+        if (ldr_off != null and !x0_dead and ((op.h == .movi and op.a == 0) or (op.h == .add_i and op.a == 0 and op.d == 0))) {
+            return true;
+        }
+        const u = jit.usage(op);
+        if (u.write & rbit != 0) return false;
+        if (u.write & 1 != 0) x0_dead = true;
+    }
+    return false;
+}
+
+/// If the CPU has a valid decoded static TLSDESC block still in the nursery and
+/// any block in `rg` has a TLSDESC call site, tenure the resolver block so the
+/// module can guard it by its permanent tenured op number.
+pub fn prepareRegion(cpu: *kwemu.Cpu, rg: *const Region) void {
+    const idx = cpu.priv.a64.tlsdesc_idx;
+    const blks = cpu.blocks();
+    if (idx >= blks.len) return;
+    const tb = &blks[idx];
+    if (tb.op == kwemu.op_gone or tb.op >= cpu.priv.nursery) return;
+    if (tb.tgen == 0 or tb.tgen != cpu.execGenOf(tb.pc)) return;
+    if (!tier.isStaticTlsdesc(jit.ops(cpu, tb))) return;
+    for (0..rg.n) |m| {
+        if (isTlsdescCall(jit.ops(cpu, rg.block(m)))) {
+            cpu.tenure(tb, jit.slots(tb));
+            return;
+        }
+    }
+}
+
+pub fn beginModule(e: *Emit, cpu: *kwemu.Cpu, b: *const Block, rg: ?*const Region) void {
+    _ = .{ b, rg };
+    e.x.branch = .{};
+    const idx = cpu.priv.a64.tlsdesc_idx;
+    const blks = cpu.blocks();
+    if (idx >= blks.len) return;
+    const tb = &blks[idx];
+    if (tb.op == kwemu.op_gone or tb.op < cpu.priv.nursery) return;
+    if (tb.tgen == 0 or tb.tgen != cpu.execGenOf(tb.pc)) return;
+    if (!tier.isStaticTlsdesc(jit.ops(cpu, tb))) return;
+    e.x.branch.tls_idx = idx;
+}
 
 pub fn supported(o: Op) bool {
     return switch (o.h) {
@@ -261,6 +343,7 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
         },
         .br, .blr => {
             jit.sync(e);
+            alu.exactNow(e);
             // The target first: BLR X30 jumps to the old x30.
             cm.get(e, o.b);
             // c.untag: the target and its bit 55 copied over the top byte.
@@ -275,6 +358,54 @@ pub fn emit(e: *Emit, o: Op, at: At) void {
             if (o.h == .blr) {
                 e.k64(at.b.end_pc);
                 cm.set(e, 30);
+                // Inline static TLSDESC (`ldr x0, [x0, #8]; ret`) on matching sites:
+                // avoids cross-page indirect hops and resolver region growth.
+                if (e.x.branch.tls_idx != std.math.maxInt(u32) and isTlsdescCall(e.x.member) and
+                    (e.use.?.read & 1) != 0 and (e.use.?.write & 1) != 0)
+                {
+                    const idx = e.x.branch.tls_idx;
+                    const tb = &e.cpu().blocks()[idx];
+                    const tls_pc = tb.pc;
+                    const tls_op = tb.op;
+                    const tls_ninsn: u8 = @intCast(tb.ninsn);
+                    e.get(cm.l_npc);
+                    e.k64(tls_pc);
+                    e.op(W.i64_eq);
+                    e.open(W.@"if", W.void_t);
+                    // l_g bits 0..15 belong to region members and 16..19 to mem.zig's rg_hoist.
+                    const g_bit: u64 = @as(u64, 1) << (jc.max_members + cm.n_hoist);
+                    e.checkExternalBlock(idx, tls_pc, tls_op, tls_ninsn, g_bit);
+                    // Data-TLB read check for [x0 + 8] before mutating x0 or charging jl.
+                    cm.get(e, 0);
+                    e.k64(8);
+                    e.op(W.i64_add);
+                    e.set(cm.l_va);
+                    e.tlbProbe(jc.tlb_r_off, 8);
+                    e.hintUnlikely();
+                    e.open(W.@"if", W.void_t);
+                    e.exit(tls_pc, jc.code_done_stop);
+                    e.brExit();
+                    e.close();
+                    e.tlbHost(jc.tlb_r_off);
+                    e.mem(W.i64_load, 3, 0);
+                    cm.set(e, 0);
+                    e.get(jc.l_jl);
+                    e.k64(tls_ninsn);
+                    e.op(W.i64_sub);
+                    e.set(jc.l_jl);
+                    if (e.rg) |rg| {
+                        if (rg.memberAt(at.b.end_pc)) |ret_m| {
+                            e.toMember(rg, ret_m);
+                        } else {
+                            e.exit(at.b.end_pc, jc.code_done);
+                            e.brExit();
+                        }
+                    } else {
+                        e.exit(at.b.end_pc, jc.code_done);
+                        e.brExit();
+                    }
+                    e.close();
+                }
             }
             e.k64(jc.code_done);
             e.set(cm.l_code);
@@ -611,7 +742,6 @@ test "a64 jit branch: blr" {
 const mach = @import("../machine.zig");
 const Machine = mach.Machine;
 const Regs = mach.Regs;
-const tier = @import("../tier.zig");
 const jt = @import("tests.zig");
 const tt = std.testing;
 const R: u64 = 2;
@@ -923,7 +1053,7 @@ test "a64 jit branch: a self-loop runs inside a region as a guest: exact budgets
     // Most passes stay in the region: few entries per 10000 instructions.
     const before = p.m[0].cpu.priv.jit.entries;
     _ = try p.go(guest_loop.regs, 10000);
-    try tt.expect(p.m[0].cpu.priv.jit.entries - before < 50);
+    if (p.m[0].cpu.priv.jit.entries - before >= 50) return error.TooManyEntries;
     // A changed code epoch (a stand-in compiled code reads; `run` reads the
     // real one): every poll stops, and the budget still ends exactly.
     var fake: u64 = p.m[0].cpu.priv.a64.seen_epoch +% 1;
@@ -1033,4 +1163,108 @@ test "a64 jit branch: compiled loops leave when another CPU rewrites their code 
         // The new SVC runs compiled (jitcore.zig, code_syscall).
         try tt.expectEqual(@as(u64, 0), m.cpu.priv.jit.handbacks);
     }
+}
+
+test "a64 jit branch: inlined static TLSDESC calls: budgets, faults, fallback, BTI, and code invalidation" {
+    var p = try Pair.init();
+    defer p.deinit();
+    // Caller on page 0 (0x10000):
+    //   adrp x0, 0x40000        (page delta = 0x30 pages -> immlo=0, immhi=0xc)
+    //   ldr  x1, [x0, #0x10]    (0xf940_0801)
+    //   add  x0, x0, #0x10      (0x9100_4000)
+    //   blr  x1                 (0xd63f_0020)
+    //   add  x2, x2, x0         (0x8b00_0042)
+    //   b    0x10000
+    const adrp_x0_40000: u32 = 0x9000_0180; // pc=0x10000 -> page 0x10000 + (0x30 << 12) = 0x40000
+    const ldr_x1_x0_10: u32 = 0xf940_0801;
+    const add_x0_x0_10: u32 = 0x9100_4000;
+    const add_x2_x2_x0: u32 = 0x8b00_0042;
+    const ldr_x0_x0_8: u32 = 0xf940_0400;
+    const bti_c: u32 = 0xd503_245f;
+    const caller = [_]u32{ adrp_x0_40000, ldr_x1_x0_10, add_x0_x0_10, encBlr(1), add_x2_x2_x0, encB(0x10014, 0x10000) };
+
+    // 1) Plain 2-insn resolver and BTI-prefixed 3-insn resolver at 0x20000;
+    //    alternate ("dynamic") resolver at 0x20020 returning 99.
+    //    Also include a loop-invariant load `ldr x4, [x3]` after the call so
+    //    region hoisting (`l_g` bit 16+) runs in the same region as TLSDESC (`l_g` bit 20).
+    const ldr_x4_x3: u32 = 0xf940_0064; // ldr x4, [x3]
+    const add_x2_x2_x4: u32 = 0x8b04_0042; // add x2, x2, x4
+    const caller_hoist = [_]u32{ adrp_x0_40000, ldr_x1_x0_10, add_x0_x0_10, encBlr(1), ldr_x4_x3, add_x2_x2_x0, add_x2_x2_x4, encB(0x1001c, 0x10000) };
+    _ = caller;
+    const resolvers = [_]struct { words: []const u32, insns: u64 }{
+        .{ .words = &.{ ldr_x0_x0_8, encRet(30), svc, svc, svc, svc, svc, svc, movz(0, 99), encRet(30) }, .insns = 2 },
+        .{ .words = &.{ bti_c, ldr_x0_x0_8, encRet(30), svc, svc, svc, svc, svc, movz(0, 99), encRet(30) }, .insns = 3 },
+    };
+    for (resolvers) |res| {
+        p.load(&caller_hoist, res.words);
+        for (&p.m) |*m| {
+            std.mem.writeInt(u64, m.at(0x40010)[0..8], 0x20000, .little);
+            std.mem.writeInt(u64, m.at(0x40018)[0..8], 0x1234, .little);
+            std.mem.writeInt(u64, m.at(0x40040)[0..8], 7, .little);
+        }
+        var regs0: Regs = .{ .pc = 0x10000 };
+        regs0.x[3] = 0x40040;
+        // Decode/compile the static resolver at 0x20000 first (as ld-musl/ld-linux does
+        // before any individual caller site gets hot; eager mode compiles caller on entry 1).
+        var warm_res: Regs = .{ .pc = 0x20000 };
+        warm_res.x[0] = 0x40010;
+        warm_res.x[30] = 0x10020; // svc
+        try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(warm_res, 100));
+        // Warm up: caller region compiles with static TLSDESC inlined.
+        try tt.expectEqual(@as(u32, mach.EV_BUDGET), try p.go(regs0, 5000));
+        const hb0 = if (jc.enabled) p.m[0].cpu.priv.jit.handbacks else 0;
+        // Exact budget parity at every single instruction boundary.
+        for (1..100) |budget| _ = try p.go(regs0, budget);
+        for ([_]u64{ 997, 998, 999, 1000, 1001, 4096 }) |budget| _ = try p.go(regs0, budget);
+        if (jc.enabled) {
+            try tt.expectEqual(hb0, p.m[0].cpu.priv.jit.handbacks);
+            // Inlined loop stays in one module entry for the entire 10,000-insn run.
+            const before = p.m[0].cpu.priv.jit.entries;
+            _ = try p.go(regs0, 10000);
+            try tt.expectEqual(@as(u64, 1), p.m[0].cpu.priv.jit.entries - before);
+        }
+
+        // Dynamic fallback: point descriptor entry to 0x20020 (2 insns, returns 99 -> 10 insns/iter).
+        for (&p.m) |*m| std.mem.writeInt(u64, m.at(0x40010)[0..8], 0x20020, .little);
+        try tt.expectEqual(@as(u32, mach.EV_BUDGET), try p.go(regs0, 20 * 10));
+        try tt.expectEqual(@as(u64, 99), p.m[0].regs.x[0]);
+        try tt.expectEqual(@as(u64, 20 * (99 + 7)), p.m[0].regs.x[2]);
+
+        // Restore static resolver and verify code invalidation (IC IVAU on another CPU).
+        for (&p.m) |*m| std.mem.writeInt(u64, m.at(0x40010)[0..8], 0x20000, .little);
+        try tt.expectEqual(@as(u32, mach.EV_BUDGET), try p.go(regs0, 20 * (8 + res.insns)));
+        try tt.expectEqual(@as(u64, 0x1234), p.m[0].regs.x[0]);
+        try tt.expectEqual(@as(u64, 20 * (0x1234 + 7)), p.m[0].regs.x[2]);
+        for (&p.m) |*m| {
+            const words: []align(1) u32 = std.mem.bytesAsSlice(u32, m.at(0x20000)[0..16]);
+            words[0] = movz(0, 77);
+            words[1] = encRet(30);
+        }
+        const other = try p.m[0].newCpu();
+        defer p.m[0].freeCpu(other);
+        other.flushAll();
+        tier.icIvau(other, 0x20000);
+        p.m[1].cpu.flushAll();
+        try tt.expectEqual(@as(u32, mach.EV_BUDGET), try p.go(regs0, 20 * 10));
+        try tt.expectEqual(@as(u64, 77), p.m[0].regs.x[0]);
+        try tt.expectEqual(@as(u64, 20 * (77 + 7)), p.m[0].regs.x[2]);
+    }
+
+    // 2) Faulting descriptor load ([x0 + 8] unmapped at 0x41000): exact pc = 0x20000 and icount.
+    const ldr_x1_x0_ff8: u32 = 0xf947_fc01; // ldr x1, [x0, #0xff8]
+    const add_x0_x0_ff8: u32 = 0x913f_e000; // add x0, x0, #0xff8
+    const fault_caller = [_]u32{ adrp_x0_40000, ldr_x1_x0_ff8, add_x0_x0_ff8, encBlr(1), svc };
+    p.load(&fault_caller, &.{ ldr_x0_x0_8, encRet(30) });
+    for (&p.m) |*m| std.mem.writeInt(u64, m.at(0x40ff8)[0..8], 0x20000, .little);
+    // First run the static resolver at 0x20000 with a valid descriptor so it is decoded/tenured.
+    for (&p.m) |*m| std.mem.writeInt(u64, m.at(0x40008)[0..8], 55, .little);
+    var warm: Regs = .{ .pc = 0x20000 };
+    warm.x[0] = 0x40000;
+    warm.x[30] = 0x10010;
+    try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(warm, 100));
+    // Now run fault_caller: [0x40ff8 + 8] = 0x41000 is unmapped -> EV_FAULT at pc=0x20000.
+    const ev = try p.go(.{ .pc = 0x10000 }, 100);
+    try tt.expectEqual(@as(u32, mach.EV_FAULT), ev);
+    try tt.expectEqual(@as(u64, 0x20000), p.m[0].regs.pc);
+    try tt.expectEqual(@as(u64, 0x10010), p.m[0].regs.x[30]);
 }

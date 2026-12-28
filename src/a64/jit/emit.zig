@@ -320,8 +320,13 @@ pub fn blockUse(o: []const Op) Use {
     return u;
 }
 
+pub fn prepareRegion(cpu: *Cpu, rg: *const jc.Region) void {
+    branch.prepareRegion(cpu, rg);
+}
+
 pub fn beginModule(e: *Emit, cpu: *Cpu, b: *const Block, rg: ?*const jc.Region) void {
     mem.beginModule(e, cpu, b, rg);
+    branch.beginModule(e, cpu, b, rg);
 }
 
 pub fn beginRegion(e: *Emit, cpu: *Cpu, rg: *const jc.Region, use: Use) void {

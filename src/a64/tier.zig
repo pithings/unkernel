@@ -70,6 +70,9 @@ pub const Blocks = struct {
             if (Cpu.hostRead(u32, page + (pc & page_mask)) != raw[k]) return false;
             pc = ops.nextPc(op, pc);
         }
+        if (b.ninsn <= 3 and isStaticTlsdesc(arena[at..][0..b.n])) {
+            cpu.priv.a64.tlsdesc_idx = @intCast((@intFromPtr(b) - @intFromPtr(cpu.blocks().ptr)) / @sizeOf(Block));
+        }
         return true;
     }
 
@@ -153,8 +156,21 @@ pub const Blocks = struct {
             .ninsn = @intCast(ninsn),
             .mask = mask,
         };
+        if (ninsn <= 3 and isStaticTlsdesc(o[0..n])) {
+            cpu.priv.a64.tlsdesc_idx = @intCast((@intFromPtr(b) - @intFromPtr(cpu.blocks().ptr)) / @sizeOf(Block));
+        }
     }
 };
+
+/// Whether decoded block ops `o` are the AArch64 static TLSDESC resolver
+/// (`ldr x0, [x0, #8]; ret`, optionally prefixed by a single `nop`/`bti c`).
+pub fn isStaticTlsdesc(o: []const Op) bool {
+    const off: usize = if (o.len == 2) 0 else if (o.len == 3 and o[0].h == .nop) 1 else return false;
+    const ld = o[off];
+    const ret = o[off + 1];
+    return ld.h == .ldr64_i and ld.a == 0 and ld.b == 0 and ld.d == 0 and ld.g == 0 and ld.imm == 8 and
+        ret.h == .br and ret.b == 30;
+}
 
 /// pc of the op `k` instructions into block `b`.
 pub fn pcAt(cpu: *Cpu, b: *const Block, k: usize) u64 {

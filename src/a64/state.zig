@@ -60,6 +60,8 @@ pub const Priv = extern struct {
     /// Written only on those returns; the kernel's profiler reads them
     /// through kw_debug_last_stop.
     stop_tier: u32 = 0,
-    _stop_pad: u32 = 0,
+    /// Block-table index of a decoded static TLSDESC resolver (`ldr x0, [x0, #8]; ret`),
+    /// or `maxInt(u32)` when none is known. Used by the JIT to inline static TLSDESC calls.
+    tlsdesc_idx: u32 = std.math.maxInt(u32),
     stop_block: u64 = 0,
 };
