@@ -659,7 +659,7 @@ export class Kernel {
 		if (!this.secondaries.length || this.irqAddr === undefined) return;
 		const r = Atomics.waitAsync(this.i32(), this.irqAddr >> 2, 0, timeoutMs);
 		if (r.async) void r.value.then(done);
-		else if (r.value === "not-equal") queueMicrotask(done);
+		else if (r.value === "not-equal" || r.value === "timed-out") queueMicrotask(done);
 	}
 
 	/** JIT counters per CPU (CPU 0 first; the others as their hosts last mirrored them). */
