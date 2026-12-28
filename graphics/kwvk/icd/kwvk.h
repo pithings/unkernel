@@ -167,6 +167,8 @@ struct kw_ranges {
 void kw_ranges_add(struct kw_ranges *r, VkDeviceSize lo, VkDeviceSize hi);
 struct kw_buffer {
 	uint32_t id;
+	int refs; /* 1 for the VkBuffer handle + descriptor slots, buffer views, command buffers, in-flight readbacks */
+	int dead; /* 1 once vkDestroyBuffer has unlinked it (under d->mu) */
 	VkDeviceSize size;
 	VkBufferUsageFlags usage;
 	struct kw_memory *mem;
