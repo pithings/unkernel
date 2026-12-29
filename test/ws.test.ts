@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { createServer, connect as tcpConnect, type Server, type Socket } from "node:net";
 import { Duplex } from "node:stream";
 import type { GuestConnect } from "../js/core/http.ts";
-import { WebSocketHandshakeError, websocketOver, type GuestWebSocket } from "../js/core/index.ts";
+import { WebSocketHandshakeError, websocketOver, websocketEvents, type GuestWebSocket, type GuestWebSocketEvents } from "../js/core/index.ts";
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -276,6 +276,162 @@ test("cancelling messages closes the connection", async () => {
 	const ws = await websocketOver(connect, "ws://localhost/");
 	await ws.messages.cancel();
 	assert.deepEqual(await ws.closed, { code: 1000, reason: "", wasClean: true });
+	await done;
+	server.close();
+});
+
+const closedEvent = (ws: GuestWebSocketEvents): Promise<CloseEvent> =>
+	new Promise((resolve) => ws.addEventListener("close", resolve, { once: true }));
+
+test("events: ordered text and binary messages followed by clean close", async () => {
+	const { connect, done, server } = await setup(async (p) => {
+		const request = await p.head();
+		p.accept(request.headers.get("sec-websocket-key")!);
+
+		const sent = await p.frame();
+		assert.equal(sent!.payload.toString(), "hello");
+
+		p.send(1, "first");
+		p.send(2, new Uint8Array([1, 2]));
+		p.close(1000, "done");
+
+		assert.equal((await p.frame())!.op, 8);
+		p.socket.end();
+	});
+
+	const ws = websocketEvents(connect, "ws://localhost/");
+	const events: unknown[] = [];
+	const closed = closedEvent(ws);
+
+	ws.addEventListener("open", () => {
+		events.push("open");
+		ws.send("hello");
+	});
+	ws.addEventListener("message", (event) => events.push(event.data));
+	ws.addEventListener("error", () => events.push("error"));
+	ws.addEventListener("close", () => events.push("close"));
+
+	assert.deepEqual(events, []);
+
+	const end = await closed;
+	assert.deepEqual(events, ["open", "first", new Uint8Array([1, 2]), "close"]);
+	assert.deepEqual(
+		[end.code, end.reason, end.wasClean],
+		[1000, "done", true],
+	);
+
+	await done;
+	server.close();
+});
+
+test("events: connection failure emits error then close asynchronously", async () => {
+	const ws = websocketEvents(async () => {
+		throw new Error("Connection refused");
+	}, "ws://localhost/");
+
+	const events: string[] = [];
+	ws.addEventListener("open", () => events.push("open"));
+	ws.addEventListener("error", () => events.push("error"));
+	ws.addEventListener("close", () => events.push("close"));
+
+	assert.deepEqual(events, []);
+	assert.throws(() => ws.send("early"), { name: "InvalidStateError" });
+
+	const end = await closedEvent(ws);
+	assert.deepEqual(events, ["error", "close"]);
+	assert.equal(end.code, 1006);
+	assert.equal(end.wasClean, false);
+
+	ws.close();
+	assert.deepEqual(events, ["error", "close"]);
+});
+
+test("events: immediate close prevents connecting", async () => {
+	let connected = false;
+	const ws = websocketEvents(async () => {
+		connected = true;
+		throw new Error("Should not connect");
+	}, "ws://localhost/");
+
+	const closed = closedEvent(ws);
+	ws.close();
+
+	assert.equal((await closed).code, 1006);
+	assert.equal(connected, false);
+});
+
+test("events: close aborts a pending connection", async () => {
+	let started!: () => void;
+	const connecting = new Promise<void>((resolve) => { started = resolve; });
+	let aborted = false;
+
+	const connect: GuestConnect = (_port, { signal }) =>
+		new Promise((_resolve, reject) => {
+			signal!.throwIfAborted();
+			signal!.addEventListener("abort", () => {
+				aborted = true;
+				reject(signal!.reason);
+			}, { once: true });
+			started();
+		});
+
+	const ws = websocketEvents(connect, "ws://localhost/");
+	const closed = closedEvent(ws);
+	await connecting;
+	ws.close();
+
+	assert.equal((await closed).code, 1006);
+	assert.equal(aborted, true);
+});
+
+test("events: close from open suppresses subsequent messages", async () => {
+	const { connect, done, server } = await setup(async (p) => {
+		const request = await p.head();
+		p.accept(request.headers.get("sec-websocket-key")!);
+		p.send(1, "ignore while closing");
+
+		const close = await p.frame();
+		assert.equal(close!.op, 8);
+		p.close(1000, "done");
+		p.socket.end();
+	});
+
+	const ws = websocketEvents(connect, "ws://localhost/");
+	const messages: unknown[] = [];
+	const closed = closedEvent(ws);
+
+	assert.throws(() => ws.close(1001), RangeError);
+	assert.throws(() => ws.close(1000, "x".repeat(124)), SyntaxError);
+
+	ws.addEventListener("open", () => ws.close(1000));
+	ws.addEventListener("message", (event) => messages.push(event.data));
+
+	assert.equal((await closed).wasClean, true);
+	assert.deepEqual(messages, []);
+
+	await done;
+	server.close();
+});
+
+test("events: EOF delivers preceding messages before error and close", async () => {
+	const { connect, done, server } = await setup(async (p) => {
+		const request = await p.head();
+		p.accept(request.headers.get("sec-websocket-key")!);
+		p.send(1, "last");
+		p.socket.end();
+	});
+
+	const ws = websocketEvents(connect, "ws://localhost/");
+	const events: string[] = [];
+	const closed = closedEvent(ws);
+
+	ws.addEventListener("message", (event) => events.push(event.data));
+	ws.addEventListener("error", () => events.push("error"));
+	ws.addEventListener("close", () => events.push("close"));
+
+	assert.equal((await closed).code, 1006);
+	assert.deepEqual(events, ["last", "error", "close"]);
+
 	await done;
 	server.close();
 });

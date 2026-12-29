@@ -734,6 +734,32 @@ the handshake, `maxMessage` (default 64 MiB) and `closeTimeout` (default
 wait for your reader; cancelling it, or `close(code, reason)`, closes the
 connection.
 
+For consumers that expect event listeners, `websocketEvents()` returns
+immediately and opens asynchronously:
+
+```js
+import { websocketEvents } from "unkernel";
+
+const ws = websocketEvents(
+  (port, options) => vm.connect(port, options),
+  "ws://localhost:8000/ws",
+);
+
+ws.addEventListener("open", () => ws.send("hello"));
+ws.addEventListener("message", (event) => console.log(event.data));
+ws.addEventListener("error", () => console.error("WebSocket failed"));
+ws.addEventListener("close", (event) => console.log(event.code, event.reason));
+```
+
+This exposes `send`, `close`, `addEventListener` and `removeEventListener`,
+not the complete browser WebSocket API. Binary messages remain
+`Uint8Array`. Connection errors, including invalid connection arguments,
+are reported asynchronously through `error` followed by `close`.
+Closing before opening cancels the connection.
+
+Incoming messages are consumed continuously. Use `websocketOver()` when
+the consumer needs stream backpressure.
+
 ### Share memory
 
 ```js
