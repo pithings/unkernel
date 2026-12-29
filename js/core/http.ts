@@ -336,10 +336,12 @@ export async function fetchOver(connect: GuestConnect, input: string | URL | Req
 
 	const headers = new Headers();
 	const connectionTokens = new Set(res.headers.filter(([n]) => n === "connection").flatMap(([, v]) => v.split(",").map((t) => t.trim().toLowerCase())));
+	const hasTransferEncoding = res.headers.some(([n, v]) => n === "transfer-encoding" && v.length > 0);
+	const dropContentLength = body.kind !== "length" && (body.kind !== "none" || res.status === 204 || hasTransferEncoding);
 	try {
 		for (const [name, value] of res.headers) {
 			if (SKIP_RESPONSE.has(name) || connectionTokens.has(name)) continue;
-			if (name === "content-length" && body.kind !== "length") continue;
+			if (name === "content-length" && dropContentLength) continue;
 			headers.append(name, value);
 		}
 	} catch {
