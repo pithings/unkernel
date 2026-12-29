@@ -304,6 +304,123 @@ test("flushes are chained: an empty flush waits for the save in flight", async (
 	assert.ok(f1done && f2done);
 });
 
+test("flush waits for in-flight async writes (steady generation, new generation, chaining)", async () => {
+	// Steady generation (gen === storedGen): partial write to stored block + flush.
+	{
+		const { d, store } = await openDisk({ 5: fill(0xaa) });
+		await wr(d, 0, fill(0x11));
+		await d.flush();
+		assert.equal(d.gen, d.storedGen);
+		store.holdReads = true;
+		const w = wr(d, 5 * B, fill(0x55, 512));
+		assert.ok(w instanceof Promise);
+		const mark = d.flushSeq;
+		let synced = false;
+		void d.whenFlushed(mark).then(() => { synced = true; });
+		const f = d.flush();
+		assert.ok(f instanceof Promise, "flush waits for the in-flight RMW");
+		await tick();
+		assert.equal(synced, false, "whenFlushed does not fire before the RMW finishes");
+		store.releaseRead();
+		await Promise.all([w, f]);
+		await tick();
+		assert.equal(synced, true);
+		const want = fill(0xaa);
+		want.fill(0x55, 0, 512);
+		assert.deepEqual(store.blocks.get(5), want);
+		assert.equal(d.dirty.has(5), false);
+	}
+
+	// First write of a new generation: one save carries both the block and meta.gen = 1.
+	{
+		const { d, store } = await openDisk({ 5: fill(0xaa) });
+		store.holdReads = true;
+		const w = wr(d, 5 * B, fill(0x77, 512));
+		const f = d.flush();
+		assert.ok(f instanceof Promise);
+		await tick();
+		assert.equal(store.log.filter(([op]) => op === "save").length, 0, "no empty save before RMW finishes");
+		store.releaseRead();
+		await Promise.all([w, f]);
+		assert.deepEqual(store.log.filter(([op]) => op === "save"), [["save", [5], []]]);
+		assert.equal(store.gen, 1);
+		const want = fill(0xaa);
+		want.fill(0x77, 0, 512);
+		assert.deepEqual(store.blocks.get(5), want);
+		assert.equal(d.dirty.has(5), false);
+	}
+
+	// A second flush issued while the first waits on busy still completes after the first.
+	{
+		const { d, store } = await openDisk({ 5: fill(0xaa) });
+		store.holdReads = true;
+		const w = wr(d, 5 * B, fill(0x33, 512));
+		const order: number[] = [];
+		const f1 = (d.flush() as Promise<unknown>).then(() => { order.push(1); });
+		const f2 = d.flush();
+		assert.ok(f2 instanceof Promise);
+		const f2p = f2.then(() => { order.push(2); });
+		await tick();
+		assert.deepEqual(order, []);
+		store.releaseRead();
+		await Promise.all([w, f1, f2p]);
+		assert.deepEqual(order, [1, 2]);
+	}
+});
+
+test("flush waits for in-flight partial writeZeroes/discard and recovers after RMW read failure", async () => {
+	// Partial writeZeroes and discard triggering async RMW.
+	{
+		const { d, store } = await openDisk({ 2: fill(0xaa), 3: fill(0xbb) });
+		await wr(d, 0, fill(1));
+		await d.flush();
+		store.holdReads = true;
+		const z = d.writeZeroes(2 * B + 512, 512);
+		const disc = d.discard(3 * B, 512);
+		assert.ok(z instanceof Promise && disc instanceof Promise);
+		const f = d.flush();
+		assert.ok(f instanceof Promise);
+		await tick();
+		assert.equal(store.blocks.get(2)![512], 0xaa);
+		store.releaseRead();
+		store.releaseRead();
+		await Promise.all([z, disc, f]);
+		const want2 = fill(0xaa);
+		want2.fill(0, 512, 1024);
+		const want3 = fill(0xbb);
+		want3.fill(0, 0, 512);
+		assert.deepEqual(store.blocks.get(2), want2);
+		assert.deepEqual(store.blocks.get(3), want3);
+		assert.equal(d.dirty.size, 0);
+	}
+
+	// Failed RMW read: flush does not hang, and later writes/flushes work normally.
+	{
+		const { d, store } = await openDisk({ 5: fill(0xaa) });
+		await wr(d, 0, fill(1));
+		await d.flush();
+		const origGet = store.getBlocks.bind(store);
+		const failRead = deferred<Map<number, Uint8Array>>();
+		store.getBlocks = () => {
+			store.getBlocks = origGet;
+			return failRead.promise;
+		};
+		const w = wr(d, 5 * B, fill(0x44, 512));
+		const f = d.flush();
+		assert.ok(w instanceof Promise && f instanceof Promise);
+		failRead.reject(new Error("read failed"));
+		await assert.rejects(w, /read failed/);
+		await f;
+		assert.deepEqual(store.blocks.get(5), fill(0xaa));
+		await wr(d, 5 * B, fill(0x66, 512));
+		await d.flush();
+		const want = fill(0xaa);
+		want.fill(0x66, 0, 512);
+		assert.deepEqual(store.blocks.get(5), want);
+		assert.equal(d.dirty.has(5), false);
+	}
+});
+
 test("discard survives replacement of a block during its first save", async () => {
 	const { d, store } = await openDisk();
 	await wr(d, 0, fill(1));

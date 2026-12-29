@@ -1222,11 +1222,18 @@ export class CowDisk implements BlockDevice {
 	 */
 	flush(): MaybePromise<unknown> {
 		const seq = this.flushes.begin();
-		if (!this.store || this.saveDisabled || (!this.saving && !this.#pending())) {
+		const busy = this.busy.size ? [...new Set(this.busy.values())] : null;
+		if (!this.store || this.saveDisabled || (!busy && !this.saving && !this.#pending())) {
 			this.flushes.done(seq);
 			return;
 		}
-		return this.#chain(() => this.#commit(this.#take())).then(() => this.flushes.done(seq));
+		return this.#chain(busy
+			? async () => {
+				await Promise.all(busy);
+				await this.#commit(this.#take());
+			}
+			: () => this.#commit(this.#take()),
+		).then(() => this.flushes.done(seq));
 	}
 
 	/** Something to save: dirty blocks, or a generation the store does not have yet. */
