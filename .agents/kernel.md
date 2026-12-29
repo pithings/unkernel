@@ -70,7 +70,7 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
   console), then the x86-64 user ABI beside it (`wasm: run x86-64 user
   space beside arm64`); each driver, with its SMP
   part (kwblk, kwnet, kwfb, kwinput, sysrq, kwsnd, kwcam, kwvsock, kwshm,
-  kwvirtio, kwserial, kwbt, kwusb); and last `kw_defconfig` with `kw_smp.config`.
+  kwvirtio, kwserial, kwbt, kwusb); kwprog; and last `kw_defconfig` with `kw_smp.config`.
 - A fix or an extension of a piece is a `git commit --fixup` of its patch,
   autosquashed: an arch change is a fixup of the `arch/wasm:` patch
   that adds the file (each file is in exactly one of them:
@@ -118,6 +118,7 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
 | x86-64 tasks (`CONFIG_WASM_X86`): their loop and syscall entry; table; the calls that differ, process setup, `MAP_32BIT`; signal frames; regsets; features, `kw.x86isa=`, cpuinfo; vDSO; x86 ABI types | `traps.c`; `kernel/syscalls/syscall_x86_64.tbl`, `x86_syscall_table.c`; `x86_sys.c`; `x86_signal.c`, `x86_fpu.c`; `x86_ptrace.c`; `x86_cpu.c`; `mm/sigpage.c`; `asm/x86.h` |
 | features: the table, `kw.isa=`, AT_HWCAP, cpuinfo | `arch/wasm/kernel/cpu.c`, `kw_isa_init()` from `tlb.c` |
 | IRQ numbers, IPI bits | `arch/wasm/include/asm/irq.h` |
+| wasm programs in workers of the host (`/dev/kwprog`; js.md, Programs through /dev/kwprog) | `arch/wasm/kernel/kwprog.c`, `asm/kwprog.h`, `include/uapi/linux/kwprog.h` |
 | guest pc sampling (`kw_prof`, its rings and file names) | `arch/wasm/kernel/prof.c`, `asm/kwprof.h` |
 | devices | `drivers/tty/hvc/hvc_wasm.c`, `drivers/block/kwblk.c`, `drivers/net/kwnet.c`, `drivers/video/fbdev/kwfb.c`, `drivers/input/kwinput.c`, `sound/drivers/kwsnd.c`, `drivers/media/platform/kwcam.c`, `net/vmw_vsock/kwvsock.c`, `drivers/misc/kwshm.c`, `drivers/virtio/kwvirtio.c`, `drivers/tty/serial/kwserial.c`, `drivers/usb/host/kwusb.c`, `drivers/bluetooth/kwbt.c` |
 
@@ -375,14 +376,17 @@ kernel registers nothing for it; any other throws when called (a trap).
 restored snapshot's `__kw_resume()`, which the host answers with
 `kw_secondary_resume`) and `wasm_stack_drop` (SMP kernels only),
 `wasm_driver_console_size`, `wasm_dump_stacktrace`, the device imports (`wasm_driver_block_*`, `_net_*`, `_fb_*`, `_input_*`,
-`_sound_*`, `_camera_*`, `_vsock_*`, `_shm_*`, `_virtio_*`, `_serial_*`, `_bt_*`, `_usb_*`; devices.md) and kwemu's
+`_sound_*`, `_camera_*`, `_vsock_*`, `_shm_*`, `_virtio_*`, `_serial_*`, `_bt_*`, `_usb_*`; devices.md), kwprog's `wasm_driver_prog_init` and
+`wasm_prog_lookup`/`compile`/`status`/`free` (`js/core/prog.ts`), `wasm_prog_end`
+with `start`/`ready`/`take`/`answer` on UP kernels and `start_shared` on SMP
+ones (`js/core/prog-serve.ts`; all of them CPU 0's host) and kwemu's
 `kw_host_jit_caps`/`compile`/`free` (host `js/core/jit.ts`). **`env`**
 holds only `memory`, fixed size, chosen by the host.
 
 The host writes kernel memory only for `wasm_host_irqs` (and with a
 profile the other CPUs' words, and `kw_prof`'s flags, period and ring
 tails), kwblk and kwnet data, kwinput events, kwsnd's captured PCM,
-kwcam's frames (and a compressed stream's chunks and `struct kwcam_chunk`), kwvsock packets, kwshm requests, kwserial's received bytes, kwbt's received packets, kwusb's IN data, isochronous packet results and completion records (during `wasm_driver_usb_reap`), the pages of shmem files exported to it, and WASI results (and all of it for a restored
+kwcam's frames (and a compressed stream's chunks and `struct kwcam_chunk`), kwvsock packets, kwshm requests, kwserial's received bytes, kwbt's received packets, kwusb's IN data, isochronous packet results and completion records (during `wasm_driver_usb_reap`), the calls of kwprog's programs and what those write to their windows (UP: during `wasm_prog_take`; SMP: from their workers, with the CPUs' words, until `wasm_prog_end` returned 0), the pages of shmem files exported to it, and WASI results (and all of it for a restored
 snapshot, before `kw_resume`). It does not write `boot_command_line` or the
 initrd bounds. `node test/wasi-node.ts` checks the WASI side against
 Node's `node:wasi`.
@@ -405,7 +409,8 @@ Node's `node:wasi`.
   port change; on SMP also another CPU's submits, cancels and resets for
   CPU 0), bt = 14 (kwbt: packets received,
   room to send, a controller attached or detached; on SMP also another
-  CPU's sends for CPU 0).
+  CPU's sends for CPU 0), prog = 15 (kwprog: a module was compiled),
+  prog call = 16 (kwprog: a program has a system call).
   A bit taken before its driver has a handler is cleared and marked
   pending in its `irq_desc`; `request_irq()` (or `enable_irq()`) raises
   it again on CPU 0 (`wasm_irq_retrigger()`, irq.c), so a snapshot asked

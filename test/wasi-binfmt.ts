@@ -7,9 +7,19 @@
 // registers it with the guest's binfmt_misc (the kw layer does that at
 // boot), and runs the programs by path.
 //
-//   node test/wasi-binfmt.ts [--worker] [--messages]
+//   node test/wasi-binfmt.ts [--worker] [--messages] [--direct]
 //   --messages                      requests as messages and JSPI (the fallback),
 //                                   not through a SharedArrayBuffer
+//   --direct                        the programs through /dev/kwprog
+//                                   (js/core/prog.ts, the SDK's default)
+//                                   instead of kwwasi's connection to the host
+//                                   (wasmPrograms: false, what this checks
+//                                   otherwise). Each check also fails when its
+//                                   programs took the connection and were not
+//                                   meant to (threads, the process and Linux modules, an
+//                                   embedder's imports and bad modules are).
+//                                   What is about the connection is printed as
+//                                   skipped.
 //   UNKERNEL_TEST_KERNEL=path ...   another bundle instead of the bundled kernel
 //   UNKERNEL_TEST_DISTRO_DIR=dir    where alpine.erofs is (default vendor/build/distro)
 //   UNKERNEL_TEST_CPUS=n ...        CPUs for an SMP kernel (implies a worker)
@@ -35,7 +45,7 @@
 // module cached) and as aarch64 in the guest, how fast a small program
 // starts with and without idle workers, a 16 MiB copy through kwwasi and
 // what one small request costs.
-// With one CPU it also saves a snapshot with programs running (one
+// It also saves a snapshot with programs running (one
 // computing, one waiting for its stdin, one blocked writing to a full pipe,
 // and on the shared path one with two threads computing),
 // stops, resumes it and checks that kwwasi tells them they are gone. A host
@@ -46,14 +56,17 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createKernel, nodeFs, type VsockConnection } from "../js/node.ts";
+import { createKernel, nodeFs, serveWasiPrograms, type VsockConnection } from "../js/node.ts";
 import { serveWasiProgramsWith } from "../js/core/wasi-exec.ts";
 import { wasiErrno, type WasiProgramEndpoint } from "../js/core/wasi-program.ts";
 import { spawnNodeWasi } from "../js/node/wasi.ts";
+import { browser, TRAP } from "./wasi/engines.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const worker = process.argv.includes("--worker");
 const messages = process.argv.includes("--messages");
+/** Through /dev/kwprog, where a program's calls are its process's, not a connection's. */
+const direct = process.argv.includes("--direct");
 const kernel = process.env.UNKERNEL_TEST_KERNEL ? path.resolve(process.env.UNKERNEL_TEST_KERNEL) : undefined;
 const distro = path.join(path.resolve(process.env.UNKERNEL_TEST_DISTRO_DIR ?? path.join(root, "vendor/build/distro")), "alpine.erofs");
 if (!existsSync(distro)) {
@@ -67,7 +80,7 @@ const dir = mkdtempSync(path.join(tmpdir(), "kwwasi-"));
 const cc = (target: string, src: string, out: string, flags: string[] = []) =>
 	execFileSync(zig, ["cc", "-target", target, "-O2", "-s", ...(target.startsWith("aarch64") ? ["-mcpu=generic", "-static"] : []), ...flags, "-o", path.join(dir, out), src]);
 cc("aarch64-linux-musl", path.join(root, "guest/src/kwwasi.c"), "kwwasi");
-for (const t of ["hello", "cat", "ls", "loop", "trap", "calls", "put", "sock", "fs", "clock", "posix", "linux", "linux-io", "linux-alone", "extra", "names"]) cc("wasm32-wasi", path.join(root, "test/wasi", `${t}.c`), `${t}.wasm`);
+for (const t of ["hello", "cat", "ls", "loop", "trap", "calls", "put", "sock", "fs", "clock", "posix", "linux", "linux-io", "linux-alone", "extra", "names", "mistyped"]) cc("wasm32-wasi", path.join(root, "test/wasi", `${t}.c`), `${t}.wasm`);
 cc("wasm32-wasi", path.join(root, "test/wasi/p0.c"), "p0.wasm", ["-nostdlib", "-fno-builtin"]);
 for (const [f, mod] of [["constructor", "constructor"], ["proto", "__proto__"], ["host", "test_host"]] as const) cc("wasm32-wasi", path.join(root, "test/wasi/names.c"), `names-${f}.wasm`, [`-DMODULE="${mod}"`]);
 // Two modules of the same size that print different things.
@@ -101,15 +114,19 @@ writeFileSync(path.join(dir, "partial.mjs"), "export default () => ({ add: (a, b
 
 const mounts = () => ({ "/mnt/kw": { fs: nodeFs(dir), readOnly: true } });
 const hostLog = (m: string) => process.stderr.write(`${m}\n`);
-const vm = await createKernel({ kernel, distro, worker, cpus, log: () => {}, mounts: mounts() });
-// serveWasiPrograms() of js/node.ts, which keeps the workers for their CPU time.
+const kernelLog: string[] = [];
+const vm = await createKernel({ kernel, distro, worker, cpus, log: (m: string) => kernelLog.push(m), mounts: mounts(), wasmPrograms: direct });
+// serveWasiPrograms() of js/node.ts, which keeps the workers for their CPU time (in a browser the page serves, and tells none).
 const programWorkers: WasiProgramEndpoint[] = [];
 const spawn = () => {
 	const ep = spawnNodeWasi();
 	programWorkers.push(ep);
 	return ep;
 };
-const serve = (v: typeof vm, opts: { idleWorkers?: number; imports?: Record<string, URL> } = {}) => serveWasiProgramsWith(v.vsock!, { log: hostLog, sharedMemory: !messages, ...opts, spawn });
+const serve = (v: typeof vm, own: { idleWorkers?: number; imports?: Record<string, URL> } = {}) => {
+	const opts = { log: hostLog, sharedMemory: !messages, ...own };
+	return browser ? serveWasiPrograms(v.vsock!, opts) : serveWasiProgramsWith(v.vsock!, { ...opts, spawn });
+};
 let wasi = serve(vm);
 assert.equal(wasi.shared, !messages);
 console.log(`     requests ${wasi.shared ? "through a SharedArrayBuffer" : "as messages (JSPI)"}`);
@@ -128,9 +145,15 @@ async function until(cond: () => boolean, ms: number, what: string): Promise<num
 /** No program or thread running, no worker but the idle ones, no shared channel served. */
 const quiet = () => wasi.stats.running === 0 && wasi.stats.threads === 0 && wasi.stats.workers === wasi.stats.idle && wasi.stats.channels === 0;
 let failed = 0;
-async function check(name: string, cmd: string, want: { stdout?: string | RegExp; stderr?: RegExp; code: number }, input?: string) {
+/** Kill the process whose pid is in `file`; it is gone then, or a zombie: busybox's init, its parent now, reaps once a second. */
+const killed = (file: string) => `kill -9 $(cat ${file}) && sleep 0.1 && ! grep -q '^State:.[^Z]' /proc/$(cat ${file})/status 2>/dev/null`;
+const skip = (what: string, why: string) => console.log(`skip ${what}: ${why}`);
+/** `worker`: with --direct, its programs cannot run so and take the connection ("later": after the check, or to be refused there). */
+async function check(name: string, cmd: string, want: { stdout?: string | RegExp; stderr?: RegExp; code: number; worker?: boolean | "later" }, input?: string) {
+	const started = wasi.stats.started;
 	const r = await sh(cmd, input);
 	try {
+		if (direct && want.worker !== "later") assert.equal(wasi.stats.started > started, !!want.worker, want.worker ? "nothing took kwwasi's connection" : "a program took kwwasi's connection");
 		if (typeof want.stdout === "string") assert.equal(r.stdout, want.stdout);
 		else if (want.stdout) assert.match(r.stdout, want.stdout);
 		if (want.stderr) assert.match(r.stderr, want.stderr);
@@ -141,9 +164,12 @@ async function check(name: string, cmd: string, want: { stdout?: string | RegExp
 		console.log(`FAIL ${name}: ${(e as Error).message}\n  stdout: ${JSON.stringify(r.stdout)}\n  stderr: ${JSON.stringify(r.stderr)}\n  exit: ${r.exitCode}`);
 	}
 }
+/** check() of what takes the connection with --direct too: it imports more than WASI. */
+const workerCheck: typeof check = (name, cmd, want, input) => check(name, cmd, { worker: true, ...want }, input);
 
 try {
 	const setup = await sh(`set -e
+		rm -f /usr/lib/kw/kwwasi
 		install -m 755 /mnt/kw/kwwasi /usr/lib/kw/kwwasi
 		d=/proc/sys/fs/binfmt_misc
 		[ -e $d/wasi ] || printf '%s\\n' ':wasi:M::\\x00asm\\x01\\x00\\x00\\x00::/usr/lib/kw/kwwasi:P' > $d/register || :
@@ -181,18 +207,18 @@ try {
 	await moduleChecks();
 	await clockChecks();
 	await check("preview 0 (wasi_unstable): fd_seek's whence, filestat, poll_oneoff", "cd / && /root/work/p0.wasm", { stdout: "p0 ok\n", code: 0 });
-	await check("WASI functions no host has, named as Object.prototype's: ENOSYS", "/root/work/names.wasm", { stdout: "52 52 52 52\n", code: 0 });
+	await check("WASI functions no host has, named as Object.prototype's: ENOSYS", "/root/work/names.wasm", { stdout: "52 52 52 52\n", code: 0, worker: true });
 	await socketChecks();
 	await threadChecks();
 	await posixChecks();
 	await linuxChecks();
 	await importChecks();
-	await check("trap", "/root/work/trap.wasm", { stdout: "before trap\n", stderr: /wasm trap: unreachable/, code: 134 });
+	await check("trap", "/root/work/trap.wasm", { stdout: "before trap\n", stderr: new RegExp(TRAP.unreachable), code: 134 });
 	await check("not a module", "printf '\\0asm\\1\\0\\0\\0xx' > /tmp/w/bad.wasm && chmod +x /tmp/w/bad.wasm && /tmp/w/bad.wasm",
-		{ stderr: /not a valid WebAssembly module/, code: 126 });
+		{ stderr: /not a valid WebAssembly module/, code: 126, worker: "later" });
 	// A module with a 64-bit memory of its own and an empty _start.
 	await check("a wasm64 module is refused", "printf '\\0asm\\1\\0\\0\\0\\1\\4\\1\\140\\0\\0\\3\\2\\1\\0\\5\\3\\1\\4\\1\\7\\12\\1\\6_start\\0\\0\\12\\4\\1\\2\\0\\13' > /tmp/w/m64.wasm && " +
-		"chmod +x /tmp/w/m64.wasm && /tmp/w/m64.wasm", { stdout: "", stderr: /a wasm64 module \(64-bit memory\)/, code: 126 });
+		"chmod +x /tmp/w/m64.wasm && /tmp/w/m64.wasm", { stdout: "", stderr: /a wasm64 module \(64-bit memory\)/, code: 126, worker: "later" });
 	await check("killed while waiting for stdin", "(sleep 2; echo) | timeout -s INT 0.5 /root/work/cat.wasm", { code: 130 });
 	await check("SIGKILL while waiting for stdin",
 		"mkfifo /tmp/w/in && { sleep 3 > /tmp/w/in & } && timeout -s KILL 0.5 /root/work/cat.wasm < /tmp/w/in; rc=$?; kill $! 2>/dev/null; rm /tmp/w/in; exit $rc",
@@ -211,7 +237,8 @@ try {
 	await check("SIGPIPE", "/root/work/cat.wasm /dev/zero | head -c 100000 | wc -c", { stdout: "100000\n", code: 0 });
 	await until(quiet, 2000, "no program and no busy worker");
 	console.log(`ok   instances dropped (stats ${JSON.stringify(wasi.stats)})`);
-	await fakeHostChecks();
+	if (direct) skip("the protocol's ends (3 checks)", "about the connection");
+	else await fakeHostChecks();
 
 	const secs = async (cmd: string, code = 0) => {
 		const t = performance.now();
@@ -219,78 +246,10 @@ try {
 		assert.equal(r.exitCode, code, r.stderr);
 		return (performance.now() - t) / 1000;
 	};
-	// While a program computes (no WASI calls), the guest and its console go on.
-	const console0 = { text: "" };
-	const unsubscribe = vm.onOutput((b) => (console0.text += new TextDecoder().decode(b)));
-	const marker = async (n: number) => {
-		const t = performance.now();
-		await sh(`echo kw-marker-${n} > /dev/console`);
-		await until(() => console0.text.includes(`kw-marker-${n}`), 20000, `console marker ${n}`);
-		return (performance.now() - t) / 1000;
-	};
-	const idleSleep = await secs("sleep 0.5"), idleMarker = await marker(1);
-	await check("a program computing in the background", "/root/work/loop.wasm 100000000000 >/dev/null 2>&1 & echo $! > /tmp/w/bg.pid", { code: 0 });
-	await until(() => wasi.stats.running === 1, 5000, "the background program");
-	await sleep(300); // well into the loop
-	const busySleep = await secs("sleep 0.5"), busyMarker = await marker(2);
-	unsubscribe();
-	console.log(`     sleep 0.5 took ${idleSleep.toFixed(2)} s idle, ${busySleep.toFixed(2)} s next to the loop; console marker ${(idleMarker * 1000).toFixed(0)} ms idle, ${(busyMarker * 1000).toFixed(0)} ms next to the loop`);
-	if (busySleep < idleSleep + 0.3 && busyMarker < idleMarker + 0.3) console.log("ok   the guest and its console go on while a program computes");
-	else {
-		failed++;
-		console.log("FAIL the guest or its console stalled while a program computed");
+	if (direct) {
+		skip("busyMs (4 checks)", "about serveWasiPrograms()");
 	}
-	// stats.busyMs (the page's CPU figure counts it: the guest's /proc/stat sees kwwasi asleep): a computing program
-	// is one thread running, one waiting for its stdin none, one making small requests what its worker uses, and nothing runs once they are gone.
-	const busyRate = async (ms: number) => {
-		const t = performance.now(), b = wasi.stats.busyMs; // this order, and the reverse after: a stall between the reads cannot inflate the rate
-		await sleep(ms);
-		const b1 = wasi.stats.busyMs;
-		return (b1 - b) / (performance.now() - t);
-	};
-	const busyChecks: [string, number, (r: number) => boolean][] = [["computing", await busyRate(1000), (r) => r > 0.9 && r < 1.05]];
-	await check("kill -9 of a computing program", "kill -9 $(cat /tmp/w/bg.pid) && sleep 0.1 && ! kill -0 $(cat /tmp/w/bg.pid) 2>/dev/null", { code: 0 });
-	console.log(`ok   its worker gone ${(await until(quiet, 2000, "the killed program's worker to end")).toFixed(0)} ms after the guest saw it die`);
-	busyChecks.push(["none running", await busyRate(300), (r) => r === 0]);
-	// Measured once it made its first request: before, its worker starts (a new one: the kill ended the idle ones), which counts.
-	const asked = wasi.stats.requests;
-	await sh("{ sleep 4 | /root/work/cat.wasm; } >/dev/null 2>&1 &");
-	await until(() => wasi.stats.running === 1 && wasi.stats.requests > asked, 5000, "the program reading its stdin");
-	await sleep(200);
-	busyChecks.push(["waiting for its stdin", await busyRate(1000), (r) => r < 0.05]);
-	await until(quiet, 5000, "the stdin reader to end");
-	// One that only makes small requests while the guest keeps its CPU (inline, also the owner's thread) busy: its
-	// requests take long, and it waits through them (its worker counts its waits; this side sees each request late).
-	// What it does not wait is the spin before each wait (SPIN_MS, 0.2 ms), which burns the CPU: next to nothing inline
-	// (a reply takes 40 ms), but most of the time in worker mode, where a reply comes at the guest's next slice end,
-	// after about 0.22 ms. So the measure is the CPU time its worker used meanwhile (0 without worker.cpuUsage(), Node before 24.6).
-	const workersCpu = async () => { // ms, of those alive
-		const us = await Promise.all(programWorkers.map((ep) => ep.cpuUsage?.().catch(() => 0) ?? 0));
-		return us.reduce((a, b) => a + b, 0) / 1000;
-	};
-	await sh("{ while :; do :; done; } >/dev/null 2>&1 & echo $! > /tmp/w/spin.pid");
-	const asked2 = wasi.stats.requests;
-	await sh("/root/work/calls.wasm write 100000000 >/dev/null 2>&1 & echo $! > /tmp/w/calls.pid");
-	await until(() => wasi.stats.running === 1 && wasi.stats.requests > asked2 + 5, 10000, "the program making requests");
-	const cpuT = performance.now(), cpu0 = await workersCpu();
-	const requesting = await busyRate(3000);
-	const cpu = (await workersCpu() - cpu0) / (performance.now() - cpuT);
-	busyChecks.push([`small requests while the guest computes (its worker's CPU time: ${cpu.toFixed(3)})`, requesting, (r) => r > cpu - 0.1 && r < cpu + 0.15]);
-	await sh("kill $(cat /tmp/w/calls.pid) $(cat /tmp/w/spin.pid)");
-	await until(quiet, 5000, "the requesting program to end");
-	for (const [what, r, ok] of busyChecks) {
-		if (ok(r)) console.log(`ok   busyMs, ${what}: ${r.toFixed(3)} of a thread`);
-		else {
-			failed++;
-			console.log(`FAIL busyMs, ${what}: ${r.toFixed(3)} of a thread`);
-		}
-	}
-
-	// Killed in the middle of a computation: the status, and the worker ends at once.
-	for (const [sig, code] of [["INT", 130], ["KILL", 137]] as const) {
-		await check(`SIG${sig} mid-compute`, `timeout -s ${sig} 1 /root/work/loop.wasm 100000000000; exit $?`, { code });
-		console.log(`ok   its worker gone ${(await until(quiet, 2000, "the killed program's worker to end")).toFixed(0)} ms after the guest saw it exit`);
-	}
+	await computeChecks(secs);
 
 	// Two at a time: each in its own worker, same answers as one alone.
 	const one = await sh("/root/work/loop.wasm 300000000");
@@ -326,11 +285,92 @@ try {
 	await until(quiet, 2000, "every worker to end");
 	console.log(`ok   no worker left (stats ${JSON.stringify(wasi.stats)})`);
 
-	if (!cpus) await snapshotCheck();
-	else console.log("skip snapshot (an SMP kernel has none: KW_PARK needs !SMP)");
+	await snapshotCheck();
 } finally {
 	await vm.stop();
 	rmSync(dir, { recursive: true, force: true });
+}
+
+/** A program computing beside the guest, the time workers are busy, and kills in the middle of a computation. */
+async function computeChecks(secs: (cmd: string) => Promise<number>) {
+	// While a program computes (no WASI calls), the guest and its console go on.
+	const console0 = { text: "" };
+	const unsubscribe = vm.onOutput((b) => (console0.text += new TextDecoder().decode(b)));
+	const marker = async (n: number) => {
+		const t = performance.now();
+		await sh(`echo kw-marker-${n} > /dev/console`);
+		await until(() => console0.text.includes(`kw-marker-${n}`), 20000, `console marker ${n}`);
+		return (performance.now() - t) / 1000;
+	};
+	const idleSleep = await secs("sleep 0.5"), idleMarker = await marker(1);
+	await check("a program computing in the background", "/root/work/loop.wasm 100000000000 >/dev/null 2>&1 & echo $! > /tmp/w/bg.pid", { code: 0 });
+	if (!direct) await until(() => wasi.stats.running === 1, 5000, "the background program");
+	await sleep(300); // well into the loop
+	const busySleep = await secs("sleep 0.5"), busyMarker = await marker(2);
+	unsubscribe();
+	console.log(`     sleep 0.5 took ${idleSleep.toFixed(2)} s idle, ${busySleep.toFixed(2)} s next to the loop; console marker ${(idleMarker * 1000).toFixed(0)} ms idle, ${(busyMarker * 1000).toFixed(0)} ms next to the loop`);
+	if (busySleep < idleSleep + 0.3 && busyMarker < idleMarker + 0.3) console.log("ok   the guest and its console go on while a program computes");
+	else {
+		failed++;
+		console.log("FAIL the guest or its console stalled while a program computed");
+	}
+	const dead = killed("/tmp/w/bg.pid");
+	if (direct) await check("kill -9 of a computing program", dead, { code: 0 });
+	else await busyChecks(dead);
+
+	// Killed in the middle of a computation: the status, and the worker ends at once.
+	for (const [sig, code] of [["INT", 130], ["KILL", 137]] as const) {
+		await check(`SIG${sig} mid-compute`, `timeout -s ${sig} 1 /root/work/loop.wasm 100000000000; exit $?`, { code });
+		if (!direct) console.log(`ok   its worker gone ${(await until(quiet, 2000, "the killed program's worker to end")).toFixed(0)} ms after the guest saw it exit`);
+	}
+}
+
+async function busyChecks(dead: string) {
+	// stats.busyMs (the page's CPU figure counts it: the guest's /proc/stat sees kwwasi asleep): a computing program
+	// is one thread running, one waiting for its stdin none, one making small requests what its worker uses, and nothing runs once they are gone.
+	const busyRate = async (ms: number) => {
+		const t = performance.now(), b = wasi.stats.busyMs; // this order, and the reverse after: a stall between the reads cannot inflate the rate
+		await sleep(ms);
+		const b1 = wasi.stats.busyMs;
+		return (b1 - b) / (performance.now() - t);
+	};
+	const checks: [string, number, (r: number) => boolean][] = [["computing", await busyRate(1000), (r) => r > 0.9 && r < 1.05]];
+	await check("kill -9 of a computing program", dead, { code: 0 });
+	console.log(`ok   its worker gone ${(await until(quiet, 2000, "the killed program's worker to end")).toFixed(0)} ms after the guest saw it die`);
+	checks.push(["none running", await busyRate(300), (r) => r === 0]);
+	// Measured once it made its first request: before, its worker starts (a new one: the kill ended the idle ones), which counts.
+	const asked = wasi.stats.requests;
+	await sh("{ sleep 4 | /root/work/cat.wasm; } >/dev/null 2>&1 &");
+	await until(() => wasi.stats.running === 1 && wasi.stats.requests > asked, 5000, "the program reading its stdin");
+	await sleep(200);
+	checks.push(["waiting for its stdin", await busyRate(1000), (r) => r < 0.05]);
+	await until(quiet, 5000, "the stdin reader to end");
+	// One that only makes small requests while the guest keeps its CPU (inline, also the owner's thread) busy: its
+	// requests take long, and it waits through them (its worker counts its waits; this side sees each request late).
+	// What it does not wait is the spin before each wait (SPIN_MS, 0.2 ms), which burns the CPU: next to nothing inline
+	// (a reply takes 40 ms), but most of the time in worker mode, where a reply comes at the guest's next slice end,
+	// after about 0.22 ms. So the measure is the CPU time its worker used meanwhile (0 without worker.cpuUsage(), Node before 24.6).
+	const workersCpu = async () => { // ms, of those alive
+		const us = await Promise.all(programWorkers.map((ep) => ep.cpuUsage?.().catch(() => 0) ?? 0));
+		return us.reduce((a, b) => a + b, 0) / 1000;
+	};
+	await sh("{ while :; do :; done; } >/dev/null 2>&1 & echo $! > /tmp/w/spin.pid");
+	const asked2 = wasi.stats.requests;
+	await sh("/root/work/calls.wasm write 100000000 >/dev/null 2>&1 & echo $! > /tmp/w/calls.pid");
+	await until(() => wasi.stats.running === 1 && wasi.stats.requests > asked2 + 5, 10000, "the program making requests");
+	const cpuT = performance.now(), cpu0 = await workersCpu();
+	const requesting = await busyRate(3000);
+	const cpu = (await workersCpu() - cpu0) / (performance.now() - cpuT);
+	checks.push([`small requests while the guest computes (its worker's CPU time: ${cpu.toFixed(3)})`, requesting, (r) => r > cpu - 0.1 && r < cpu + 0.15]);
+	await sh("kill $(cat /tmp/w/calls.pid) $(cat /tmp/w/spin.pid)");
+	await until(quiet, 5000, "the requesting program to end");
+	for (const [what, r, ok] of checks) {
+		if (ok(r)) console.log(`ok   busyMs, ${what}: ${r.toFixed(3)} of a thread`);
+		else {
+			failed++;
+			console.log(`FAIL busyMs, ${what}: ${r.toFixed(3)} of a thread`);
+		}
+	}
 }
 
 /**
@@ -448,14 +488,16 @@ async function clockChecks() {
 			"clock 4: time EINVAL, res EINVAL, poll EINVAL\nclock 999: time EINVAL, res EINVAL, poll EINVAL\n",
 		code: 0,
 	});
-	const cpu = await sh("/root/work/clock.wasm cpu");
-	const c = /^start (\d+) (\d+)\ncompute (\d+) (\d+) in (\d+)\nsleep (\d+) (\d+)\n$/.exec(cpu.stdout)?.slice(1).map(Number);
-	// One thread's CPU time cannot outgrow the wall time (plus the step it is counted in).
-	if (c && c[0]! < 50 && c[1]! < 50 && c[2]! >= 200 && c[3]! >= 200 && c[2]! <= c[4]! + 20 && c[3]! <= c[4]! + 20 && c[5]! < 30 && c[6]! < 30)
-		console.log(`ok   clocks: CPU time (process, thread ms): ${c[0]}, ${c[1]} at the start, ${c[2]}, ${c[3]} over ${c[4]} ms computing, ${c[5]}, ${c[6]} over a 300 ms sleep`);
+	if (browser && !direct) skip("clocks: CPU time", "a browser tells no thread its CPU time: it is the time since the start");
 	else {
-		failed++;
-		console.log(`FAIL clocks: CPU time: ${JSON.stringify(cpu.stdout)} ${JSON.stringify(cpu.stderr)}`);
+		const cpu = await sh("/root/work/clock.wasm cpu");
+		const c = /^start (\d+) (\d+)\ncompute (\d+) (\d+) in (\d+)\nsleep (\d+) (\d+)\n$/.exec(cpu.stdout)?.slice(1).map(Number);
+		if (c && c[0]! < 50 && c[1]! < 50 && c[2]! >= 200 && c[3]! >= 200 && c[2]! <= c[4]! + 1 && c[3]! <= c[4]! + 1 && c[5]! < 30 && c[6]! < 30)
+			console.log(`ok   clocks: CPU time (process, thread ms): ${c[0]}, ${c[1]} at the start, ${c[2]}, ${c[3]} over ${c[4]} ms computing, ${c[5]}, ${c[6]} over a 300 ms sleep`);
+		else {
+			failed++;
+			console.log(`FAIL clocks: CPU time: ${JSON.stringify(cpu.stdout)} ${JSON.stringify(cpu.stderr)}`);
+		}
 	}
 	const abs = await sh("/root/work/clock.wasm abs 100");
 	const a = /^realtime ok (\d+)\nmonotonic ok (\d+)\n$/.exec(abs.stdout)?.slice(1).map(Number);
@@ -515,25 +557,25 @@ async function socketChecks() {
 async function threadChecks() {
 	if (messages) {
 		await check("wasi-threads on the message path: exit 126 at the start", "/root/work/threads.wasm files 2",
-			{ stdout: "", stderr: /^kwwasi: \/root\/work\/threads\.wasm: a wasi-threads module needs SharedArrayBuffer .* passes requests as messages\n$/, code: 126 });
+			{ stdout: "", stderr: /^kwwasi: \/root\/work\/threads\.wasm: a wasi-threads module needs SharedArrayBuffer .* passes requests as messages\n$/, code: 126, worker: "later" });
 		return;
 	}
 	await check("threads: eight computing and doing file I/O at once, positive unique tids", "cd / && /root/work/threads.wasm files 8 && echo \"files left: $(ls /tmp/w | grep -c thr-)\"",
-		{ stdout: /^(thread \d: sum \d+\n){8}tids positive and unique\nfiles left: 0\n$/, code: 0 });
+		{ stdout: /^(thread \d: sum \d+\n){8}tids positive and unique\nfiles left: 0\n$/, code: 0, worker: true });
 	await threadCpuChecks();
 	// A thread that ended before its thread-spawn returned would leave Zig's join() waiting forever.
-	await check("threads: 500 that return at once, each joined", "timeout -s KILL 60 /root/work/threads.wasm short 500", { stdout: "500 short threads joined\n", code: 0 });
+	await check("threads: 500 that return at once, each joined", "timeout -s KILL 60 /root/work/threads.wasm short 500", { stdout: "500 short threads joined\n", code: 0, worker: true });
 	await check("threads: one blocked reading stdin while four do file calls", "cd / && (sleep 2; echo late) | /root/work/threads.wasm stdin 4",
-		{ stdout: "4 threads did their file calls; the stdin reader still waited\nstdin: late\n", code: 0 });
-	await check("threads: proc_exit in a thread ends the program", "/root/work/threads.wasm exit", { stdout: "", code: 7 });
-	await check("threads: a trap in a thread ends the program", "/root/work/threads.wasm trap", { stderr: /wasm trap: unreachable \(in thread \d+\)/, code: 134 });
+		{ stdout: "4 threads did their file calls; the stdin reader still waited\nstdin: late\n", code: 0, worker: true });
+	await check("threads: proc_exit in a thread ends the program", "/root/work/threads.wasm exit", { stdout: "", code: 7, worker: true });
+	await check("threads: a trap in a thread ends the program", "/root/work/threads.wasm trap", { stderr: new RegExp(`${TRAP.unreachable} \\(in thread \\d+\\)`), code: 134, worker: true });
 	await until(quiet, 2000, "no program and no thread");
-	await check("threads: three computing in the background", "/root/work/threads.wasm spin 3 >/dev/null 2>&1 & echo $! > /tmp/w/spin.pid", { code: 0 });
+	await check("threads: three computing in the background", "/root/work/threads.wasm spin 3 >/dev/null 2>&1 & echo $! > /tmp/w/spin.pid", { code: 0, worker: "later" });
 	await until(() => wasi.stats.threads === 3, 10000, "three threads running");
 	await check("... kwwasi has a pthread for each", "ls /proc/$(cat /tmp/w/spin.pid)/task | wc -l", { stdout: "4\n", code: 0 });
-	await check("kill -9 while threads run", "kill -9 $(cat /tmp/w/spin.pid) && sleep 0.1 && ! kill -0 $(cat /tmp/w/spin.pid) 2>/dev/null", { code: 0 });
+	await check("kill -9 while threads run", killed("/tmp/w/spin.pid"), { code: 0 });
 	console.log(`ok   its four workers gone ${(await until(quiet, 2000, "the killed program's workers to end")).toFixed(0)} ms after the guest saw it die`);
-	await check("SIGINT while threads run", "timeout -s INT 1 /root/work/threads.wasm spin 2 >/dev/null; exit $?", { code: 130 });
+	await check("SIGINT while threads run", "timeout -s INT 1 /root/work/threads.wasm spin 2 >/dev/null; exit $?", { code: 130, worker: true });
 	console.log(`ok   its three workers gone ${(await until(quiet, 2000, "the killed program's workers to end")).toFixed(0)} ms after the guest saw it exit`);
 }
 
@@ -555,13 +597,16 @@ async function threadCpuChecks() {
 			console.log(`FAIL ${name}\n  stdout: ${JSON.stringify(r.stdout)}\n  stderr: ${JSON.stringify(r.stderr)}\n  exit: ${r.exitCode}`);
 		}
 	};
-	await judge("threads: waiting threads are not counted", "/root/work/threads.wasm cpuidle",
-		/^process cpu grew (\d+) ms in 400 ms/, ([ms]) => ms! < 40);
-	await judge("threads: the process CPU clock counts every thread's (waiting after computing without calls, then joined)", "/root/work/threads.wasm cpu 3",
-		/^process cpu grew (\d+) ms while they waited, (\d+)% of .*; (\d+) ms after the joins, (\d+)%/,
-		([, mid, , end]) => mid! >= 75 && mid! <= 125 && end! >= 75 && end! <= 125);
-	await judge("threads: the process CPU clock while two threads compute without calls", "/root/work/threads.wasm cpulive 2",
-		/^process cpu grew (\d+) ms in (\d+) ms of wall time, ([\d.]+) x, (\d+) of 10/, ([, , rate, steps]) => rate! >= 1.2 && rate! <= 2.3 && steps! >= 9);
+	if (browser) skip("threads: the process CPU clock (3 checks)", "a browser tells no thread its CPU time: it is the time since the start");
+	else {
+		await judge("threads: waiting threads are not counted", "/root/work/threads.wasm cpuidle",
+			/^process cpu grew (\d+) ms in 400 ms/, ([ms]) => ms! < 40);
+		await judge("threads: the process CPU clock counts every thread's (waiting after computing without calls, then joined)", "/root/work/threads.wasm cpu 3",
+			/^process cpu grew (\d+) ms while they waited, (\d+)% of .*; (\d+) ms after the joins, (\d+)%/,
+			([, mid, , end]) => mid! >= 75 && mid! <= 125 && end! >= 75 && end! <= 125);
+		await judge("threads: the process CPU clock while two threads compute without calls", "/root/work/threads.wasm cpulive 2",
+			/^process cpu grew (\d+) ms in (\d+) ms of wall time, ([\d.]+) x, (\d+) of 10/, ([, , rate, steps]) => rate! >= 1.2 && rate! <= 2.3 && steps! >= 9);
+	}
 	// The workers of programs that ended (idle now, each having computed for 300 ms or more) run the next: its clocks start from its own start.
 	await until(() => wasi.stats.idle >= 2, 2000, "two idle workers");
 	await judge("threads: a program on reused workers starts from 0", "/root/work/threads.wasm cpustart",
@@ -666,7 +711,7 @@ async function fakeHostChecks() {
 
 /** Runs `cmd` until it says "ready" and sends it SIGUSR1: it must end with "MODE ok". */
 async function signalled(name: string, prog: string, mode: string) {
-	await check(name,
+	await workerCheck(name,
 		`${prog} ${mode} > /tmp/w/s.out & p=$!; for i in $(seq 200); do grep -q ready /tmp/w/s.out && break; sleep 0.05; done; sleep 0.3; kill -USR1 $p; wait $p; rc=$?; sed 1d /tmp/w/s.out; exit $rc`,
 		{ stdout: `${mode} ok\n`, code: 0 });
 }
@@ -676,6 +721,7 @@ async function signalled(name: string, prog: string, mode: string) {
  * else but WASI): identity, spawn, wait, kill, signals, pipes and dup.
  */
 async function posixChecks() {
+	const check = workerCheck;
 	const posix = "/root/work/posix.wasm";
 	// The subshell is its parent; exec makes the program that shell's child itself.
 	await check("posix: pid, ppid, uid, gid and cwd are the guest's",
@@ -720,6 +766,7 @@ async function posixChecks() {
  * cwd and what is refused.
  */
 async function linuxChecks() {
+	const check = workerCheck;
 	const linux = "/root/work/linux.wasm";
 	const host = (await sh("cat /etc/hostname")).stdout;
 	// Its child is the shell's that exec makes it.
@@ -752,11 +799,13 @@ async function linuxChecks() {
 
 /** An embedder's import module (WasiExecOptions.imports). */
 async function importChecks() {
+	const check = workerCheck;
 	await check("an import module nobody provides: exit 126", "/root/work/extra.wasm",
-		{ stdout: "", stderr: /^kwwasi: \/root\/work\/extra\.wasm: imports test_host\.\w+; only .* are provided\n$/, code: 126 });
+		{ stdout: "", stderr: /^kwwasi: \/root\/work\/extra\.wasm: imports test_host\.\w+; only .* are provided\n$/, code: 126, worker: "later" });
 	for (const [f, mod] of [["constructor", "constructor"], ["proto", "__proto__"]] as const) await check(`... named ${mod}`, `/root/work/names-${f}.wasm`,
-		{ stdout: "", stderr: new RegExp(`names-${f}\\.wasm: imports ${mod}\\.toString; only .* are provided\\n$`), code: 126 });
-	const url = (f: string) => new URL(`file://${path.join(dir, f)}`);
+		{ stdout: "", stderr: new RegExp(`names-${f}\\.wasm: imports ${mod}\\.toString; only .* are provided\\n$`), code: 126, worker: "later" });
+	// A browser reads no file of this machine (the missing one is as good there).
+	const url = (f: string) => browser && existsSync(path.join(dir, f)) ? new URL(`data:text/javascript,${encodeURIComponent(readFileSync(path.join(dir, f), "utf8"))}`) : new URL(`file://${path.join(dir, f)}`);
 	const reserve = async (imports?: Record<string, URL>) => {
 		wasi.close();
 		await until(quiet, 2000, "the idle workers to end");
@@ -773,12 +822,14 @@ async function importChecks() {
 	await reserve({ test_host: url("missing.mjs") });
 	await check("... one that does not load", "/root/work/extra.wasm", { stdout: "", stderr: /missing\.mjs/, code: 126 });
 	await reserve();
-	assert.throws(() => serve(vm, { imports: { wasi_snapshot_preview1: url("host.mjs") } }), /the host's own/);
-	assert.throws(() => serve(vm, { imports: { posix_proc_v0: url("host.mjs") } }), /the host's own/);
+	// (In a browser it is the page that serves, a message away.)
+	if (!browser) for (const own of ["wasi_snapshot_preview1", "posix_proc_v0", "unkernel_linux_v0"])
+		assert.throws(() => serve(vm, { imports: { [own]: url("host.mjs") } }), /the host's own/);
 }
 
 /** The Linux module's descriptor calls (linux-io.c), by the module's own checks. */
 async function linuxIoChecks() {
+	const check = workerCheck;
 	const io = "/root/work/linux-io.wasm";
 	const host = (await sh("cat /etc/hostname")).stdout;
 	await check("linux: sendmsg and recvmsg: descriptors, credentials, names, truncation, what is refused", `${io} msg`, { stdout: "msg ok\n", code: 0 });
@@ -803,7 +854,7 @@ async function kwwasiLinuxChecks() {
 	const listener = vm.vsock!.listen(1021);
 	const bad: string[] = [];
 	try {
-		const run = sh("/root/work/hello.wasm");
+		const run = sh("KWWASI_RUN=vsock /root/work/hello.wasm");
 		const conn = (await listener.accept())!;
 		const w = conn.writable.getWriter(), next = frames(conn);
 		assert.equal((await next()).op, 1); // START
@@ -876,7 +927,7 @@ async function kwwasiLinuxChecks() {
 		];
 		for (const [what, setup, call] of blocked) {
 			for (const how of ["reset", "exit"]) {
-				const run = sh("touch /tmp/w/lock3; /root/work/hello.wasm < /tmp/w/lock3 3>&- > /tmp/w/lock3");
+				const run = sh("touch /tmp/w/lock3; KWWASI_RUN=vsock /root/work/hello.wasm < /tmp/w/lock3 3>&- > /tmp/w/lock3");
 				const conn = (await listener.accept())!;
 				const w = conn.writable.getWriter(), next = frames(conn);
 				await next(); // START
@@ -912,14 +963,19 @@ async function kwwasiLinuxChecks() {
  * than 2 s ago (kwwasi.c, UNSETTLED).
  */
 async function moduleChecks() {
+	const progStats = async () => {
+		if (worker) await sleep(1100); // its stats come once a second
+		return vm.stats().wasmPrograms!;
+	};
 	const runs = async (name: string, cmd: string, stdout: string, sent: number) => {
-		const r0 = wasi.stats.received;
+		const received = async () => direct ? (await progStats()).received : wasi.stats.received;
+		const r0 = await received(), started = wasi.stats.started;
 		const r = await sh(cmd);
-		const got = wasi.stats.received - r0;
-		if (r.stdout === stdout && r.exitCode === 0 && got === sent) console.log(`ok   ${name}`);
+		const got = await received() - r0, workers = direct ? wasi.stats.started - started : 0;
+		if (r.stdout === stdout && r.exitCode === 0 && got === sent && !workers) console.log(`ok   ${name}`);
 		else {
 			failed++;
-			console.log(`FAIL ${name}: ${JSON.stringify(r.stdout)} ${JSON.stringify(r.stderr)} exit ${r.exitCode}, ${got} modules sent, want ${JSON.stringify(stdout)} and ${sent}`);
+			console.log(`FAIL ${name}: ${JSON.stringify(r.stdout)} ${JSON.stringify(r.stderr)} exit ${r.exitCode}, ${got} modules sent, want ${JSON.stringify(stdout)} and ${sent}${workers ? `; ${workers} of the programs took the connection` : ""}`);
 		}
 	};
 	// Until kwwasi takes the file as settled: by the guest's clock, which may be 0.1 s behind the host's (whole seconds, so 3 for over 2 s).
@@ -936,61 +992,107 @@ async function moduleChecks() {
 	await runs("rewritten in place three times in a row, same size: sent each time",
 		`cat /root/work/verB.wasm > ${v} && ${v} && cat /root/work/verA.wasm > ${v} && ${v} && cat /root/work/verB.wasm > ${v} && ${v}`, B + A + B, 3);
 	await runs("replaced by a rename", `cp /root/work/verA.wasm /tmp/w/n.wasm && chmod +x /tmp/w/n.wasm && mv /tmp/w/n.wasm ${v} && ${v}`, A, 1);
-	const cached = wasi.stats.cached;
+	const kept = async () => (direct ? await progStats() : wasi.stats).cached;
+	const cached = await kept();
 	await runs("another file with the same bytes", `cp ${v} /tmp/w/w.wasm && /tmp/w/w.wasm`, A, 1);
-	if (wasi.stats.cached === cached) console.log(`ok   ... shares the compiled module (${cached} kept)`);
+	if (await kept() === cached) console.log(`ok   ... shares the compiled module (${cached} kept)`);
 	else {
 		failed++;
-		console.log(`FAIL a copy compiled again: ${cached} modules kept before, ${wasi.stats.cached} after`);
+		console.log(`FAIL a copy compiled again: ${cached} modules kept before, ${await kept()} after`);
 	}
+	if (direct) {
+		// What imports more than WASI is refused at its first chunk.
+		for (const [what, run] of [["process", "/root/work/posix.wasm info"], ["Linux", "sh -c '(exit 7) & exec /root/work/linux-alone.wasm'"]]) {
+			const before = (await progStats()).received;
+			const r = await sh(`cd /tmp/w/col && ${run} && ${run}`), again = (await progStats()).received - before;
+			const only = await sh(`cd /tmp/w/col && KWWASI_RUN=direct-only ${run}`);
+			if (r.exitCode === 0 && !again && only.exitCode === 126) console.log(`ok   a module that imports the ${what} module is refused by its imports, before all of it is sent`);
+			else {
+				failed++;
+				console.log(`FAIL a refused module (the ${what} module): exit ${r.exitCode}, received ${again} more, with direct-only exit ${only.exitCode}\n  ${JSON.stringify(r.stderr)}`);
+			}
+		}
+	}
+	if (direct) await refusedAtRun();
 	// A host file system: the host's edits show once the mount's attribute cache (1 s) expires.
 	const hv = path.join(dir, "v9.wasm"), g = "/mnt/kw/v9.wasm";
 	copyFileSync(path.join(dir, "verA.wasm"), hv);
 	await settle(g);
 	await runs("on a 9p mount: sent once", `${g} && ${g}`, A + A, 1);
 	writeFileSync(hv, readFileSync(path.join(dir, "verB.wasm")));
-	await sleep(1100);
+	await sleep(2000);
 	await runs("rewritten in place by the host", g, B, 1);
 	copyFileSync(path.join(dir, "verA.wasm"), path.join(dir, "n9.wasm"));
 	renameSync(path.join(dir, "n9.wasm"), hv);
-	await sleep(1100);
+	await sleep(2000);
 	await runs("replaced by a rename on the host", g, A, 1);
+}
+
+/**
+ * A module that the device takes and compiles, and that cannot be
+ * instantiated (mistyped.c): kwwasi goes on as if it had never asked, with
+ * descriptor 3 and KWWASI_TCPLISTEN's close-on-exec again, no window and no
+ * descriptor of the device.
+ */
+async function refusedAtRun() {
+	const refusals = () => kernelLog.filter((m) => m.includes("cannot instantiate the program")).length;
+	const state = async (run: string) => {
+		const r = await sh(`cd /; rm -f /tmp/w/m.out /tmp/w/m.in; mkfifo /tmp/w/m.in; exec 6<> /tmp/w/m.in
+			KWWASI_RUN=${run} KWWASI_TCPLISTEN=127.0.0.1:7014,:7015 /root/work/mistyped.wasm < /tmp/w/m.in > /tmp/w/m.out 6>&- & p=$!
+			for i in $(seq 200); do grep -q ready /tmp/w/m.out && break; sleep 0.05; done
+			ls /proc/$p/fd | tr '\\n' ' '; echo; for f in 3 4 5; do grep flags /proc/$p/fdinfo/$f; done; grep -c kwprog /proc/$p/maps
+			exec 6>&-; wait $p; echo "exit $?"; cat /tmp/w/m.out`);
+		return r.stdout + r.stderr;
+	};
+	const n = refusals(), started = wasi.stats.started;
+	const after = await state("direct"), refused = refusals() - n, never = await state("vsock");
+	const cloexec = after.match(/^flags:\s+0?2\d{6}$/gm)?.length;
+	if (after === never && refused === 1 && cloexec === 3 && /^0\nexit 0\nready\n$/m.test(after) && wasi.stats.started === started + 2)
+		console.log("ok   a module refused only when it is instantiated runs over the connection, with kwwasi as if it had not tried");
+	else {
+		failed++;
+		console.log(`FAIL a module refused only when it is instantiated: ${refused} refusals, ${wasi.stats.started - started} over the connection\n  after it: ${JSON.stringify(after)}\n  with KWWASI_RUN=vsock: ${JSON.stringify(never)}`);
+	}
+	await check("... and with KWWASI_RUN=direct-only: 126", "KWWASI_RUN=direct-only /root/work/mistyped.wasm </dev/null",
+		{ stdout: "", stderr: /^kwwasi: \/root\/work\/mistyped\.wasm: Exec format error\n$/, code: 126 });
 }
 
 /**
  * Snapshots with a program computing, one waiting for its stdin, one
  * blocked writing to a full pipe and (shared path) one with two threads
  * computing: they are not blocked, one without stop
- * leaves the three running, the programs' workers end when the machine
+ * leaves them running, the programs' workers end when the machine
  * stops, and in the resumed machine kwwasi
  * finds its connection reset and exits 126.
  */
 async function snapshotCheck() {
+	/** Programs over the connection, and with --direct (all but the one with threads) those without. */
+	const running = () => wasi.stats.running + (direct ? vm.stats().wasmPrograms!.running : 0);
 	const names = messages ? ["l", "c", "p"] : ["l", "c", "p", "t"], n = names.length;
 	await sh(`rm -f /tmp/w/*.rc
 		(/root/work/loop.wasm 100000000000 >/tmp/w/l.out 2>/tmp/w/l.err; echo $? > /tmp/w/l.rc) >/dev/null 2>&1 &
 		sleep 100000 | (/root/work/cat.wasm >/tmp/w/c.out 2>/tmp/w/c.err; echo $? > /tmp/w/c.rc) >/dev/null 2>&1 &
 		(/root/work/calls.wasm copy 4096 </dev/zero 2>/tmp/w/p.err; echo $? > /tmp/w/p.rc) | sleep 100000 >/dev/null 2>&1 &
 		${messages ? "" : "(/root/work/threads.wasm spin 2 >/dev/null 2>/tmp/w/t.err; echo $? > /tmp/w/t.rc) >/dev/null 2>&1 &"}`);
-	await until(() => wasi.stats.running === n && wasi.stats.threads === 2 * (n - 3), 10000, `${n} programs running`);
+	await until(() => running() === n && wasi.stats.threads === 2 * (n - 3), 10000, `${n} programs running`);
 	await sleep(300);
 	// In a worker only a snapshot with commit may have host file systems, and these have none.
 	if (worker) await vm.mounts.get("/mnt/kw")!.unmount();
 	const old = wasi;
 	// One without stop: the guest and the programs go on.
 	await vm.snapshot();
-	await sleep(200);
-	if (old.stats.running === n && old.stats.workers - old.stats.idle === n + 2 * (n - 3)) console.log(`ok   a snapshot without stop leaves the ${n} programs running`);
+	await sleep(direct && worker ? 1100 : 200); // the kernel's worker sends its stats twice a second
+	if (running() === n && old.stats.workers - old.stats.idle === old.stats.running + 2 * (n - 3)) console.log(`ok   a snapshot without stop leaves the ${n} programs running`);
 	else {
 		failed++;
-		console.log(`FAIL a snapshot without stop: ${JSON.stringify(old.stats)}`);
+		console.log(`FAIL a snapshot without stop: ${JSON.stringify([old.stats, vm.stats().wasmPrograms])}`);
 	}
 	const t = performance.now();
 	const snap = await vm.snapshot({ stop: true });
 	console.log(`ok   snapshot with ${n} programs running, in ${((performance.now() - t) / 1000).toFixed(2)} s`);
 	await until(() => old.stats.running === 0 && old.stats.workers === 0 && old.stats.channels === 0, 2000, "the stopped machine's program workers to end");
 	console.log(`ok   the stopped machine's program workers ended (stats ${JSON.stringify(old.stats)})`);
-	const vm2 = await createKernel({ kernel, distro, worker, log: () => {}, ...(worker ? {} : { mounts: mounts() }), restore: snap });
+	const vm2 = await createKernel({ kernel, distro, worker, cpus, log: () => {}, ...(worker ? {} : { mounts: mounts() }), restore: snap });
 	try {
 		wasi = serve(vm2);
 		for (let i = 0; ; i++) {

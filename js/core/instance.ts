@@ -15,6 +15,8 @@ import { VsockHost, type Vsock, type VsockStats } from "./vsock.ts";
 import { inlineShm, type Shm, type ShmClient, type ShmStats } from "./shm.ts";
 import { SerialHost, serialPorts, type Serial, type SerialOption, type SerialStats } from "./serial.ts";
 import { BluetoothHost, type Bluetooth, type BluetoothOption, type BluetoothStats } from "./bluetooth.ts";
+import type { ProgStats } from "./prog.ts";
+import type { WasiProgramEndpoint } from "./wasi-program.ts";
 import { UsbHost, UsbWorkerSide, attachUsbBackends, usbPorts, type Usb, type UsbOption, type UsbStats } from "./usb.ts";
 import type { GpuBackend, VirtioGpuStats } from "./virtio-gpu.ts";
 import { attachOn, connectOn, execOn, spawnOn, ttySessions, watchDefaultUser, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
@@ -280,6 +282,25 @@ export interface CreateKernelOptions {
 	 */
 	shm?: boolean;
 	/**
+	 * The guest runs executable .wasm files (WASI preview 1 or 0, one
+	 * thread) in workers of this host, and its kernel does their system calls
+	 * as their processes' (/dev/kwprog, prog.ts). A program that computes
+	 * takes a core of the host's, not a CPU of the guest's. At most `max`
+	 * (default 64) run at a time. What cannot run so (one more, threads, the
+	 * modules posix_proc_v0 and unkernel_linux_v0, a host without SharedArrayBuffer, which the log says) goes
+	 * to serveWasiPrograms(), if that is there, as does a program with
+	 * KWWASI_RUN=vsock in its environment. Default true; false: no device, and
+	 * every program needs serveWasiPrograms(). With `spinUs` (up to 1000,
+	 * default 0) a program and the kernel look for each other's next step for
+	 * so many microseconds before they sleep, as long as that is not in vain: a
+	 * call then takes 0.3 to 0.8 us instead of 2.5, on a host with idle cores,
+	 * for a program that makes one call after another, and both cores are busy
+	 * meanwhile. Not for a program that starts while the host has no more cores
+	 * than the guest has CPUs and programs and one more, or does not say
+	 * (navigator.hardwareConcurrency).
+	 */
+	wasmPrograms?: boolean | { max?: number; spinUs?: number };
+	/**
 	 * Serial ports (kwserial, serial.ts): the guest gets /dev/ttyACM0 to
 	 * ttyACM3 (or `ports` of them), and `serial` on the instance attaches a
 	 * backend to a port (a Web Serial SerialPort through webSerialBackend()
@@ -525,6 +546,8 @@ export interface InstanceStats extends KernelStats {
 	serial?: SerialStats;
 	bluetooth?: BluetoothStats;
 	usb?: UsbStats;
+	/** Where the guest has /dev/kwprog (CreateKernelOptions.wasmPrograms): the programs and their modules (prog.ts). */
+	wasmPrograms?: ProgStats;
 	/** virtio-gpu (gpu option): commands, transfers, flushes. */
 	gpu?: VirtioGpuStats;
 }
@@ -540,6 +563,8 @@ export interface Platform {
 	spawnWorker?: () => WorkerEndpoint;
 	/** Start a thread running a secondary CPU of an SMP kernel (cpu.ts, runCpu()); without it the kernel gets one CPU. */
 	spawnCpu?: (init: CpuInit) => CpuEndpoint;
+	/** Start a worker for a guest's WebAssembly program (serveWasiProgram(), wasi-program.ts) from the kernel's thread; without it there is no /dev/kwprog. */
+	spawnWasi?: () => WasiProgramEndpoint;
 	/** Why spawnCpu cannot work on the kernel's thread (browsers: no cross-origin isolation, a main thread), or undefined. */
 	whyNoCpus?: () => CpuBlocker | undefined;
 	/** A relative kernel or initrd location as an absolute URL, for the worker (Node: a path -> file: URL). */
@@ -1165,6 +1190,7 @@ export class KernelInstance implements KernelHandle {
 			serial: this.#serial?.stats,
 			bluetooth: this.#bluetooth?.stats,
 			usb: this.#usb?.stats,
+			wasmPrograms: k.prog.enabled ? k.prog.stats : undefined,
 			gpu: k.gpu ? { ...k.gpu.stats } : undefined,
 		};
 	}
@@ -1293,6 +1319,9 @@ export function prepareKernelBoot<T extends CreateKernelOptions>(opts: T): BootC
 		throw new BootError("boot", `snapshot: it has host file systems (${savedMounts.mounts.map((m) => m.path).join(", ")}), which do not resume with vsock.raw`);
 	const mountsWhy = opts.restore && !raw && snapshotMountMismatch(savedMounts, mounts);
 	if (mountsWhy) throw new BootError("boot", `snapshot: ${mountsWhy}`);
+	const { max, spinUs } = typeof opts.wasmPrograms === "object" ? opts.wasmPrograms : {};
+	if (spinUs !== undefined && !(Number.isInteger(spinUs) && spinUs >= 0 && spinUs <= 1000)) throw new BootError("boot", `wasmPrograms: spinUs is ${spinUs}, not a number of microseconds up to 1000`);
+	if (max !== undefined && !(Number.isInteger(max) && max > 0)) throw new BootError("boot", `wasmPrograms: max is ${max}, not a number of programs (false: no device)`);
 	return { options: opts, vopt, raw, mounts, commands, progress, log: opts.log ?? ((m) => console.error(m)) };
 }
 
@@ -1401,6 +1430,7 @@ export async function bootLocalKernel(
 			jit: opts.jit,
 			cpus: opts.cpus,
 			spawnCpu: platform.spawnCpu,
+			spawnWasi: platform.spawnWasi,
 			whyNoCpus: platform.whyNoCpus,
 			consoleRing: opts.consoleRing,
 			flushOutput: opts.flushOutput,
@@ -1420,6 +1450,7 @@ export async function bootLocalKernel(
 			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
 			onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
 			shm: !!opts.shm,
+			wasmPrograms: opts.wasmPrograms ?? true,
 			serialPorts: nSerial,
 			onSerial: serialOpt?.raw ? serialOpt.raw.send : serialHost && ((m) => serialHost.receive(m)),
 			bluetooth: !!opts.bluetooth,

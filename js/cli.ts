@@ -58,7 +58,7 @@ const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro al
        [--tailscale-hostname NAME] [--tailscale-accept-routes] [--tailscale-rewrite]
        [--tailscale-exit-node NAME]
        [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--camera[=h264]] [--no-vsock] [--shm] [--serial] [--bluetooth] [--usb] [--worker[=shared|messages]] [--cpus N]
-       [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--wasi]
+       [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--wasi] [--no-wasm-programs]
        [--restore FILE] [--run "command" [--cwd GUESTDIR]]
 
 With no arguments it boots Alpine on the bundled kernel, interactive on this
@@ -256,10 +256,15 @@ SDK's vm.connect()), not the network, so it works with --no-net too, and it
 needs vsock. Half-closes pass through; a refused guest port resets the host
 connection.
 
---wasi (prototype) runs the guest's WASI programs (wasm32-wasi .wasm files,
-preview 1 or 0, executable, run by path; wasi-threads too) on this host's
-wasm engine, each in a worker thread of its own (one per wasm thread): the
-guest's binfmt_misc hands them to kwwasi (/usr/lib/kw/kwwasi, a link to
+WASI programs (wasm32-wasi .wasm files, preview 1 or 0, executable, run by
+path) run on this host's wasm engine, each in a worker thread, and the guest's
+kernel does their system calls as their processes' (/dev/kwprog); at most 64
+at a time. --no-wasm-programs turns that off.
+
+--wasi (prototype) runs the others: those that cannot run so (wasi-threads,
+the modules posix_proc_v0 and unkernel_linux_v0), those with KWWASI_RUN=vsock
+in their environment, or with --no-wasm-programs all of them, each in a worker thread
+of its own (one per wasm thread): the guest's binfmt_misc hands them to kwwasi (/usr/lib/kw/kwwasi, a link to
 kwbox), which talks to the host over vsock port 1021 and does the program's
 file and socket I/O in the guest, as that process; killing kwwasi ends the
 program. It needs vsock, and kwwasi registered in
@@ -355,7 +360,7 @@ const VALUE_OPTIONS = new Set(["kernel", "distro", "initrd", "append", "user", "
 	"tailscale-authkey", "tailscale-state", "tailscale-login-server", "tailscale-hostname", "tailscale-exit-node",
 	"sound-wav", "sound-in-wav", "cpus", "mount", "forward", "restore"]);
 const FLAG_OPTIONS = new Set(["aslr", "stats", "snapshot", "no-net", "no-jit", "gpu", "tailscale", "tailscale-accept-routes",
-	"tailscale-rewrite", "sound", "sound-in", "no-vsock", "shm", "serial", "bluetooth", "usb", "wasi"]);
+	"tailscale-rewrite", "sound", "sound-in", "no-vsock", "shm", "serial", "bluetooth", "usb", "wasi", "no-wasm-programs"]);
 // --name or --name=VALUE
 const EQ_OPTIONS = new Set(["display", "camera", "worker", "zram", "zswap"]);
 // Options with a value whose own check, further down, reports a missing one.
@@ -826,6 +831,7 @@ try {
 		camera: camera.option,
 		vsock: !flag("no-vsock"),
 		shm: flag("shm"),
+		wasmPrograms: !flag("no-wasm-programs"),
 		serial: flag("serial") ? { attach: [new FakeSerialBackend()] } : undefined,
 		bluetooth: flag("bluetooth") ? { attach: new VirtualLeController({ central: new FakeGattCentral([fakeDemoPeripheral()]), address: "02:6B:77:62:74:01", label: "Fake Bluetooth" }) } : undefined,
 		usb: flag("usb") ? { attach: [new FakeUsbBackend()] } : undefined,

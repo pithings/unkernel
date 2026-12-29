@@ -30,6 +30,17 @@
  * is replaced; 4 and up stay). The connections and kwwasi's own
  * descriptors sit at 512 or above.
  *
+ * Without a connection: where the host offers /dev/kwprog, this process
+ * becomes the program (direct()). That still runs in a worker of the host's,
+ * but the kernel itself does its system calls, in this process's name
+ * (js/core/prog.ts, and the kernel's kwprog.c). All of the above and below
+ * about descriptors, sockets, paths and arguments holds, and nothing about
+ * connections. What cannot run like that (threads, the process and
+ * Linux modules and any other import that is not WASI's, no device, no memory,
+ * too many programs at once) runs over the connection after all, without a word. KWWASI_RUN in the
+ * environment: "direct" (as unset or empty), "direct-only" makes that an error
+ * (126), "vsock" is the connection always; anything else is an error (126).
+ *
  * Sockets are this process's too: one the program inherited (a listening
  * one, or a connection, as `nc -l -e` gives its program on 0 and 1) works
  * with preview 1's sock_accept, sock_recv, sock_send and sock_shutdown and
@@ -297,6 +308,7 @@
 #include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -2574,6 +2586,104 @@ static int high(int fd, int at)
 	return hi;
 }
 
+static int mod_fd = -1;
+/* How many listeners tcp_listen() made, at descriptors 4, 5, ... */
+static int listeners;
+
+/*
+ * The kernel closes what is close-on-exec when the process becomes the
+ * program (direct()): that is right for kwwasi's own descriptors, not for 3
+ * and the listeners, which are so for a spawned child's sake.
+ */
+static void keep_open(int keep)
+{
+	for (int fd = 3; fd < 4 + listeners; fd++)
+		fcntl(fd, F_SETFD, keep ? 0 : FD_CLOEXEC);
+}
+
+/* The kernel's include/uapi/linux/kwprog.h. */
+struct kwprog_load {
+	int32_t fd;
+	uint32_t flags;
+	uint64_t window;
+	uint32_t window_len, id;
+};
+struct kwprog_args {
+	uint32_t argc, argv_len, envc, env_len, cwd, reserved[3];
+	char strings[];
+};
+enum { KWPROG_CWD_OFF, KWPROG_CWD_AUTO_WARN, KWPROG_CWD_AUTO, KWPROG_CWD_ROOT, KWPROG_CWD_CWD };
+struct kwprog_run {
+	uint32_t id, flags, reserved[6];
+};
+#define KWPROG_IOC_LOAD _IOWR(0xBC, 0x00, struct kwprog_load)
+#define KWPROG_IOC_RUN _IOWR(0xBC, 0x01, struct kwprog_run)
+/* The kernel's default window, which the strings may take a quarter of. */
+#define KWPROG_WINDOW (256u << 10)
+
+/*
+ * Become the program (the top): returns only when that cannot be, with
+ * errno, and then nothing has changed. argv is the program's; mod_fd is open
+ * and preopen() ran. ESTALE: this machine was restored from a snapshot, whose
+ * worker is gone, or the host lost it otherwise. ENOENT: restored before the
+ * program did anything, so once more.
+ */
+static void direct(char **argv, char **env)
+{
+	static int restored;
+	struct kwprog_load load = { .fd = mod_fd };
+	struct kwprog_args head = { 0 }, *a;
+	size_t argv_len = 0, env_len = 0, need;
+	char *to;
+	int dev = open("/dev/kwprog", O_RDWR | O_CLOEXEC), e;
+
+	if (dev < 0)
+		return;
+	dev = high(dev, 540);
+	for (char **v = argv; *v; v++, head.argc++)
+		argv_len += strlen(*v) + 1;
+	for (char **v = env; v && *v; v++, head.envc++)
+		env_len += strlen(*v) + 1;
+	need = sizeof(head) + argv_len + env_len;
+	if (need > 64u << 20) {
+		errno = E2BIG;
+		goto out;
+	}
+	load.window_len = need > KWPROG_WINDOW / 4 ? need + KWPROG_WINDOW : 0;
+	if (ioctl(dev, KWPROG_IOC_LOAD, &load))
+		goto out;
+	head.argv_len = argv_len;
+	head.env_len = env_len;
+	head.cwd = virt_fd < 0 ? KWPROG_CWD_OFF : strict_cwd ? KWPROG_CWD_CWD : prefer_root ? KWPROG_CWD_ROOT :
+		   warn_collision ? KWPROG_CWD_AUTO_WARN : KWPROG_CWD_AUTO;
+	a = (struct kwprog_args *)(uintptr_t)load.window;
+	*a = head;
+	to = a->strings;
+	for (char **v = argv; *v; v++)
+		to = stpcpy(to, *v) + 1;
+	for (char **v = env; v && *v; v++)
+		to = stpcpy(to, *v) + 1;
+	keep_open(1);
+	ioctl(dev, KWPROG_IOC_RUN, &(struct kwprog_run){ .id = load.id });
+	e = errno;
+	if (e == ESTALE) {
+		/* It ran, and dev is closed. The same words as for one that ran through kwwasi. */
+		lost(ECONNRESET);
+	}
+	keep_open(0);
+	munmap(a, load.window_len);
+	if (e == ENOENT && restored++ < 8) {
+		close(dev);
+		direct(argv, env);
+		return;
+	}
+	errno = e;
+out:
+	e = errno;
+	close(dev);
+	errno = e;
+}
+
 /* Descriptor 3, the program's "/", and how its paths are resolved (the top, resolve()). */
 static void preopen(void)
 {
@@ -2689,6 +2799,7 @@ static void tcp_listen(void)
 		s = high(s, 600);
 		if (dup3(s, next++, O_CLOEXEC) < 0)
 			die("dup3");
+		listeners++;
 		close(s);
 	}
 }
@@ -2711,7 +2822,6 @@ static int connect_host(void)
 }
 
 /* The module, kept open (above the program's descriptors) until the host has it; its path and size. */
-static int mod_fd = -1;
 static const char *mod_path;
 static uint64_t mod_size;
 
@@ -2849,12 +2959,20 @@ int main(int argc, char **argv)
 	extern char **environ;
 	struct stat st;
 	int envc = 0;
+	const char *run;
 	size_t clocks;
 	char cwd[4096];
 
 	if (argc < 3) {
 		fprintf(stderr, "usage: kwwasi PATH ARGV0 [ARG...] (run by binfmt_misc with flag P)\n");
 		return 2;
+	}
+	run = getenv("KWWASI_RUN");
+	if (!run || !*run)
+		run = "direct";
+	if (strcmp(run, "direct") && strcmp(run, "direct-only") && strcmp(run, "vsock")) {
+		fprintf(stderr, "kwwasi: KWWASI_RUN=%s: not direct, direct-only or vsock\n", run);
+		exit(126);
 	}
 	fd = open(argv[1], O_RDONLY | O_CLOEXEC);
 	if (fd < 0 || fstat(fd, &st) < 0)
@@ -2865,11 +2983,17 @@ int main(int argc, char **argv)
 	mod_size = st.st_size;
 
 	tcp_listen();
+	preopen();
+	if (!strchr(argv[2], '/'))
+		argv[2] = argv[1];
+	if (strcmp(run, "vsock")) {
+		direct(argv + 2, environ);
+		if (!strcmp(run, "direct-only"))
+			die(argv[1]);
+	}
 	sock = connect_host();
 	if (sock < 0)
 		die("connect to the host (vsock port 1021)");
-
-	preopen();
 
 	while (environ && environ[envc])
 		envc++;
@@ -2887,8 +3011,7 @@ int main(int argc, char **argv)
 	bu32(&start, geteuid());
 	bu32(&start, getgid());
 	bu32(&start, getegid());
-	bstr(&start, strchr(argv[2], '/') ? argv[2] : argv[1]);
-	for (int i = 3; i < argc; i++)
+	for (int i = 2; i < argc; i++)
 		bstr(&start, argv[i]);
 	for (int i = 0; i < envc; i++)
 		bstr(&start, environ[i]);

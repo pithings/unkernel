@@ -58,6 +58,8 @@ export interface ServeKernelOptions {
 	devices?: DeviceRegistry;
 	/** Starts the threads of an SMP kernel's other CPUs (Platform.spawnCpu), from this worker. */
 	spawnCpu?: Platform["spawnCpu"];
+	/** Starts the workers of WebAssembly programs whose calls the kernel does (Platform.spawnWasi), from this worker. */
+	spawnWasi?: Platform["spawnWasi"];
 	/** Why spawnCpu cannot work in this worker (Platform.whyNoCpus). */
 	whyNoCpus?: Platform["whyNoCpus"];
 	/** Opens a WebUSB device of this worker's navigator.usb by its ids (js/web/usb.ts), for kwusb. */
@@ -437,6 +439,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				readFile: options.readFile,
 				devices: options.devices,
 				spawnCpu: options.spawnCpu,
+				spawnWasi: options.spawnWasi,
 				whyNoCpus: options.whyNoCpus,
 				spawnSampler: options.spawnSampler,
 			}, {
@@ -479,6 +482,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				// The protocol (VsockHost) runs on the owner; this side passes the packets.
 				vsock: spec.vsock ? { raw: { onPacket: onVsockPacket, onInit: (guestCid, rxMax) => post({ t: "vsock-ready", guestCid, rxMax }), keep: spec.vsockKeep } } : false,
 				shm: !!spec.shm,
+				wasmPrograms: spec.wasmPrograms,
 				serial: spec.serial ? { ports: spec.serial, raw: { send: onSerial } } : false,
 				bluetooth: spec.bluetooth ? { raw: { send: onBt } } : false,
 				usb: spec.usb ? { ports: spec.usb, bridge: { post: (m) => post({ t: "usb", m }, usbTransfer(m)), openLocal: options.openUsb } } : false,

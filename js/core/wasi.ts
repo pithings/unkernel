@@ -380,6 +380,8 @@ export class WasiHost {
 				// Worker mode's shared transport looks for input and frame requests here.
 				const p = k.poller;
 				if (p !== null) p.poll();
+				const { server } = k.prog; // a program in a worker has a system call
+				if (server.bell !== null) server.hear();
 				const ns = Math.round((performance.now() + w.monoOffset) * 1e6);
 				dv.setUint32(time, ns >>> 0, true);
 				dv.setUint32(time + 4, Math.floor(ns / 4294967296), true);
@@ -503,7 +505,12 @@ export class WasiHost {
 					w.writeEvents(out, nevents, now);
 					return ERRNO.SUCCESS;
 				}
+				if (k.prog.server.hear()) {
+					w.writeEvents(out, nevents, w.ready(subs));
+					return ERRNO.SUCCESS;
+				}
 				// Events that arrived through a poller: handled, so do not wait (maybe no event at all, as after a wake).
+				// The last check: from here on the poller takes this thread for idle, until awake().
 				if (k.poller?.idle()) {
 					w.writeEvents(out, nevents, w.ready(subs));
 					return ERRNO.SUCCESS;
@@ -526,6 +533,7 @@ export class WasiHost {
 						resolve(ERRNO.SUCCESS);
 					};
 					k.idleWake = done;
+					k.prog.server.listen();
 					if (wait !== Infinity) timer = setTimeout(done, Math.max(0, wait));
 					if (wait >= 1 && wait < SHORT_WAIT_MS) shortWait(done, wait);
 					// SMP: an IPI from another CPU (a change of wasm_host_irqs).

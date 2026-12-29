@@ -327,9 +327,11 @@ function programClock(ctx: RunContext, real: bigint, mono: bigint, host: bigint)
 	return { mono: offset, real: offset + real - mono, start: host };
 }
 
-/** A compiled module, and the limits of the memory it imports (WebAssembly.Module.imports() leaves them out). */
-interface Compiled {
+/** @internal A compiled module, and the limits of the memory it imports (WebAssembly.Module.imports() leaves them out). */
+export interface Compiled {
 	module: WebAssembly.Module;
+	/** Its file's size. */
+	bytes: number;
 	memory?: MemoryImport;
 }
 interface MemoryImport {
@@ -344,11 +346,13 @@ interface MemoryImport {
 /**
  * The memory a module imports as env.memory (WASI_MEMORY), from its import
  * section: undefined when it imports none (but a 64-bit memory of its own is
- * reported, as `own`). Only needs to be right for a
- * module that compiles.
+ * reported, as `own`). `each` is told of every import on the way. Only
+ * needs to be right for a module that compiles. Of a module's first bytes
+ * it may throw, or return undefined, for what they leave out.
+ * @internal
  */
-function importedMemory(b: Uint8Array): MemoryImport | undefined {
-	let at = 8;
+export function importedMemory(b: Uint8Array, each?: (i: WebAssembly.ModuleImportDescriptor) => void): MemoryImport | undefined {
+	let at = 8, found: MemoryImport | undefined;
 	const byte = () => {
 		if (at >= b.length) throw new RangeError("truncated module");
 		return b[at++]!;
@@ -375,7 +379,7 @@ function importedMemory(b: Uint8Array): MemoryImport | undefined {
 	while (at < b.length) {
 		const id = byte(), size = leb(), end = at + size;
 		// The import section (2) comes after the custom (0) and type (1) sections only; the memory section is 5.
-		if (id > 5) return undefined;
+		if (id > 5 || found) return found;
 		if (id === 5) {
 			// A memory of its own: only whether it is 64-bit (wasm64) matters, which no WASI preview 1 host runs.
 			if (leb() > 0 && byte() & 4) return { initial: 0, shared: false, memory64: true, own: true };
@@ -384,13 +388,14 @@ function importedMemory(b: Uint8Array): MemoryImport | undefined {
 		if (id === 2) {
 			for (let n = leb(); n > 0; n--) {
 				const mod = name(), field = name(), kind = byte();
+				if (kind < IMPORT_KINDS.length) each?.({ module: mod, name: field, kind: IMPORT_KINDS[kind]! });
 				if (kind === 0) {
 					leb(); // a function: its type
 				} else if (kind === 1 || kind === 2) {
 					if (kind === 1) valtype(); // a table: its element type, then limits
 					const flags = byte(), initial = leb(), maximum = flags & 1 ? leb() : undefined;
 					if (kind === 2 && mod === WASI_MEMORY.module && field === WASI_MEMORY.name)
-						return { initial, maximum, shared: (flags & 2) !== 0, memory64: (flags & 4) !== 0 };
+						found ??= { initial, maximum, shared: (flags & 2) !== 0, memory64: (flags & 4) !== 0 };
 				} else if (kind === 3) {
 					valtype(); // a global: its type and mutability
 					byte();
@@ -404,8 +409,30 @@ function importedMemory(b: Uint8Array): MemoryImport | undefined {
 		}
 		at = end;
 	}
+	return found;
+}
+/** At most this many imports and exports: WebAssembly.Module.imports() and exports() list them on this thread, 2.5 ms for as many (Node 24, 2026-12-28). */
+const LISTED_MAX = 20000;
+/** Why a module has too many to list, or undefined: from the counts at its sections' starts, of a module's first bytes too. @internal */
+export function tooMany(b: Uint8Array): string | undefined {
+	let at = 8;
+	const leb = () => {
+		let v = 0;
+		for (let shift = 0, c = 0x80; c & 0x80 && at < b.length; shift += 7) v += ((c = b[at++]!) & 0x7f) * 2 ** shift;
+		return v;
+	};
+	while (at < b.length) {
+		const id = b[at++], size = leb(), end = at + size;
+		if (id === 2 || id === 7) {
+			const n = leb(), what = id === 2 ? "imports" : "exports";
+			if (n > LISTED_MAX) return `it has ${n} ${what}, more than ${LISTED_MAX}`;
+			if (id === 7) return undefined; // the last one
+		}
+		at = end;
+	}
 	return undefined;
 }
+const IMPORT_KINDS: WebAssembly.ImportExportKind[] = ["function", "table", "memory", "global", "tag" as WebAssembly.ImportExportKind];
 
 /**
  * Compiled modules, by the SHA-256 of their bytes (a counter where there is
@@ -413,22 +440,24 @@ function importedMemory(b: Uint8Array): MemoryImport | undefined {
  * dev, ino, mtime, ctime of the file it opened; only settled ones, whose
  * ctime was 2 s old, kwwasi.c). Identities are this
  * machine's: one ModuleCache belongs to one serveWasiPrograms(), that is
- * one VsockHost, and a machine restored from a snapshot is another
- * VsockHost with its own (inode numbers mean nothing across machines).
+ * one VsockHost, or to one ProgHost (prog.ts), and a machine restored from a
+ * snapshot is another with its own (inode numbers mean nothing across
+ * machines).
  * Bounded by count and bytes, least recently used first; at most
  * ID_LIMIT identities.
+ * @internal
  */
-class ModuleCache {
-	#modules = new Map<string, { module: Promise<Compiled>; bytes: number }>();
+export class ModuleCache {
+	#modules = new Map<string, { module: Promise<Compiled>; bytes: number; compiled?: Compiled }>();
 	#bytes = 0;
-	#ids = new Map<string, Promise<string | undefined>>();
+	#ids = new Map<string, Promise<string | undefined> | string>();
 	#count: number;
 	#limit: number;
-	#stats: WasiExecStats;
+	#stats: Pick<WasiExecStats, "cached">;
 	#serial = 0;
 	static readonly ID_LIMIT = 256;
 
-	constructor(count: number, bytes: number, stats: WasiExecStats) {
+	constructor(count: number, bytes: number, stats: Pick<WasiExecStats, "cached">) {
 		this.#count = Math.max(1, count);
 		this.#limit = bytes;
 		this.#stats = stats;
@@ -478,6 +507,19 @@ class ModuleCache {
 		return e;
 	}
 
+	/** acquire() for a caller that cannot wait (prog.ts): the module of the bytes that remember() named, if it is still here. */
+	lookup(id: string): Compiled | undefined {
+		const key = this.#ids.get(id);
+		return typeof key === "string" ? this.#touch(key)?.compiled : undefined;
+	}
+
+	/** The bytes of identity `id` are compile()'s `key`. */
+	remember(id: string, key: string): void {
+		this.#ids.delete(id);
+		this.#ids.set(id, key);
+		while (this.#ids.size > ModuleCache.ID_LIMIT) this.#ids.delete(this.#ids.keys().next().value!);
+	}
+
 	/** Compile `bytes`, or share the module compiled from the same bytes. */
 	async compile(bytes: Uint8Array): Promise<{ key: string; module: Promise<Compiled> }> {
 		const subtle = globalThis.crypto?.subtle;
@@ -487,12 +529,15 @@ class ModuleCache {
 		const had = this.#touch(key);
 		if (had) return { key, module: had.module };
 		let memory: MemoryImport | undefined;
+		const why = tooMany(bytes);
 		try {
-			memory = importedMemory(bytes);
+			if (!why) memory = importedMemory(bytes);
 		} catch {
 			// not a valid module: compile() says why
 		}
-		const e = { module: WebAssembly.compile(bytes as BufferSource).then((module): Compiled => ({ module, memory })), bytes: bytes.length };
+		const e: { module: Promise<Compiled>; bytes: number; compiled?: Compiled } = {
+			module: (why ? Promise.reject(new Error(why)) : WebAssembly.compile(bytes as BufferSource)).then((module): Compiled => (e.compiled = { module, memory, bytes: bytes.length })), bytes: bytes.length,
+		};
 		e.module.catch(() => {
 			if (this.#modules.get(key) === e) this.#drop(key);
 		});
@@ -1180,29 +1225,35 @@ class Program {
 	}
 }
 
-/** A program worker and whoever uses it now. */
-interface ProgramWorker {
+/** @internal A program worker and whoever uses it now. */
+export interface ProgramWorker {
 	ep: WasiProgramEndpoint;
 	/** The running program's handlers (undefined while idle). */
 	on: { message(m: WasiFromProgram): void; gone(err?: unknown): void } | undefined;
 	alive: boolean;
+	/** Idle: ends it. */
+	timer?: ReturnType<typeof setTimeout>;
 }
 
 /**
+ * @internal
  * Program workers: a new one per program, or an idle one whose last
  * program ended by itself (proc_exit, return, trap: its stack unwound and
  * its instance is garbage). Up to `max` idle ones are kept, so a program
  * run again does not wait for a worker to start. A worker ended for a
  * kill is terminated, never reused.
  */
-class WorkerPool {
+export class WorkerPool {
 	#spawn: () => WasiProgramEndpoint;
 	#idle: ProgramWorker[] = [];
 	#max: number;
-	#stats: WasiExecStats;
+	#stats: Pick<WasiExecStats, "workers" | "idle">;
+	#idleMs: number | undefined;
 	#closed = false;
 
-	constructor(spawn: () => WasiProgramEndpoint, max: number, stats: WasiExecStats) {
+	/** `idleMs`: how long a worker is kept; default: for good. */
+	constructor(spawn: () => WasiProgramEndpoint, max: number, stats: Pick<WasiExecStats, "workers" | "idle">, idleMs?: number) {
+		this.#idleMs = idleMs;
 		this.#spawn = spawn;
 		this.#max = max;
 		this.#stats = stats;
@@ -1212,6 +1263,7 @@ class WorkerPool {
 		const idle = this.#idle.pop();
 		if (idle) {
 			this.#stats.idle--;
+			clearTimeout(idle.timer);
 			return idle;
 		}
 		const w: ProgramWorker = { ep: this.#spawn(), on: undefined, alive: true };
@@ -1220,6 +1272,7 @@ class WorkerPool {
 			if (!w.alive) return;
 			w.alive = false;
 			this.#stats.workers--;
+			clearTimeout(w.timer);
 			const i = this.#idle.indexOf(w);
 			if (i >= 0) {
 				this.#idle.splice(i, 1);
@@ -1246,6 +1299,15 @@ class WorkerPool {
 		if (reusable && !this.#closed && this.#idle.length < this.#max) {
 			this.#idle.push(w);
 			this.#stats.idle++;
+			if (this.#idleMs) {
+				w.timer = setTimeout(() => {
+					// No program's from now on; its end comes later.
+					this.#idle.splice(this.#idle.indexOf(w), 1);
+					this.#stats.idle--;
+					w.ep.terminate();
+				}, this.#idleMs);
+				(w.timer as { unref?: () => void }).unref?.(); // Node: it keeps nobody waiting
+			}
 		} else {
 			w.ep.terminate();
 		}

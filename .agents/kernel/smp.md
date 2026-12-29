@@ -503,6 +503,33 @@ that moves starts afresh on the new CPU), so nothing compiled on one CPU is
 reachable from another. The atomics build makes exclusives, LSE and
 barriers atomic (a64/isa.md, Exclusives).
 
+## WebAssembly programs
+
+The worker of a kwprog program (js.md, Programs through /dev/kwprog) has the
+kernel's shared memory: its shim uses the window and a page of the kernel's
+with the call (`struct kw_prog_chan`) directly, and raises
+`WASM_IRQ_PROG_CALL` itself in the word of the CPU where the task sleeps. What
+orders each access is at the top of `arch/wasm/kernel/kwprog.c`. What to keep:
+
+- The task is not held on a CPU. It may move on its way out of a system call,
+  and then goes on in `user_mode_loop()` on a new stack: code after
+  `do_syscall()` in `kw_prog_serve()` may never run, so what is to be
+  done then depends on `p->phase` alone.
+- The interrupt comes on several CPUs at once, so its flow handler is
+  `handle_percpu_irq()`; `handle_simple_irq()` drops one that comes while another
+  CPU handles it.
+- `Worker.terminate()` is asynchronous, and the pages of an ended program are
+  another's at once. A worker uses them only inside its gate, a word outside the
+  kernel's memory (`prog-worker.ts`), and `wasm_prog_end()`, on CPU 0, closes that
+  or, while the worker is inside, asks it to close it on its way out (`LAST`)
+  and returns -EAGAIN; `kw_prog_end()` keeps the pages until it is closed. A new
+  import of the shim that uses the window goes inside the gate
+  (`UNGATED` in `prog-shim.build.mjs` has the others). Nothing outside it may
+  read or write the kernel's memory; the wait for an answer reads one word, and
+  the clocks a static struct (`kw_prog_clock`).
+- The program must never get that memory: `foreign()` (`prog.ts`) lets it
+  import WASI's functions and a memory of its own, and nothing else.
+
 ## Costs
 
 2026-11-16, i7-10700K, Node 24, interpreter only (riscv64 guest; the

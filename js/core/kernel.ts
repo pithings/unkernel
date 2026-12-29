@@ -41,6 +41,8 @@ import { Profiler, profileOff, type ProfileOptions, type SamplerHandle, type Sam
 import { JIT_MIRROR_WORDS, JitHost, jitBufFromMirror, jitStatsFromMirror, sumJitStats, type JitStats, type KwemuStats } from "./jit.ts";
 import { SoundHost, type SoundInOption, type SoundOption } from "./sound.ts";
 import { CameraHost, type CameraFrameStore, type CameraOption } from "./camera.ts";
+import { ProgHost } from "./prog.ts";
+import type { WasiProgramEndpoint } from "./wasi-program.ts";
 import { ShmDevice } from "./shm.ts";
 import { IRQ_SERIAL, SerialDevice, type SerialDown } from "./serial.ts";
 import { BluetoothDevice, IRQ_BT, type BtDown } from "./bluetooth.ts";
@@ -67,6 +69,10 @@ const IRQ_INPUT = 5;
 const IRQ_VSOCK = 6;
 /** kwshm requests queued (shm.ts). */
 const IRQ_SHM = 7;
+/** A kwprog module was compiled, or could not be (prog.ts). */
+const IRQ_PROG = 15;
+/** A kwprog program started, ended or has a system call (prog-serve.ts). */
+const IRQ_PROG_CALL = 16;
 /** Park every task and call wasm_snapshot_point (snapshot()). */
 const IRQ_SNAPSHOT = 8;
 /** kwvirtio: used buffers or a config change (virtio.ts). */
@@ -209,6 +215,10 @@ export interface KernelConfig {
 	 * place. Default false: the kernel registers nothing.
 	 */
 	shm?: boolean;
+	/** Offer kwprog (prog.ts): WebAssembly programs whose system calls the kernel does; at most `max` at a time; `spinUs`: CreateKernelOptions. Default false: no device. */
+	wasmPrograms?: boolean | { max?: number; spinUs?: number };
+	/** Start a worker for such a program (Platform.spawnWasi, prog-serve.ts); without it there is no device. */
+	spawnWasi?: () => WasiProgramEndpoint;
 	/**
 	 * Offer a virtio-gpu device (kwvirtio, virtio-gpu.ts): the guest's
 	 * /dev/dri/card0 (driver virtio_gpu, 2D KMS), whose scanout the display
@@ -433,6 +443,8 @@ export class Kernel {
 	vsock: VsockDevice;
 	/** kwshm's host side (shm.ts): requests, page lists and copies; the API is ShmClient's. */
 	shm: ShmDevice;
+	/** kwprog's host side (prog.ts): WebAssembly programs and their workers. */
+	prog: ProgHost;
 	/** kwvirtio's host side (virtio.ts): the transport and its queues. */
 	virtio: VirtioHost;
 	/** The virtio-gpu device model (gpu option), else undefined. */
@@ -593,6 +605,11 @@ export class Kernel {
 			enabled: opts.shm, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_SHM),
 			driver: WebAssembly.Module.imports(opts.module).some((i) => i.module === "unkernel" && i.name === "wasm_driver_shm_init"),
 		});
+		this.prog = new ProgHost({
+			enabled: !!opts.wasmPrograms, ...(typeof opts.wasmPrograms === "object" ? opts.wasmPrograms : {}), cpus: opts.cpus ?? 1,
+			memory: () => this.memory, supported: () => !this.memory64, log: this.log, spawnWasi: opts.spawnWasi,
+			raise: () => this.raiseIrq(IRQ_PROG), raiseCall: () => this.raiseIrq(IRQ_PROG_CALL), clockOffset: () => this.sharedClock(),
+		});
 		this.virtio = new VirtioHost({ memory: () => this.memory, raise: () => this.raiseIrq(IRQ_VIRTIO), log: this.log });
 		this.serial = new SerialDevice({ ports: opts.serialPorts, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_SERIAL), send: opts.onSerial });
 		this.bluetooth = new BluetoothDevice({ enabled: opts.bluetooth, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_BT), send: opts.onBluetooth });
@@ -606,6 +623,7 @@ export class Kernel {
 		void this.exited.then(() => {
 			this.vsock.close();
 			this.shm.close();
+			this.prog.server.close();
 			for (const c of this.secondaries) c.terminate();
 			for (const c of this.standby.values()) c.ep.terminate();
 			this.standby.clear();
@@ -651,12 +669,13 @@ export class Kernel {
 	}
 
 	/**
-	 * With other CPUs running, an idle wait also ends when wasm_host_irqs
-	 * changes from 0 (an IPI: the sender notifies). Calls `done` once that
-	 * happens, at once if it already did, or after `timeoutMs`.
+	 * With other CPUs running, or on an SMP kernel WebAssembly programs
+	 * (prog-serve.ts), an idle wait also ends when wasm_host_irqs changes
+	 * from 0 (an IPI, a program's call: who raises it notifies). Calls `done`
+	 * once that happens, at once if it already did, or after `timeoutMs`.
 	 */
 	watchIrqWord(done: () => void, timeoutMs: number): void {
-		if (!this.secondaries.length || this.irqAddr === undefined) return;
+		if ((!this.secondaries.length && !(this.sharedMemory && this.prog.server.running)) || this.irqAddr === undefined) return;
 		const r = Atomics.waitAsync(this.i32(), this.irqAddr >> 2, 0, timeoutMs);
 		if (r.async) void r.value.then(done);
 		else if (r.value === "not-equal") queueMicrotask(done);
@@ -1423,6 +1442,7 @@ export class Kernel {
 		Object.assign(unkernel, this.camera.imports());
 		Object.assign(unkernel, this.vsock.imports());
 		Object.assign(unkernel, this.shm.imports());
+		Object.assign(unkernel, this.prog.imports());
 		Object.assign(unkernel, this.virtio.imports());
 		Object.assign(unkernel, this.serial.imports());
 		Object.assign(unkernel, this.bluetooth.imports());

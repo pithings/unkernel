@@ -8,8 +8,11 @@
 //   calls.wasm copy N         stdin to stdout with one N-byte buffer (large
 //                             reads and writes)
 //   calls.wasm reread N FILE  N 16-byte read()s of FILE, each after a seek to 0
+//   calls.wasm rate N FILE    32 MiB to FILE in N-byte write()s, then back in
+//                             N-byte read()s: the best of 5, in MB/s
 //   calls.wasm nbread         one read() of a nonblocking stdin: prints
 //                             "EAGAIN" or "read N"
+//   calls.wasm exit N         proc_exit(N)
 //   calls.wasm own            every call that takes a descriptor, on those from
 //                             512 to 639, where kwwasi has its own: EBADF
 #include <errno.h>
@@ -18,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <wasi/api.h>
 
@@ -93,6 +97,45 @@ static int own(void)
 	return f != 0;
 }
 
+static double now(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static int rate(long n, const char *path)
+{
+	const long all = 32 << 20;
+	char *b = malloc(n);
+	double best[2] = { 0, 0 };
+
+	if (!b)
+		return 1;
+	memset(b, 'x', n);
+	for (int round = 0; round < 5; round++) {
+		int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+
+		for (int reads = 0; fd >= 0 && reads < 2; reads++) {
+			double t = now();
+
+			for (long at = 0; at < all; at += n)
+				if ((reads ? read(fd, b, n) : write(fd, b, n)) != n)
+					return 1;
+			t = all / (now() - t) / 1e6;
+			if (t > best[reads])
+				best[reads] = t;
+			if (lseek(fd, 0, SEEK_SET))
+				return 1;
+		}
+		if (fd < 0 || close(fd))
+			return 1;
+	}
+	printf("%.0f MB/s reading, %.0f MB/s writing\n", best[1], best[0]);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "own"))
@@ -126,6 +169,8 @@ int main(int argc, char **argv)
 				return 1;
 		return 0;
 	}
+	if (!strcmp(argv[1], "exit"))
+		_Exit(n);
 	if (!strcmp(argv[1], "copy")) {
 		char *big = malloc(n);
 		ssize_t got;
@@ -143,6 +188,8 @@ int main(int argc, char **argv)
 	}
 	if (argc < 4)
 		return 2;
+	if (!strcmp(argv[1], "rate"))
+		return rate(n, argv[3]);
 	if (!strcmp(argv[1], "pread")) {
 		int fd = open(argv[3], O_RDONLY);
 		if (fd < 0)

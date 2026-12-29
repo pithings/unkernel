@@ -13,6 +13,73 @@ app now): qemu's TCG keeps writing new code, which kwemu interprets or
 recompiles. Not yet run on the aarch64 guest (Alpine has qemu-system-i386
 and qemu-ui-curses 11.0.3 for aarch64).
 
+WASI programs through `/dev/kwprog` (js.md, Programs through /dev/kwprog):
+on by default (`wasmPrograms: false` turns them off, `KWWASI_RUN=vsock` for
+one program), with all of WASI that kwwasi serves to programs of one thread;
+threaded ones, and those that import the process module, the Linux module or an embedder's, take
+kwwasi's connection. Inline and in worker mode, on any number of CPUs; snapshots
+are taken while programs run, and those end in the restored machine. By mode
+(`pnpm test:wasm-programs-matrix --bench`, 2026-12-28, Ryzen 9 9950X3D, Node
+24.22.1, load average 3; through the
+device / over the connection):
+
+| | stat(), µs | pread() of 16 bytes, µs | write() of 1 byte, µs | read, 64 KiB, GB/s | write, 64 KiB, GB/s | hello.wasm, ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| inline, 1 CPU | 3.5 / 11.1 | 2.4 / 10.8 | 2.3 / 10.5 | 5.9 / 1.4 | 5.9 / 1.5 | 0.7 / 0.9 |
+| inline, 2 CPUs | 2.7 / 15.9 | 2.5 / 12.2 | 2.3 / 15.2 | 7.5 / 0.9 | 6.5 / 1.0 | 0.7 / 0.8 |
+| inline, 4 CPUs | 2.7 / 15.9 | 2.4 / 15.6 | 2.3 / 15.4 | 8.3 / 0.9 | 7.2 / 1.0 | 0.7 / 0.8 |
+| worker, 1 CPU | 3.0 / 17.6 | 2.4 / 16.2 | 2.3 / 16.4 | 6.2 / 1.2 | 5.5 / 1.1 | 0.8 / 0.7 |
+| worker, 2 CPUs | 2.8 / 22.1 | 2.5 / 21.7 | 2.4 / 21.7 | 7.6 / 1.0 | 6.5 / 1.2 | 0.7 / 0.8 |
+| worker, 4 CPUs | 2.7 / 22.1 | 2.4 / 22.0 | 2.5 / 21.7 | 7.5 / 0.9 | 6.4 / 0.9 | 0.8 / 0.8 |
+
+Whole programs, ms, from `vm.exec()` to its end with a shell's start in it,
+module compiled before (same day, host and Node, load average 1.3 to 5,
+medians of 5 interleaved runs, 1 GiB of guest memory; device / device with
+`spinUs: 20` / connection):
+
+| | inline, 1 CPU | inline, 2 CPUs | worker, 1 CPU | worker, 2 CPUs |
+| --- | --- | --- | --- | --- |
+| CPython 3.14 `-c pass` | 12 / 13 / 15 | 13 / 13 / 15 | 13 / 12 / 14 | 14 / 12 / 16 |
+| ... importing 13 stdlib modules | 78 / 70 / 103 | 74 / 69 / 104 | 72 / 65 / 113 | 72 / 69 / 121 |
+| ... walking and reading its stdlib | 45 / 25 / 105 | 39 / 21 / 122 | 43 / 24 / 144 | 40 / 21 / 151 |
+| ... six compute loops | 822 / 829 / 842 | 791 / 788 / 802 | 772 / 773 / 787 | 766 / 769 / 783 |
+| QuickJS, five compute loops | 1584 / 1574 / 1562 | 1486 / 1488 / 1492 | 1486 / 1483 / 1488 | 1521 / 1520 / 1525 |
+| SQLite, inserting 300,000 indexed rows | 1829 / 575 / 5964 | 1217 / 363 / 6308 | 1483 / 523 / 8221 | 1207 / 364 / 8342 |
+| ... scanning and joining them | 85 / 76 / 129 | 76 / 71 / 123 | 76 / 70 / 146 | 75 / 71 / 144 |
+| 1000 small files, as a compiler reads and writes them | 197 / 76 / 644 | 144 / 51 / 704 | 173 / 68 / 987 | 140 / 53 / 993 |
+| 100 x hello.wasm in a shell loop | 77 / 71 / 87 | 72 / 68 / 80 | 69 / 68 / 78 | 68 / 62 / 78 |
+
+A call that does nothing (`sched_yield()`), without / with `spinUs: 20` on an idle
+host: 2.3 / 0.65 µs with 1 CPU, 2.3 / 0.25 µs with 2 (2026-12-28, inline, same
+host, load average 3).
+
+`spinUs` on a busy host (inline, 2 CPUs, without / with `spinUs: 20`, that
+many busy threads beside it on 32): SQLite's inserts 1358 / 401 with 14 and
+2180 / 595 with 30; the 1000 files 188 / 56, 376 / 120, and 654 / 601 with 40;
+the compute loops the same. A loop of nothing but small calls gained nothing
+beside 30 (6.3 / 6.2 µs a call; 1 CPU 10.9 / 10.9). A guest process that
+computes on the only CPU keeps half of it beside such a loop, its fair share (one run),
+where it had nearly all while the program mostly slept; with 2 CPUs it loses
+nothing. It stays off until it was measured in browsers and on a host with few
+cores.
+
+Where a call's time goes: two wake-ups of threads (the kernel's and the
+program's). Beside a process that computes on the same CPU a
+call waits for the end of that one's slice: 10-20 µs beside a tight loop, about 200
+beside a shell's (2026-12-27).
+
+Open: threads, the process and Linux modules and an embedder's imports, which only the
+connection has; browsers (the tests of web.md, Browser tests, have not been
+run with programs in workers, on any engine); whether `spinUs` should
+be on by default (not measured in browsers, nor on a host with few cores);
+threads that V8 cannot terminate, in a loop of `memory.grow`, `array.new` or
+large `memory.fill`s, which compute on after their program was killed (js.md);
+V8's double free of import wrappers on Node 24, which may end the host's process:
+`ProgServer` keeps those of the shim's functions, but not those of anything else
+in the process that instantiates one module in several threads, the workers of
+programs over the connection included, and it relies on how V8 shares them (js.md). A guest that runs out of
+memory may thrash for minutes before its OOM killer acts, whatever runs in it.
+
 WASI programs on the host's engine (prototype; js.md, WASI programs):
 `guest/src/kwwasi.c` is a binfmt_misc
 interpreter for `\0asm\1\0\0\0` that sends argv, environment, the preopen
@@ -112,11 +179,14 @@ per-module choice. The rest was measured on the riscv64 guest
   thread asleep in Atomics.wait takes tens of µs to wake; spinning avoids
   that.
 Open:
-- Browsers: programs run in headless Chromium 159, on the message path (no
-  cross-origin isolation) and the shared one: `test/wasi/`'s hello, cat,
-  calls, loop, trap, clock and linux, from source, by hand (2026-12-25), not
-  posix. No test in the tree does it, and other engines were not tried. A small
-  request takes 15-24 µs there on the shared path, 25-36 µs as messages.
+- Browsers: `test/wasi-binfmt.ts` passes in Chromium (2026-12-26, the Linux
+  module's checks included, before the process module was split from it), and in Firefox and WebKit (web.md, Browser
+  tests; 2026-12-25, before it had those), shared and by messages, threads
+  included, but for its limit on the time of small requests beside a busy
+  guest, which a loaded machine breaks in Node too, and over plain http two
+  checks of the clocks, whose steps are 0.1-1 ms there. A small
+  request takes 15-24 µs in headless Chromium 159 on the shared path,
+  25-36 µs as messages (2026-12-25). Not tried: Safari, phones.
 - The process module and the Linux module (js.md, WASI programs): no real
   program has been built on them. The Linux one has no sendmmsg, recvmmsg or
   epoll_pwait2, and a wait for a file lock polls.
@@ -175,7 +245,7 @@ Open:
 - wasi-threads: the test runs only Zig's std.Thread (`test/wasi/threads.zig`;
   zig 0.16's wasi-libc has no pthreads). Rust 1.98 `wasm32-wasip1-threads`
   programs ran by hand (std::thread and its sync types, rayon, tokio;
-  2026-11-27); wasi-sdk builds have not been tried, nor threads in a browser. A thread's
+  2026-11-27); wasi-sdk builds have not been tried. A thread's
   fd_close of the preopen or fd_renumber of it changes only that thread's
   view of the preopens (each worker keeps its own list). A new worker per
   thread beyond the idle ones costs a worker's start (about 20-40 ms on

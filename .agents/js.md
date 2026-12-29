@@ -73,8 +73,9 @@ parts that are easy to get wrong.
   worker starts the CPUs. The WASI program workers (`js/node/wasi-entry.ts`
   started by `js/node/wasi.ts`, `js/web/web-wasi-entry.ts` started by
   `js/web/wasi.ts`; WASI programs, below) are inlined the same way, into
-  the Node entries and the web entry, and no dist file may mention
-  `wasi-entry`.
+  the Node entries, the web entry and both kernel workers (which start the
+  programs whose calls the kernel does, below), and no dist
+  file may mention `wasi-entry`.
 - Test the built package with `node dist/cli.mjs` and
   `UNKERNEL_DIST=1 node --test test/api.test.ts`, which imports the package
   by its own name.
@@ -1055,7 +1056,8 @@ parts that are easy to get wrong.
 
 ## WASI programs (prototype; `js/core/wasi-exec.ts`, `wasi-program.ts`)
 
-- The guest's executable wasm32-wasi files run on the host's engine:
+- The guest's executable wasm32-wasi files run on the host's engine, here
+  over a connection those that do not run through `/dev/kwprog` (below):
   binfmt_misc hands them to kwwasi (`guest/src/kwwasi.c`, whose top
   describes the protocol; a change goes in kwwasi.c and both files), which
   connects to vsock port 1021, sends argv, environment, the preopen and
@@ -1156,7 +1158,8 @@ parts that are easy to get wrong.
   programs do not count). A thread that is the only one running reads it
   without asking, as a program without threads does; thread CPU time (3)
   is always this thread's own. Without `cpuUsage` (Node before 24.6)
-  running threads count once they returned. `clock_res_get`:
+  running threads count once they returned; in a browser nothing tells a
+  thread's CPU time, and these clocks give the time since its start. `clock_res_get`:
   the step performance.now() takes (sampled once per worker; browsers
   coarsen it), 1 us for CPU time from threadCpuUsage. Unknown clock ids
   give EINVAL in clock_time_get, clock_res_get and as poll_oneoff's event
@@ -1324,7 +1327,9 @@ parts that are easy to get wrong.
   the kernel's exit (or `stop()`) does the same.
 - Snapshots: programs are not in them and do not hold the snapshot point
   up (no `hostBusy`, no `keep`), so the restored kernel resets kwwasi's
-  connection and kwwasi exits 126 ("lost the connection to the host"); it
+  connection and kwwasi exits 126 ("lost the connection to the host"), but
+  for one that was still in its connect(): it connects again (`kw_connect()`,
+  guest/src/kwconnect.h), to the new host, and starts there. kwwasi
   watches the connection while it waits on a blocking read, write or poll,
   so a program waiting for its stdin ends too. Reads and writes that cannot
   block skip that watch (`may_block()`: directories, /dev/null, zero, full
@@ -1340,6 +1345,170 @@ parts that are easy to get wrong.
   numbers in status.md). `test/wasi-bench.ts` times both modules' calls
   beside the nearest WASI ones, and with `--against DIR` this checkout by
   turns with another.
+
+## Programs through /dev/kwprog (`js/core/prog.ts`)
+
+- `createKernel()` offers the kernel's `/dev/kwprog`, to every user, but for
+  `wasmPrograms: false` (CLI `--no-wasm-programs`, the page's `?wasmprog=0`):
+  a guest process gives it a WASI module and becomes that program, which runs
+  in a worker of the host while the process does its system calls in the
+  kernel (the design is at the top of `arch/wasm/kernel/kwprog.c`). Inline
+  and in worker mode, with one CPU or several. No device, and a line in the
+  log, where the kernel is memory64, there is no `SharedArrayBuffer`, or the
+  engine does not take the shim (multi-memory, exceptions).
+- Three files, all in the kernel's thread (CPU 0's) but the last: `ProgHost`
+  (`prog.ts`) receives, compiles and keeps the modules, `ProgServer`
+  (`prog-serve.ts`) has the workers, and `prog-worker.ts` runs in one, and has
+  the layout of the memory between the two. The workers are started by the
+  kernel's thread (`Platform.spawnWasi`), so in worker mode they are nested
+  ones of the kernel worker, and no call passes the owner's thread. At most
+  `wasmPrograms.max` (64) programs run at a time; one more is ENOMEM, and
+  kwwasi takes its connection. Two idle workers are kept for 30 s, and none
+  whose program's memory grew beyond 32 MiB (Zig's begin with 16): V8 frees what an idle thread's program
+  had only when the thread runs again (two programs of 750 MiB each: still there after
+  40 s, 2026-12-28), and its other memories and garbage-collected heap are not
+  known here. A new worker takes some 25 ms more to start.
+- The carrier is kwwasi (`direct()` in `guest/src/kwwasi.c`), with all its
+  knobs, and takes this path where the device is; `KWWASI_RUN=vsock` in a
+  program's environment selects the connection. A program that LOAD or RUN
+  refuses (threads, any import but WASI's functions, so the process module, the Linux module and
+  an embedder's too, and a name that WASI does not have, which is ENOSYS there,
+  no memory, no device) takes the connection without a word,
+  if `serveWasiPrograms()` is there; `KWWASI_RUN=direct-only` makes that an
+  error. A guest resumed from a snapshot has the device it had; where it is
+  not offered now, the host refuses every module. `guest/src/kwprog.c` is a
+  minimal carrier for tests, in no image. RUN closes what is close-on-exec,
+  so kwwasi's own descriptors are gone in the program; descriptor 3 and
+  KWWASI_TCPLISTEN's, close-on-exec for a spawned child's sake, are not so
+  during RUN (`keep_open()`).
+- The process is an arm64 one, whose system call numbers, structs and
+  registers the shim uses, also for seccomp (AUDIT_ARCH_AARCH64) and ptrace;
+  LOAD and RUN give an x86-64 or i386 process (x64.md) EOPNOTSUPP. Executing a
+  `.wasm` file from one works: exec makes the process kwwasi's, arm64.
+- With one CPU the program's worker has a small shared memory with the call
+  and a copy of the window. The kernel's thread hears a bell, a shared word,
+  when the kernel reads its clock or is idle, and copies what the call names of
+  the window (`prog-serve.ts`); with several the worker has the kernel's memory
+  and nothing is copied twice (kernel/smp.md, WebAssembly programs). A new call
+  in the shim must name what the kernel reads and writes (`$in0`, `$out0`,
+  ...) right before `$sys`. Beside a process that computes, a call waits for
+  the end of that one's slice, where the kernel reads its clock.
+- A request is up to 5 calls (`struct kw_prog_calls`): the task does the next
+  only if the one before failed, or did not, as the shim said (`$first`), each
+  through the normal entry and `kw_prog_allowed()`. So a path costs one round
+  trip: the shim guesses what `resolve()`'s lookups will say, as they did the
+  last time for a first component with that hash (`$guess`), and posts them with
+  the call; when they say something else the call is not done, and it is tried
+  the other way, then with a lookup at a time. Nothing is remembered but the
+  guess, so another process may make and remove names at any moment. A path whose
+  first component both the cwd and "/" have takes a round trip per lookup (five).
+  More that go together: F_GETFL and fstat(), lseek() and the first
+  getdents64(), dup3() and close(). The shim keeps descriptor 3's flags, which
+  only the program can change, and that what path_open gave is no socket.
+- The realtime and monotonic clocks need no call: the shim adds the kernel's
+  offsets (`struct kw_prog_clock`, which a timekeeping notifier keeps) to the
+  clocksource, which it computes as every CPU's thread does (`performance.now()`
+  and `Kernel.sharedClock()`). `date -s` shows at once. While the clock is
+  slewed, and in a time namespace, a reading is a call. CPU time always is:
+  only the task knows its own.
+- Most of a call is two wake-ups of threads. With `wasmPrograms: { spinUs }`
+  each side looks for the other before it sleeps (`spinner()` in
+  prog-worker.ts; `kw_prog_spin()` in kwprog.c, only while its task is the
+  only one to run on that CPU), and after a look in vain not for the next 8
+  waits, then 16, up to 1024. That is what keeps it harmless where it does not
+  help: a program that computes between its calls, and a host whose cores are
+  busy, where the thread that is waited for gets the waiting one's core only
+  once that sleeps (without it a call took as long as the look: 50 us with
+  50). `ProgServer` decides at a program's start, and only then: no looks,
+  without a word, where `navigator.hardwareConcurrency` is missing or at most the
+  guest's CPUs plus the programs that run plus 1. The task looks with interrupts
+  off, so with one CPU a timer is late by up to `spinUs` (at most 1 ms). Off by
+  default: it was not measured in browsers or on a host with few cores. Numbers: status.md.
+- With one CPU a buffer is copied twice, program to mirror to kernel, since
+  the kernel's own copies cannot reach the mirror. A host call per page from
+  `copy_from_user()` instead would save 0 to 1 µs of the 7 to 11 that 64 KiB
+  take (2026-12-28): not worth it.
+- The guest process is as any other between two calls and in them (signals,
+  stops, a tracer, restarts, moves between CPUs, park cycles); its end
+  terminates the worker. What differs: SIGSTOP does not stop the program from
+  computing, only from having its calls done (`ps` shows it stopped, or
+  asleep while it computes); its CPU-time clocks are the worker thread's time
+  and the task's, which is that of its calls, so a program's waits for the
+  answers are not in them (over the connection: the worker's alone; without
+  `process.threadCpuUsage()` both have the time since the start). With `spinUs`
+  both threads look for each other at once, so they are at most the time since
+  the start; the guest's own accounting of the process (`time`, `ps`,
+  RLIMIT_CPU) has the task's looks in it. A trap
+  becomes a write of kwwasi's message to stderr and an exit with 134; its
+  words are the engine's (`test/wasi/engines.ts` has the three engines'). A
+  worker that dies ends its program in the same way: `ProgServer` then makes
+  the last calls (`KW_PROG_DIED`, kwprog.c). In a machine restored from a
+  snapshot the program ends with 126, as one of the connection's (RUN's
+  ESTALE); one that had made no call yet is loaded and started again (ENOENT).
+- What a program computes takes a core of the host's that no scheduler or
+  cgroup of the guest limits.
+- `terminate()` does not always end a thread (V8 13.6, Node 24, 2026-12-27):
+  its optimized code for a loop of only `memory.grow` or `array.new` does not
+  look for that, and one of 1 GiB `memory.fill`s did not within 15 s (of 1 MiB:
+  within 0.7 s). A program in such a loop ends in the guest when it is killed,
+  but its thread computes on, and Node ends neither by itself nor by
+  `process.exit()`, only by a signal. Over the connection too. Not looked at in
+  Chromium. Such a thread does not count as a running program; `ProgServer`
+  starts none while twice `max` threads are there, idle ones aside (in browsers,
+  which do not say when a worker is gone, a terminated one no longer counts).
+  `test/wasi/attacks.ts` has such modules, but with an end.
+- V8 13.6 (Node 24, 2026-12-27) may free an import wrapper, the machine code
+  between wasm and an imported JavaScript function, twice when a thread stops
+  using it while another begins to: the process aborts ("Check failed:
+  jit_page.has_value()", under `Runtime_TierUpWasmToJSWrapper`) or glibc finds
+  its heap corrupted. Threads that instantiate one small module are enough: 13
+  of 80 runs of 25 s failed on Node 24, none of 80 on Node 26 or 16 on Node 22.
+  The wrappers are the process's, one for each type of function and number of
+  parameters that the JavaScript function declares (one with a default
+  counts). `ProgServer` keeps an instance (`prog-keep.wat`, whose imports the
+  build takes from the shim's) that has those of the shim's imports in use, with
+  which none of 80 failed (2026-12-28). `shimImports()` (`prog-worker.ts`) makes
+  the functions for both, and no program or shim is given another JavaScript
+  function: any guest user could then end the host's process. So a module that
+  imports a WASI function that does not exist is refused at LOAD. Programs over
+  the connection have no such thing.
+- The program's imports are the exports of `prog-tramp.wat`, which call the
+  shim (`prog-shim.wat`) through a table: the program needs the shim's
+  functions and the shim the program's memory. The shim translates WASI to
+  arm64 system calls, copies through the window and posts each call.
+  `prog-shim.ts` holds them, and `prog-keep.wat`, as bytes: after a change to a
+  `.wat`, `node js/core/prog-shim.build.mjs`, which also makes the
+  trampoline's exports from the shim's signatures (a new function: its name
+  in `EXPORTS`).
+- The shim's rules (its top): addresses in the channel's memory are the
+  window's start plus checked offsets, never the program's numbers; program
+  pointers are checked in 64 bits first (EFAULT). A new system call also needs
+  an entry in `kw_prog_allowed()`: none that sets a handler, makes a task,
+  replaces the program or unmaps the window.
+- Compiled modules are kept as the connection's are (WASI programs above,
+  Modules), in a `ModuleCache` of its own: the kernel gives the same
+  identity (`wasm_prog_lookup`). A module whose first chunk (256 KiB) names an
+  import that is not here is refused at that chunk; one whose imports go on
+  after it, or that is refused for something else, is sent whole each time.
+- A module with more than 20000 imports or exports is refused, here and over the
+  connection, by the counts at its sections' starts (`tooMany()`):
+  `WebAssembly.Module.exports()` of 999000 takes this thread for 130 ms, and the
+  guest with it. `WebAssembly.compile()` itself holds the thread that calls it
+  for up to 26 ms (a constant expression of 20 MB; code or data of 60 MB: 6 ms),
+  the hash of 60 MB for 6 ms, joining its chunks for 4 (Node 24, 2026-12-28).
+- Any user can send modules, and compiling one takes several times its size:
+  `ProgHost` compiles one after another (those up to 1 MiB beside the larger
+  ones, which they would wait for), drops what is freed meanwhile, and
+  answers ENOMEM (so kwwasi takes its connection) while 128 MiB wait; a program
+  whose module stopped coming for 5 s (a file on FUSE) then loses its part to
+  another. A loaded program holds its module, whether it runs or not, and pages of the
+  guest's: ENOMEM too beyond 256 MiB of modules (each once, however many hold
+  it) and beyond twice `max` programs. The cache keeps 128 MiB beside those.
+  `test/wasi/load.c`: 200 modules of 8 MiB, loaded only, cost the host 1.7 GiB
+  without these limits, 0.35 GiB with them (2026-12-28).
+- What differs from the connection: a bad pointer is EFAULT (there the program
+  ends, 134) and more than 1024 buffers EINVAL; clocks are the guest's at
+  any moment (`date -s` shows).
 
 ## vsock (`js/core/vsock.ts`)
 
