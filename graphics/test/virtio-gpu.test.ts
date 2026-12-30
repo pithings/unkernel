@@ -3,15 +3,13 @@
 // The virtio-gpu 2D model (graphics/js/virtio-gpu.ts) on a split ring
 // (js/core/virtio.ts) without a kernel: transfers of every pixel format
 // against a plain byte loop, from contiguous, scattered and short backings,
-// full and partial rectangles, on plain and shared memories that grow, with
-// the SIMD module and (in a worker thread) without it.
+// full and partial rectangles, on plain and shared memories that grow, and
+// what a transfer may not reach.
 //
 //   node --test graphics/test/virtio-gpu.test.ts
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isMainThread, Worker, workerData } from "node:worker_threads";
 import type { DisplaySource } from "../../js/core/display.ts";
-import { getSimd } from "../../js/core/simd.ts";
 import { FORMATS, GPU_CMD, GPU_RESP, VirtioGpu } from "../js/virtio-gpu.ts";
 import { Virtqueue } from "../../js/core/virtio.ts";
 
@@ -75,7 +73,7 @@ function check(shared: boolean): void {
 	const dev = device(shared);
 	let id = 0, seed = 1;
 	for (const [format, order] of Object.entries(FORMATS)) for (const kind of ["contiguous", "adjacent", "scattered", "short"]) {
-		// 257 x 131 pixels: over the 64 KiB SIMD scratch twice, and rows that are not whole vectors.
+		// 257 x 131 pixels: rows and pages do not line up.
 		const width = 257, height = 131, stride = width * 4, size = stride * height;
 		const ranges = layout(kind === "short" ? "scattered" : kind, kind === "short" ? size - 40 * stride - 6 : size);
 		id++;
@@ -114,35 +112,45 @@ function check(shared: boolean): void {
 	}
 }
 
-if (isMainThread) {
-	test("2D transfers match a plain conversion", () => {
-		assert.ok(getSimd());
-		check(false);
-		check(true);
-	});
-
-	test("2D transfers match a plain conversion without Wasm SIMD", async () => {
-		const worker = new Worker(new URL(import.meta.url), { workerData: { noSimd: true } });
-		await new Promise<void>((resolve, reject) => {
-			worker.on("error", reject);
-			worker.on("exit", (code) => (code ? reject(new Error(`worker exit ${code}`)) : resolve()));
-		});
-	});
-
-	test("an answer carries the fence fields of a fenced request only", () => {
-		const { send } = device(false);
-		for (const answer of [1, 2]) {
-			const plain = send(GPU_CMD.RESOURCE_FLUSH, new Array(6).fill(0), RING_IDX, answer);
-			assert.deepEqual([plain.getUint32(4, true), plain.getBigUint64(8, true), plain.getUint32(16, true), plain.getUint8(20)], [0, 0n, 0, 0]);
-			const fenced = send(GPU_CMD.RESOURCE_FLUSH, new Array(6).fill(0), FENCE | RING_IDX | 0x100, answer);
-			assert.equal(fenced.getUint32(4, true), FENCE | RING_IDX);
-			assert.equal(fenced.getBigUint64(8, true) >> 8n, 0x11223344556677n);
-			assert.equal(fenced.getUint32(16, true), 0xa1b2c3d4);
-			assert.equal(fenced.getUint8(20), 5);
-		}
-	});
-} else if (workerData?.noSimd) {
-	Object.assign(WebAssembly, { Module: class { constructor() { throw new WebAssembly.CompileError("no SIMD"); } } });
-	assert.equal(getSimd(), null);
+test("2D transfers match a plain conversion", () => {
 	check(false);
-}
+	check(true);
+});
+
+test("a transfer stays inside its backing and its resource", () => {
+	const dev = device(false);
+	const size = dev.memory.buffer.byteLength;
+	const status = (type: number, words: number[]) => dev.send(type, words).getUint32(0, true);
+	new Uint8Array(dev.memory.buffer, DATA, 8192).fill(0x55);
+	dev.ok(GPU_CMD.RESOURCE_CREATE_2D, [1, 2, 16, 16]);
+	for (const [lo, hi, len] of [[size - 4, 0, 8], [DATA, 1, 4], [0, 0xffffffff, 0xffffffff]])
+		assert.equal(status(GPU_CMD.RESOURCE_ATTACH_BACKING, [1, 2, DATA, 0, 4, 0, lo!, hi!, len!, 0]), GPU_RESP.ERR_INVALID_PARAMETER);
+	// Only empty entries: nothing to copy.
+	dev.ok(GPU_CMD.RESOURCE_ATTACH_BACKING, [1, 2, DATA, 0, 0, 0, DATA, 0, 0, 0]);
+	dev.ok(GPU_CMD.SET_SCANOUT, [0, 0, 16, 16, 0, 1]);
+	assert.ok(dev.pixels().every((b) => b === 0));
+	// Adjacent entries (merged), the last short of the resource by half a row.
+	dev.ok(GPU_CMD.RESOURCE_ATTACH_BACKING, [1, 2, DATA, 0, 512, 0, DATA + 512, 0, 480, 0]);
+	for (const [lo, hi] of [[992, 0], [1024, 0], [0, 1], [0xffffffff, 0xffffffff]]) {
+		dev.ok(GPU_CMD.TRANSFER_TO_HOST_2D, [0, 0, 16, 16, lo!, hi!, 1, 0]);
+		assert.ok(dev.pixels().every((b) => b === 0), `offset ${hi}:${lo}`);
+	}
+	for (const r of [[1, 0, 16, 1], [0, 16, 1, 1], [0xffffffff, 0, 2, 1], [0, 1, 1, 0xffffffff]])
+		assert.equal(status(GPU_CMD.TRANSFER_TO_HOST_2D, [...r, 0, 0, 1, 0]), GPU_RESP.ERR_INVALID_PARAMETER);
+	assert.ok(dev.pixels().every((b) => b === 0));
+	dev.ok(GPU_CMD.TRANSFER_TO_HOST_2D, [0, 0, 16, 16, 0, 0, 1, 0]);
+	assert.ok(dev.pixels().every((b, i) => b === (i < 992 ? 0x55 : 0)));
+});
+
+test("an answer carries the fence fields of a fenced request only", () => {
+	const { send } = device(false);
+	for (const answer of [1, 2]) {
+		const plain = send(GPU_CMD.RESOURCE_FLUSH, new Array(6).fill(0), RING_IDX, answer);
+		assert.deepEqual([plain.getUint32(4, true), plain.getBigUint64(8, true), plain.getUint32(16, true), plain.getUint8(20)], [0, 0n, 0, 0]);
+		const fenced = send(GPU_CMD.RESOURCE_FLUSH, new Array(6).fill(0), FENCE | RING_IDX | 0x100, answer);
+		assert.equal(fenced.getUint32(4, true), FENCE | RING_IDX);
+		assert.equal(fenced.getBigUint64(8, true) >> 8n, 0x11223344556677n);
+		assert.equal(fenced.getUint32(16, true), 0xa1b2c3d4);
+		assert.equal(fenced.getUint8(20), 5);
+	}
+});

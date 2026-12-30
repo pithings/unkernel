@@ -39,12 +39,9 @@
 // RESOURCE_FLUSH and RESOURCE_UNREF of it also go to the backend.
 
 import type { GxDeviceFactory, GxDisplay, GxDisplayMode, GxDisplaySize, GxVirtioDevice, GxVirtqBuffer, GxVirtqChain, GxVirtqueue } from "./host.ts";
-import { getSimd, SIMD_SCRATCH_BYTES } from "../../js/core/simd.ts";
 
 /** DRM fourcc of XRGB8888 ("XR24"), the format of every scanout. */
 const FOURCC_XRGB8888 = 0x34325258;
-
-const LE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 export const VIRTIO_ID_GPU = 16;
 
@@ -131,7 +128,6 @@ interface Resource {
 	starts: number[];
 	/** XRGB8888 copy, width * 4 bytes per row; made when it is first scanned out. */
 	host: Uint8Array | null;
-	hostU32: Uint32Array | null;
 }
 
 interface Rect {
@@ -209,8 +205,6 @@ export class VirtioGpu implements GxVirtioDevice {
 	readonly queueSizes = [256, 16] as const;
 	stats: VirtioGpuStats = { commands: 0, errors: 0, transfers: 0, transferBytes: 0, flushes: 0, cursor: 0, backend: 0 };
 	#memory: () => WebAssembly.Memory;
-	#memBuf: ArrayBufferLike | null = null;
-	#memU8!: Uint8Array;
 	#display: GxDisplay;
 	#backend: GpuBackend | undefined;
 	#onFlush: ((rect: Rect) => void) | undefined;
@@ -437,7 +431,7 @@ export class VirtioGpu implements GxVirtioDevice {
 				if (!id || this.#resources.has(id)) throw new GpuError(GPU_RESP.ERR_INVALID_RESOURCE_ID, "create_2d");
 				if (!FORMATS[format] || !width || !height || width > 16384 || height > 16384)
 					throw new GpuError(GPU_RESP.ERR_INVALID_PARAMETER, "create_2d");
-				this.#resources.set(id, { id, format, width, height, backing: null, starts: [], host: null, hostU32: null });
+				this.#resources.set(id, { id, format, width, height, backing: null, starts: [], host: null });
 				return resp(GPU_RESP.OK_NODATA);
 			}
 			case GPU_CMD.RESOURCE_UNREF: {
@@ -507,7 +501,6 @@ export class VirtioGpu implements GxVirtioDevice {
 				if (r.x + r.width > res.width || r.y + r.height > res.height) throw new GpuError(GPU_RESP.ERR_INVALID_PARAMETER, "set_scanout rect");
 				if (!res.host) {
 					res.host = new Uint8Array(res.width * res.height * 4);
-					res.hostU32 = new Uint32Array(res.host.buffer);
 					this.#transfer(res, { x: 0, y: 0, width: res.width, height: res.height }, 0);
 				}
 				this.#setScanout({ res, rect: r });
@@ -605,132 +598,45 @@ export class VirtioGpu implements GxVirtioDevice {
 		});
 	}
 
-	#memBytes(): Uint8Array {
-		const buf = this.#memory().buffer;
-		if (buf !== this.#memBuf) {
-			this.#memBuf = buf;
-			this.#memU8 = new Uint8Array(buf);
-		}
-		return this.#memU8;
-	}
-
 	/**
 	 * TRANSFER_TO_HOST_2D: the rectangle's rows from the backing (row h at
-	 * `offset + h * stride`, stride = width * 4) into the host copy.
+	 * `offset + h * stride`, stride = width * 4) into the host copy. Past the
+	 * end of the backing the copy stays as it is (converted formats: black).
 	 */
 	#transfer(res: Resource, r: Rect, offset: number): void {
-		const host = res.host!, back = res.backing;
+		const host = res.host!, back = res.backing, starts = res.starts;
 		if (!back?.length || !r.width || !r.height) return;
-		const mem = this.#memBytes();
-		const stride = res.width * 4, row = r.width * 4;
-		const order = FORMATS[res.format]!;
-		const o0 = order[0], o1 = order[1], o2 = order[2];
-		const direct = o0 === 0 && o1 === 1 && o2 === 2;
-		const fullWidth = row === stride;
-		const starts = res.starts;
-		let idx = findBacking(starts, offset);
-
-		if (direct) {
-			if (fullWidth) {
-				gatherFrom(back, starts, idx, mem, offset, host, r.y * stride, row * r.height);
-			} else {
-				for (let h = 0; h < r.height; h++) {
-					const srcOff = offset + h * stride;
-					idx = advanceBacking(back, starts, idx, srcOff);
-					gatherFrom(back, starts, idx, mem, srcOff, host, (r.y + h) * stride + r.x * 4, row);
-				}
-			}
-			this.stats.transferBytes += row * r.height;
-			return;
+		const mem = new Uint8Array(this.#memory().buffer);
+		const stride = res.width * 4, row = r.width * 4, bytes = row * r.height;
+		const first = FORMATS[res.format]![0];
+		const words = first === 0 ? null : new Uint32Array(host.buffer);
+		// Whole rows follow each other on both sides: one run.
+		const run = row === stride ? bytes : row;
+		let src = offset, dst = r.y * stride + r.x * 4, idx = findBacking(starts, src);
+		for (let done = 0; done < bytes; done += run, src += stride, dst += stride) {
+			while (idx + 1 < back.length && starts[idx + 1]! <= src) idx++;
+			const got = gatherFrom(back, starts, idx, mem, src, host, dst, run);
+			if (!words) continue;
+			if (got < run) host.fill(0, dst + got, dst + run);
+			toXrgb(words, dst >>> 2, (dst + run) >>> 2, first);
 		}
-
-		// RGBA / RGBX -> XRGB8888: byte shuffle [2, 1, 0, 0xff] matches simd.rgba(len, 0xff000000).
-		const isRbSwap = o0 === 2 && o1 === 1 && o2 === 0;
-		const simd = isRbSwap ? getSimd() : null;
-		if (simd) {
-			const sc = simd.scratch;
-			if (fullWidth) {
-				let srcOff = offset, dstOff = r.y * stride, left = row * r.height;
-				while (left > 0) {
-					const n = left < SIMD_SCRATCH_BYTES ? left : SIMD_SCRATCH_BYTES;
-					idx = advanceBacking(back, starts, idx, srcOff);
-					const got = gatherFrom(back, starts, idx, mem, srcOff, sc, 0, n);
-					if (got < n) sc.fill(0, got, n);
-					swizzleRbSimd(simd, sc, n);
-					host.set(sc.subarray(0, n), dstOff);
-					srcOff += n;
-					dstOff += n;
-					left -= n;
-				}
-			} else {
-				for (let h = 0; h < r.height; h++) {
-					let srcOff = offset + h * stride, dstOff = (r.y + h) * stride + r.x * 4, left = row;
-					while (left > 0) {
-						const n = left < SIMD_SCRATCH_BYTES ? left : SIMD_SCRATCH_BYTES;
-						idx = advanceBacking(back, starts, idx, srcOff);
-						const got = gatherFrom(back, starts, idx, mem, srcOff, sc, 0, n);
-						if (got < n) sc.fill(0, got, n);
-						swizzleRbSimd(simd, sc, n);
-						host.set(sc.subarray(0, n), dstOff);
-						srcOff += n;
-						dstOff += n;
-						left -= n;
-					}
-				}
-			}
-			this.stats.transferBytes += row * r.height;
-			return;
-		}
-
-		// Other 32-bit formats (or non-SIMD fallback): gather into host and swizzle in place.
-		const u32 = LE ? res.hostU32 : null;
-		const swizzleSpan = (dst: number, len: number) => {
-			if (u32) {
-				const w0 = dst >>> 2, wEnd = (dst + len) >>> 2;
-				if (isRbSwap) {
-					for (let i = w0; i < wEnd; i++) {
-						const w = u32[i]!;
-						u32[i] = ((w & 0x0000ff00) | ((w & 0xff) << 16) | ((w >>> 16) & 0xff) | 0xff000000) >>> 0;
-					}
-				} else if (o0 === 3 && o1 === 2 && o2 === 1) {
-					for (let i = w0; i < wEnd; i++) {
-						const w = u32[i]!;
-						u32[i] = ((w >>> 24) | ((w >>> 8) & 0xff00) | ((w & 0xff00) << 8) | 0xff000000) >>> 0;
-					}
-				} else if (o0 === 1 && o1 === 2 && o2 === 3) {
-					for (let i = w0; i < wEnd; i++) {
-						u32[i] = ((u32[i]! >>> 8) | 0xff000000) >>> 0;
-					}
-				} else {
-					for (let i = dst, end = dst + len; i < end; i += 4) {
-						const b0 = host[i + o0]!, b1 = host[i + o1]!, b2 = host[i + o2]!;
-						host[i] = b0; host[i + 1] = b1; host[i + 2] = b2; host[i + 3] = 0xff;
-					}
-				}
-			} else {
-				for (let i = dst, end = dst + len; i < end; i += 4) {
-					const b0 = host[i + o0]!, b1 = host[i + o1]!, b2 = host[i + o2]!;
-					host[i] = b0; host[i + 1] = b1; host[i + 2] = b2; host[i + 3] = 0xff;
-				}
-			}
-		};
-		if (fullWidth) {
-			const dst = r.y * stride, total = row * r.height;
-			const got = gatherFrom(back, starts, idx, mem, offset, host, dst, total);
-			if (got < total) host.fill(0, dst + got, dst + total);
-			swizzleSpan(dst, total);
-		} else {
-			for (let h = 0; h < r.height; h++) {
-				const srcOff = offset + h * stride;
-				const dst = (r.y + h) * stride + r.x * 4;
-				idx = advanceBacking(back, starts, idx, srcOff);
-				const got = gatherFrom(back, starts, idx, mem, srcOff, host, dst, row);
-				if (got < row) host.fill(0, dst + got, dst + row);
-				swizzleSpan(dst, row);
-			}
-		}
-		this.stats.transferBytes += row * r.height;
+		this.stats.transferBytes += bytes;
 	}
+}
+
+/**
+ * Convert pixels in place to XRGB8888 with the X byte set, from a format whose
+ * blue is byte `first` (FORMATS). The guest's own driver uses only the
+ * formats that need none of this, so it is a plain loop.
+ */
+function toXrgb(px: Uint32Array, from: number, to: number, first: number): void {
+	if (first === 2) for (let i = from; i < to; i++) {
+		const w = px[i]!;
+		px[i] = (w & 0xff00) | ((w & 0xff) << 16) | ((w >>> 16) & 0xff) | 0xff000000;
+	} else if (first === 3) for (let i = from; i < to; i++) {
+		const w = px[i]!;
+		px[i] = (w >>> 24) | ((w >>> 8) & 0xff00) | ((w & 0xff00) << 8) | 0xff000000;
+	} else for (let i = from; i < to; i++) px[i] = (px[i]! >>> 8) | 0xff000000;
 }
 
 /** Index of the last backing entry that starts at or before `off`. */
@@ -742,12 +648,6 @@ function findBacking(starts: number[], off: number): number {
 		else hi = mid - 1;
 	}
 	return lo;
-}
-
-/** Advance a monotonic backing index to cover `off`. */
-function advanceBacking(back: GxVirtqBuffer[], starts: number[], idx: number, off: number): number {
-	while (idx + 1 < back.length && starts[idx + 1]! <= off) idx++;
-	return idx;
 }
 
 /** Copy up to `n` bytes at `off` of the backing (starting at entry `idx`) into `dst[at..]`; returns bytes copied. */
@@ -764,17 +664,6 @@ function gatherFrom(back: GxVirtqBuffer[], starts: number[], idx: number, mem: U
 		copied += k;
 	}
 	return copied;
-}
-
-function swizzleRbSimd(simd: { rgba(length: number, opaque: number): void }, sc: Uint8Array, n: number): void {
-	const vecLen = n & ~15;
-	if (vecLen) simd.rgba(vecLen, 0xff000000);
-	for (let i = vecLen; i < n; i += 4) {
-		const r = sc[i]!;
-		sc[i] = sc[i + 2]!;
-		sc[i + 2] = r;
-		sc[i + 3] = 0xff;
-	}
 }
 
 /** @internal The device for one kernel: 2D, or with 3D on the backend `makeBackend` gives. */
