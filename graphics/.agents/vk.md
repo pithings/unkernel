@@ -191,7 +191,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   the translator on `test/kwvk/guest/double.comp` (skipped without
   `kwvk-naga.wasm`).
 - `node test/kwvk/host/check.mjs`: the host renderer alone in headless Chrome
-  with a fake client (209 cases, the failures that must reach the guest
+  with a fake client (259 cases, the failures that must reach the guest
   included: refused and unusable pipelines, lost devices; a pipeline made
   with its read-only buffers kept and dispatched with them in a buffer it
   also writes; a 512-wide shared-memory reduction on 256 invocations;

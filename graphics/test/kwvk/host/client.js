@@ -1111,7 +1111,7 @@ async function suite(device, adapter, translator, label, shaderBytes) {
 		] });
 		const ob = (await cl.req({ op: "readBuffer", buffer: out, offset: 0, size: 264 })).bin;
 		const got = [...new Float32Array(ob.slice(0, 8).buffer), ...new Float32Array(ob.slice(256, 264).buffer)];
-		check(`${label} storage image arrays, dynamic index`, got.join(",") === "20,21,11,12", got.join(","));
+		check(`${label} storage image arrays, dynamic index`, got.join(",") === "30,32,31,33", got.join(","));
 	}
 
 	// (y) robust buffer access: a storage binding of 4 words in a larger buffer, read and written just past its end

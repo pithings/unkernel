@@ -373,7 +373,7 @@ sides can (Amendments, "External present").
   (dynamic: a switch over the elements, index out of range reads or
   writes element 0), so the ICD may report shader{SampledImage,StorageImage,UniformBuffer,
   StorageBuffer}ArrayDynamicIndexing. Runtime-sized arrays and two dynamic indices in one
-  expression (`sampler2D(tex[i], smp[j])`) are rejected.
+  instruction (`texture(sampler2D(tex[i], smp[j]), uv)`) are rejected.
 - Translator: input attachments (`subpassInput`) are `texture_2d` (or
   multisampled) bindings like sampled images (`kind: "texture"`), read with
   textureLoad at the fragment's position: the host binds the attachment's

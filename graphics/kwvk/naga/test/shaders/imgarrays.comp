@@ -1,0 +1,16 @@
+#version 450
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+// Storage image arrays at dynamic indices: two in one expression (the image
+// written is loaded before the value), and one load the optimizer shares
+// between uses in other blocks.
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0, r32f) uniform readonly image2D src[2];
+layout(set = 0, binding = 1, r32f) uniform image2D dst[2];
+void main() {
+	uint i = gl_WorkGroupID.x;
+	ivec2 p = ivec2(gl_WorkGroupID.y, 0);
+	imageStore(dst[i], p, imageLoad(dst[i], p) + imageLoad(src[1u - i], p));
+	if (gl_WorkGroupID.y > 1u)
+		imageStore(dst[i], p + 1, vec4(imageSize(src[i]).x));
+}

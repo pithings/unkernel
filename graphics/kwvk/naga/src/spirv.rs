@@ -2191,6 +2191,90 @@ pub struct Flat {
 	pub index: u32,
 }
 
+// Loads of an image or sampler at a dynamic index of a descriptor array move
+// to right before each instruction that uses them (the first keeps the id):
+// compilers load the image of imageStore(dst[i], p, imageLoad(src[j], p))
+// before the value, and share one load between uses, while
+// flatten_descriptor_arrays takes one dynamic index and one use at a time.
+fn sink_handle_loads(words: Vec<u32>) -> Vec<u32> {
+	let mut handles: Vec<u32> = Vec::new(); // image, sampler, sampled image types
+	let mut arrays: Vec<u32> = Vec::new(); // arrays of them, then pointers to those
+	let mut vars: Vec<u32> = Vec::new();
+	let mut consts: Vec<u32> = Vec::new();
+	let mut chains: Vec<u32> = Vec::new();
+	let mut loads: HashMap<u32, Vec<u32>> = HashMap::default(); // result -> operands
+	let mut used: HashMap<u32, bool> = HashMap::default();
+	// The operands that take an image, a sampler or a sampled image.
+	fn handle_operands(o: u32) -> std::ops::Range<usize> {
+		match o {
+			86 => 2..4,                                     // SampledImage
+			87..=98 | 100..=107 | 305..=315 | 320 => 2..3, // samples, fetches, gathers, reads, OpImage, queries, sparse ones
+			99 => 0..1,                                     // ImageWrite
+			_ => 0..0,
+		}
+	}
+	let mut i = 5;
+	while i < words.len() {
+		let (o, n) = (words[i] & 0xffff, (words[i] >> 16) as usize);
+		let a = &words[i + 1..i + n];
+		match o {
+			OP_TYPE_SAMPLER | OP_TYPE_SAMPLED_IMAGE | 25 => handles.push(a[0]),
+			28 if handles.contains(&a[1]) => arrays.push(a[0]),
+			OP_TYPE_POINTER if arrays.contains(&a[2]) => arrays.push(a[0]),
+			OP_VARIABLE if arrays.contains(&a[0]) => vars.push(a[1]),
+			43 => consts.push(a[1]),
+			65 | 66 if a.len() == 4 && vars.contains(&a[2]) && !consts.contains(&a[3]) => chains.push(a[1]),
+			OP_LOAD if chains.contains(&a[2]) => {
+				loads.insert(a[1], a.to_vec());
+			}
+			// passed on whole (FunctionCall, CopyObject): left where it is
+			57 | 83 => {
+				for x in &a[2..] {
+					loads.remove(x);
+					used.remove(x);
+				}
+			}
+			_ => {
+				for q in handle_operands(o) {
+					if loads.contains_key(&a[q]) {
+						used.insert(a[q], false);
+					}
+				}
+			}
+		}
+		i += n;
+	}
+	if used.is_empty() {
+		return words;
+	}
+	let mut out: Vec<u32> = Vec::with_capacity(words.len() + 64);
+	out.extend_from_slice(&words[..5]);
+	let mut bound = words[3];
+	let mut i = 5;
+	while i < words.len() {
+		let (o, n) = (words[i] & 0xffff, (words[i] >> 16) as usize);
+		let mut a = words[i + 1..i + n].to_vec();
+		i += n;
+		if o == OP_LOAD && used.contains_key(&a[1]) {
+			continue;
+		}
+		for q in handle_operands(o) {
+			if let Some(seen) = used.get_mut(&a[q]) {
+				let mut l = loads[&a[q]].clone();
+				if std::mem::replace(seen, true) {
+					l[1] = bound;
+					bound += 1;
+				}
+				a[q] = l[1];
+				out.extend(inst(OP_LOAD, &l));
+			}
+		}
+		out.extend(inst(o, &a));
+	}
+	out[3] = bound;
+	out
+}
+
 // Descriptor arrays of constant size (sampled and storage images, samplers,
 // combined image samplers, uniform and storage buffers) become one variable per
 // element at the binding the host chose (`arrays`: (set, binding, base,
@@ -2219,6 +2303,7 @@ pub fn flatten_descriptor_arrays(words: Vec<u32>, arrays: &[(u32, u32, u32, u32)
 	const SC_UNIFORM: u32 = 2;
 	const SC_STORAGE_BUFFER: u32 = 12;
 
+	let words = sink_handle_loads(words);
 	let version = words[1];
 	let mut bound = words[3];
 	let mut insts: Vec<(usize, usize)> = Vec::new();
