@@ -241,7 +241,7 @@ camera"), with one camera input; controls only with H.264 (below).
   dma-bufs), for as long as the buffer lives; a read-only mapping loses
   VM_MAYWRITE, so mprotect cannot make it writable later (EACCES). The
   VA-API driver uses it to name a camera buffer's frame to the host
-  instead of sending its pixels (gx/.agents/va.md, Camera to encoder). Not
+  instead of sending its pixels (graphics/.agents/va.md, Camera to encoder). Not
   considered: a device writing an exported camera buffer (nothing in
   this guest imports a foreign dma-buf for writing).
 - No IRQ: an hrtimer on the host's monotonic clock ticks at the frame
@@ -319,7 +319,7 @@ camera"), with one camera input; controls only with H.264 (below).
   encoder or a player taking planar 4:2:0 needs) yuv420p 11.2 to 11.9 ms,
   nv12 12.8 and 13.6, yuyv422 14.3 and 21.9 (640x480, 1280x720): YUYV's
   conversion costs 3 ms a frame at 640x480 and 10 at 1280x720. mpv on
-  Wayland: gx/.agents/va.md, Results.
+  Wayland: graphics/.agents/va.md, Results.
 
 ## kwvsock (AF_VSOCK)
 
@@ -370,7 +370,7 @@ lives in virtio_transport.c, so kwvsock has its own).
 - Guest tools (guest.md): `kwvsock`, `kwtty` (terminal sessions, programs
   on pipes and TCP relays for the host, port 1022), `kw9p`, the guest
   GL forwarder `kwbox vtest` (connects to host port 1019;
-  gx/.agents/gl.md), and wland's relay `/usr/lib/kw/wlandr` (the Debian image's; connects to host port
+  graphics/.agents/gl.md), and wland's relay `/usr/lib/kw/wlandr` (the Debian image's; connects to host port
   1023, the page's `WAYLAND_PORT`; its buffers are kwshm exports, below;
   web.md, Wayland desktop).
 
@@ -424,7 +424,7 @@ the id to the host over any channel.
 `drivers/virtio/kwvirtio.c`, host `js/core/virtio.ts`: a virtio transport
 whose registers are host imports, so that stock virtio drivers run
 unmodified against device models in the SDK. Only virtio-gpu
-(`drivers/gpu/drm/virtio`, host `gx/js/virtio-gpu.ts`) is enabled.
+(`drivers/gpu/drm/virtio`, host `graphics/js/virtio-gpu.ts`) is enabled.
 
 - Imports (`wasm_driver_virtio_*`): `init(index)` (the device ID of the
   host's device `index`, <= 0: none; devices are 0, 1, ... without holes,
@@ -465,7 +465,7 @@ one CRTC and connector, KMS with dumb buffers (GEM shmem objects in the
 guest, their pages handed to the host as the resource's backing), and 3D
 when the host offers VIRTIO_GPU_F_VIRGL (`createKernel({ gl, gpu })` in a
 browser: two capsets, VIRGL and VIRGL2, from the renderer's WebGL2
-context; gx/.agents/gl.md, The DRM path). Without it Mesa falls back to software.
+context; graphics/.agents/gl.md, The DRM path). Without it Mesa falls back to software.
 There is no udev: the kw layer's rc gives `card*` to video (0660) and
 `renderD*` to everyone (0666), as udev's rules do (guest.md).
 
@@ -479,7 +479,7 @@ There is no udev: the kw layer's rc gives `card*` to video (0660) and
   client). The modes are refreshed when a DRM master probes the connector
   (GETCONNECTOR with no modes; `/sys/class/drm/card0-Virtual-1/status`
   "detect"). With no udev a program hears of it only from netlink itself
-  (`gx/test/gpu/kms-hotplug.c`); libudev monitors (X's modesetting driver)
+  (`graphics/test/gpu/kms-hotplug.c`); libudev monitors (X's modesetting driver)
   listen to udevd's group and hear nothing. Nothing in the kernel was
   needed (js.md, virtio-gpu).
 
@@ -489,13 +489,13 @@ There is no udev: the kw layer's rc gives `card*` to video (0660) and
   panic screen, dma-buf importers that vmap), and DRM_FBDEV_EMULATION and
   DRM_PANIC are off. PRIME between openers of the device (a client's
   dmabuf imported by a compositor) is a self-import, which maps nothing
-  (`gx/test/gpu/prime.c`; gx/.agents/gl.md, The DRM path). virtio-gpu has no vblank
+  (`graphics/test/gpu/prime.c`; graphics/.agents/gl.md, The DRM path). virtio-gpu has no vblank
   interrupt from the host: it emulates one with DRM's vblank timer
   (`DRM_CRTC_VBLANK_TIMER_FUNCS`, at the mode's refresh, 60 Hz from the
   EDID), so a page-flipping client runs at most at 60 frames a second
   (kmscube: 59.97, 2026-11-21), and so do DIRTYFB updates. The timer runs
   on for `drm.vblankoffdelay` after its last use (100 ms: the kw layer's rc lowers
-  the kernel's 5 s, kernel/guest.md) (`gx/test/gpu/flip-check.mjs`
+  the kernel's 5 s, kernel/guest.md) (`graphics/test/gpu/flip-check.mjs`
   counts the host's idles), then an idle guest has no periodic timer.
   No kthreads (its work items run on the system workqueue), so parking
   needs nothing new.
@@ -507,7 +507,7 @@ There is no udev: the kw layer's rc gives `card*` to video (0660) and
 - DRM_IOCTL_VIRTGPU_GET_CAPS waits up to 30 s for a capset the kernel has
   not cached, killably (patch 0048, "drm/virtio: wait up to 30 s for a
   capset"; upstream 5 s, then -EBUSY): the host loads its 3D renderer on
-  the first capset request, which may fetch it over the network (gx/.agents/gl.md,
+  the first capset request, which may fetch it over the network (graphics/.agents/gl.md,
   Loading on first use).
 - Snapshots: the host refuses one ("virtio-gpu resources", or
   "virtio-gpu contexts" with 3D: at once, before the guest parks; -EBUSY at
@@ -520,9 +520,9 @@ There is no udev: the kw layer's rc gives `card*` to video (0660) and
   DRM_VIRTIO_GPU_KMS; not VIRTIO_MMIO, VIRTIO_BALLOON, VIRTIO_INPUT,
   DRM_FBDEV_EMULATION, DRM_PANIC, DRM_DDC, DRM_HDMI_INFOFRAMES,
   DRM_PANEL_BRIDGE, NET_DEVMEM.
-- Check: `node gx/test/gpu/check.mjs` (a dumb-buffer client,
-  `gx/test/gpu/kms-dumb.c`, against the host's frame, and display size
-  changes heard by `gx/test/gpu/kms-hotplug.c`; testing.md).
+- Check: `node graphics/test/gpu/check.mjs` (a dumb-buffer client,
+  `graphics/test/gpu/kms-dumb.c`, against the host's frame, and display size
+  changes heard by `graphics/test/gpu/kms-hotplug.c`; testing.md).
 
 ## kwserial (serial ports)
 

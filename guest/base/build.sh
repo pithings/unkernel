@@ -36,9 +36,9 @@
 #                           fbdev/evdev config, usr/share/licenses/unkernel,
 #                           usr/lib/kw-base (the base's id), an empty
 #                           /data mount point, and the graphics layer's
-#                           files (gx/guest/build.sh lists them; KW_VK=0 and
-#                           KW_VA=0 leave its drivers out). Its scripts run
-#                           the base's busybox
+#                           files (graphics/guest/build.sh lists them;
+#                           KW_VK=0 and KW_VA=0 leave its drivers out). Its
+#                           scripts run the base's busybox
 #                           (#!/run/kw-lower/bin/busybox sh)
 #   /etc, /usr              the base shell's inittab, profile and passwd,
 #                           and links into /kw/layer
@@ -112,11 +112,11 @@ mkdir -p "$layer"/{data,etc/profile.d,usr/bin,usr/sbin,usr/lib/kw}
 # The guest tools as one program, usr/bin/kwbox (guest/src/kwbox.c: one
 # libc for all; `kwbox TOOL ARGS`), each tool's source an object with its
 # main renamed; the graphics layer's come as objects, with the header that
-# lists them ($out/gx/kwbox, gx/guest/build.sh). binfmt_misc cannot pass a
-# TOOL, so kwwasi has a link of its own (relative: the layer is at / in a
-# distro's root).
-"$root/gx/guest/build.sh" "$out/gx"
-cp -RP "$out/gx/root/." "$layer/"
+# lists them ($out/graphics/kwbox, graphics/guest/build.sh). binfmt_misc
+# cannot pass a TOOL, so kwwasi has a link of its own (relative: the layer
+# is at / in a distro's root).
+"$root/graphics/guest/build.sh" "$out/graphics"
+cp -RP "$out/graphics/root/." "$layer/"
 tools=(kwvsock kwshm kwtty kw9p kwwasi kwcmd kwhotplug)
 obj="$out/kwbox-obj"
 objs=()
@@ -126,7 +126,7 @@ for t in "${tools[@]}"; do
 	"${cc_guest[@]}" -c "-Dmain=${t}_main" -o "$obj/$t.o" "$guest/src/$t.c"
 	objs+=("$obj/$t.o")
 done
-"${cc_guest[@]}" -include "$out/gx/kwbox/tools.h" -o "$layer/usr/bin/kwbox" "$guest/src/kwbox.c" "${objs[@]}" "$out/gx/kwbox"/*.o
+"${cc_guest[@]}" -include "$out/graphics/kwbox/tools.h" -o "$layer/usr/bin/kwbox" "$guest/src/kwbox.c" "${objs[@]}" "$out/graphics/kwbox"/*.o
 rm -rf "$obj"
 ln -s /kw/layer/usr/bin/kwbox "$stage/usr/bin/kwbox"   # for the base shell
 ln -s ../../bin/kwbox "$layer/usr/lib/kw/kwwasi"

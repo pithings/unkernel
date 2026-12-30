@@ -76,11 +76,11 @@ export type { FsSource, Mount, MountErrorCode, MountOptions, MountSpec, MountSta
 export { CMD_PORT, CommandError } from "./commands.ts";
 export type { CommandErrorCode, CommandsOption, HostCommand, HostCommandContext, HostCommandResult } from "./commands.ts";
 // Guest graphics (gx.ts).
-export { Deframer, GL_FORWARDER, GL_PORT, GlHost, MUX, StreamHost, VA_PORT, VK_PORT, VaHost, VkHost, frame } from "../../gx/js/index.ts";
+export { Deframer, GL_FORWARDER, GL_PORT, GlHost, MUX, StreamHost, VA_PORT, VK_PORT, VaHost, VkHost, frame } from "../../graphics/js/index.ts";
 export type {
 	GlOption, GlOptions, GlRendererStatus, GlStats, StreamHostStats, VaContextStats, VaOption, VaOptions, VaStats, VaStatus, VirglTotals,
 	VkExternalRef, VkGpuAdapter, VkGpuDevice, VkOption, VkOptions, VkRendererStatus, VkStats, VtestRenderer,
-} from "../../gx/js/index.ts";
+} from "../../graphics/js/index.ts";
 export { SHM_PAGE_SIZE, ShmClient, ShmDevice, ShmError, ShmInPlace, ShmShareServer, inlineShm } from "./shm.ts";
 export type { InlineShmFile, Shm, ShmBackend, ShmCall, ShmCallResult, ShmCloseReason, ShmDeviceOptions, ShmDeviceStats, ShmFile, ShmInfo, ShmLocal, ShmPlace, ShmStats } from "./shm.ts";
 export { FakeSerialBackend, IRQ_SERIAL, SERIAL_MAX_PORTS, SerialDevice, SerialHost, decodeSerialConfig, encodeSerialConfig } from "./serial.ts";

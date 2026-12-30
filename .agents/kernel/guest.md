@@ -85,7 +85,7 @@ The top lower layer of every distro's root (`/kw/layer` in the base, so
 RAM-resident: keep it small). Everything in it is `kw-*`, `kw_*` or under
 `/usr/lib/kw/`, so it never shadows a distro's file, except the VA driver's
 `virtio_gpu_drv_video.so` link (below). The graphics files (the ICDs, the
-VA driver, `kw-gl.sh`, `kw-kms.conf`, kwbox's forwarder) come from `gx/guest/build.sh`,
+VA driver, `kw-gl.sh`, `kw-kms.conf`, kwbox's forwarder) come from `graphics/guest/build.sh`,
 which `guest/base/build.sh` runs. The layer's scripts run the
 base's busybox (`#!/run/kw-lower/bin/busybox sh`) and only gain features,
 with one floor: an image from before kwbox does not boot on a base with it
@@ -102,16 +102,16 @@ with one floor: an image from before kwbox does not boot on a base with it
   the layer for the same reason (its link protocol belongs to the SDK's
   `gl` option).
 - `/usr/lib/kw/libvulkan_kw.so` and `/usr/share/vulkan/icd.d/kw_icd.json`:
-  guest Vulkan's ICD (`gx/vk/icd/build.sh`, aarch64 glibc; gx/.agents/vk.md), in the
+  guest Vulkan's ICD (`graphics/vk/icd/build.sh`, aarch64 glibc; graphics/.agents/vk.md), in the
   layer for the same reason (its link protocol belongs to the SDK's `vk`
   option); the manifest is in the loader's default search path, so
   Debian's `libvulkan1` finds it with no environment variables. Alpine's
   musl loader cannot load it. The x86-64 and i386 builds are in
   `/usr/lib/kw/x86_64` and `/usr/lib/kw/i386`, each with its `kw_icd.json`,
-  outside that path (gx/.agents/vk.md, Parts). `KW_VK=0` builds the base without all three.
+  outside that path (graphics/.agents/vk.md, Parts). `KW_VK=0` builds the base without all three.
 - `/usr/lib/aarch64-linux-gnu/dri/kw_drv_video.so` and the link
   `virtio_gpu_drv_video.so` to it: guest VA-API's libva driver
-  (`gx/va/build.sh`; gx/.agents/va.md), in the layer for the same reason (its link
+  (`graphics/va/build.sh`; graphics/.agents/va.md), in the layer for the same reason (its link
   protocol belongs to the SDK's `va` option). libva names a DRM device's
   driver after its kernel driver, `virtio_gpu`, so Debian's `libva2` loads
   it with no environment variables (`LIBVA_DRIVER_NAME=kw` names it
@@ -138,7 +138,7 @@ with one floor: an image from before kwbox does not boot on a base with it
   `--dmabuf virtgpu:/dev/dri/renderD128` (GL apps by GPU resource; a
   running relay without it gets a note on how to restart it) with
   `--no-fence-wait`, `--external-buffers` (Vulkan apps' swapchain
-  images by id; gx/.agents/vk.md, Presentation), and where the image has
+  images by id; graphics/.agents/vk.md, Presentation), and where the image has
   `/usr/lib/kw/xwayland-satellite` and `/tmp/.X11-unix` is there (the
   boot makes it) `--xwayland <it> --lodpi --xwayland-display 1` (feature
   `lodpi`: the relay holds X display :1, :0 being the KMS Xorg's, and
@@ -230,7 +230,7 @@ with one floor: an image from before kwbox does not boot on a base with it
   line, which the page's GL option adds, and no DRM render node:
   `GALLIUM_DRIVER=virpipe LIBGL_ALWAYS_SOFTWARE=1`, so Mesa renders
   through the host's WebGL2 over vtest; with `/dev/dri` it sets nothing;
-  gx/.agents/gl.md), `/etc/profile.d/kw-wayland.sh` (a shell gets `XDG_RUNTIME_DIR`
+  graphics/.agents/gl.md), `/etc/profile.d/kw-wayland.sh` (a shell gets `XDG_RUNTIME_DIR`
   and `WAYLAND_DISPLAY=wayland-0` for its user's `/run/user/UID` where the
   relay's socket is there, or, with `kw.wayland=1`, wherever that
   directory exists (made at boot for the image's user); root's shells
@@ -618,7 +618,7 @@ The files are in `guest/distro/alpine/rootfs/`.
   driver and the evdev keyboard, mouse and tablet; `apk add xorg-server
   xf86-video-fbdev xf86-input-evdev` and `X :0` use them.
   `/etc/X11/kw-kms.conf`, not read by default, names the modesetting
-  driver with glamor on `/dev/dri/card0` instead (gx/.agents/gl.md, The DRM path):
+  driver with glamor on `/dev/dri/card0` instead (graphics/.agents/gl.md, The DRM path):
   `Xorg :0 -config kw-kms.conf`.
 - **Data disk**: the base mounts a `kwdata` disk at `/data` and keeps the
   root's changes in `/data/distros/alpine/` (data-disk.md).
@@ -646,7 +646,7 @@ within what kwemu implements: check it with the coverage classifier
 The layer's tools and vtest-bridge are one program, `/usr/bin/kwbox`
 (`kwbox.c`), with one copy of libc: each source is compiled as an object
 of its own with its `main` renamed (`-Dmain=kwtty_main`, so each still
-builds alone, as `test/wasi-binfmt.ts` and `gx/gl/bridge/build-guest.sh` do).
+builds alone, as `test/wasi-binfmt.ts` and `graphics/gl/bridge/build-guest.sh` do).
 136 KB against 348 KB as seven programs (vtest-bridge adds 12 KB to it, 67
 KB alone; 2026-11-22). Callers name it: `kwbox TOOL ARGS` with TOOL `tty`,
 `9p`, `vsock`, `shm`, `wasi`, `cmd`, `hotplug` (kwhotplug, which rc starts) or `vtest` (the GL forwarder, which
@@ -724,8 +724,8 @@ base shell, Node, 2026-11-22).
 - `kwbox shm memfd SIZE [SEED]` and `kwbox shm export FILE` export a patterned
   memfd or a file and print its id.
 - `kwbox vtest bridge --link vsock:2:1019 --daemon`: the guest
-  GL forwarder, `gx/gl/bridge/vtest-bridge.c` built stream-only
-  (`-DVTEST_BRIDGE_STREAM_ONLY`, in kwbox; gx/.agents/gl.md, gx/gl/bridge/README.md): Mesa's
+  GL forwarder, `graphics/gl/bridge/vtest-bridge.c` built stream-only
+  (`-DVTEST_BRIDGE_STREAM_ONLY`, in kwbox; graphics/.agents/gl.md, graphics/gl/bridge/README.md): Mesa's
   vtest socket `/tmp/.virgl_test` (mode 0666, made once the host's renderer
   is ready) to the host's renderer on vsock port 1019, reconnecting every
   second. `--daemon` returns once it holds its lock (an abstract socket

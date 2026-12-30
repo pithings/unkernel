@@ -158,7 +158,7 @@ check() {
 	else
 		note pnpm "not found (optional, for the SDK build and the browser page: https://pnpm.io/installation)"
 	fi
-	# Optional: guest Vulkan's SPIR-V translator (gx/vk/build.sh naga) needs
+	# Optional: guest Vulkan's SPIR-V translator (graphics/vk/build.sh naga) needs
 	# cargo with the wasm32-unknown-unknown target; without it the SDK has
 	# no guest Vulkan and the rest builds as usual.
 	if PATH="$PATH:$HOME/.cargo/bin" command -v cargo >/dev/null &&
@@ -206,8 +206,8 @@ echo
 echo "== kernel/build.sh all"
 "$root/kernel/build.sh" all
 echo
-echo "== gx/vk/build.sh naga (guest Vulkan's SPIR-V translator; optional)"
-"$root/gx/vk/build.sh" naga || echo "(skipped: no guest Vulkan in the SDK)"
+echo "== graphics/vk/build.sh naga (guest Vulkan's SPIR-V translator; optional)"
+"$root/graphics/vk/build.sh" naga || echo "(skipped: no guest Vulkan in the SDK)"
 
 echo
 echo "Done in $(( (SECONDS - start) / 60 )) min $(( (SECONDS - start) % 60 )) s. Try:"

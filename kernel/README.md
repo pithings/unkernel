@@ -38,7 +38,7 @@ build` and `kernel/build.sh all`. Steps, each on its own:
 images. `KSRC`, `KOUT`, `KOUT_SMP` and `KW_BUILD` build another tree or into
 another output root; the header of `build.sh` lists every variable.
 Downloads are pinned (`build.sh`, the repository's `tools/env.sh`,
-`guest/**/pins.sh`, `gx/**/pins.sh`).
+`guest/**/pins.sh`, `graphics/**/pins.sh`).
 
 ## Run
 

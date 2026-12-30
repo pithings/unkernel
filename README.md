@@ -930,7 +930,7 @@ Nothing loads before the guest's first Vulkan program (`vm.vk.status`).
 Vulkan 1.2 with Wayland, X11 and headless presentation (frames come back
 by readback); vkcube, vkmark, SDL's GPU API and GTK 4's Vulkan renderer run
 on it. Node has no WebGPU, so there `vk` is ignored with a log line.
-[gx/vk/PROTOCOL.md](gx/vk/PROTOCOL.md) has the design.
+[graphics/vk/PROTOCOL.md](graphics/vk/PROTOCOL.md) has the design.
 
 ### Video in the guest (browsers with WebCodecs)
 
@@ -948,7 +948,7 @@ one), and ffmpeg's `vp9_vaapi` encodes on a `VideoEncoder`. Pictures come
 back as NV12, or with `gl` as dmabufs filled on the GPU (mpv's
 `--hwdec=vaapi --vo=dmabuf-wayland`). `vm.va.status` lists what is offered.
 Node has no WebCodecs, so there `va` is ignored with a log line.
-[gx/va/PROTOCOL.md](gx/va/PROTOCOL.md) has the design.
+[graphics/va/PROTOCOL.md](graphics/va/PROTOCOL.md) has the design.
 
 ### Save and restore a machine
 
@@ -1148,7 +1148,7 @@ the patched linker, the SDK and the page. `./setup.sh` rebuilds the kernel
 file from source.
 
 The project is GPL-2.0-or-later ([LICENSE](LICENSE)) unless a file says
-otherwise. The JavaScript SDK and page (`js/`, `gx/js/`, `web/`, SDK tests)
+otherwise. The JavaScript SDK and page (`js/`, `graphics/js/`, `web/`, SDK tests)
 are MIT ([LICENSE-MIT](LICENSE-MIT)), so you can embed them anywhere.
 
 The npm package ships a Linux kernel (GPL-2.0) with a small base system

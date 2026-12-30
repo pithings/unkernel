@@ -6,8 +6,8 @@
  * libc. guest/base/build.sh compiles each tool's source as an object of
  * its own with its main renamed (-Dmain=kwtty_main, ...) and links them
  * with this file; each source still builds alone. The graphics layer's
- * tools come as objects and a header that lists them (gx/guest/build.sh;
- * KWBOX_EXTRA_TOOLS, below).
+ * tools come as objects and a header that lists them
+ * (graphics/guest/build.sh; KWBOX_EXTRA_TOOLS, below).
  *
  *   kwbox TOOL [ARG...]   run TOOL: tty (kwtty.c), 9p (kw9p.c), vsock
  *                         (kwvsock.c), shm (kwshm.c), wasi (kwwasi.c), cmd

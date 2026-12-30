@@ -16,7 +16,7 @@
 // repository's index, 2026-11-23), besides the Debian libraries it needs.
 // GPU painting and WebGL need Vulkan, and without a Vulkan device it
 // paints on the CPU (it says so in a bar). The device is guest Vulkan
-// (the page's option, on by default: this browser's WebGPU, gx/.agents/vk.md)
+// (the page's option, on by default: this browser's WebGPU, graphics/.agents/vk.md)
 // once the loader is there (libvulkan1, left to the user: the line it
 // prints; Ladybird on guest Vulkan is untested). Mesa's lavapipe, Vulkan
 // in software on the emulated CPU that pulls in LLVM, is the other way,

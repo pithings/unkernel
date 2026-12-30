@@ -544,7 +544,7 @@ export interface KernelHandle extends GxHosts {
 	 * takes it at the next first open of /dev/fb0. The virtio-gpu device
 	 * (gpu option) offers it at once when it differs from the size the
 	 * guest's driver last read (fitted: 64 to 4095 a side, at most about
-	 * 3840x2400; gx/js/virtio-gpu.ts fitGpuSize()): a display event, after which
+	 * 3840x2400; graphics/js/virtio-gpu.ts fitGpuSize()): a display event, after which
 	 * the driver reads the display info and the EDID again and sends a
 	 * hotplug uevent. The guest decides whether to switch: a KMS client
 	 * that probes the connector finds the new preferred mode (X: `xrandr

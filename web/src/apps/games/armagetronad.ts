@@ -5,7 +5,7 @@
 // game, which Debian runs on SDL2 (sdl12-compat), so it takes the session's
 // SDL_VIDEODRIVER (kw-wayland.sh) like an SDL2 one; fixed-function OpenGL
 // and GLU, inside the GL 2.1 compatibility profile that guest GL offers
-// (gx/.agents/gl.md); with guest GL off Mesa draws it in software (llvmpipe).
+// (graphics/.agents/gl.md); with guest GL off Mesa draws it in software (llvmpipe).
 // Started windowed with -w: 0.2.9.1's long options (--window, --windowed,
 // --fullscreen) are refused as unknown, though -h lists them. About 220 MiB
 // installed, 51 MiB to download, Mesa and LLVM 188 MiB of that (the image's

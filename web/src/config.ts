@@ -124,7 +124,7 @@
 //                                      ?display=0 turns it off unless ?gl=1): the guest's Mesa
 //                                      renders through this browser's WebGL2 (virglrenderer
 //                                      compiled to wasm, on the page's thread; the SDK's
-//                                      createKernel({ gl }), gx/.agents/gl.md). It also gives the
+//                                      createKernel({ gl }), graphics/.agents/gl.md). It also gives the
 //                                      guest a virtio-gpu device (createKernel({ gpu }): /dev/dri,
 //                                      where stock Mesa finds its virgl driver with no variables,
 //                                      and KMS clients show on the display), and adds kw.gl=1 to
@@ -144,7 +144,7 @@
 //                                      loader finds the base's ICD (libvulkan_kw.so), which
 //                                      talks over vsock port 1018 to a renderer on this
 //                                      browser's WebGPU (the SDK's createKernel({ vk }),
-//                                      gx/.agents/vk.md). Nothing of it (the renderer's modules,
+//                                      graphics/.agents/vk.md). Nothing of it (the renderer's modules,
 //                                      kwvk-naga.wasm) is fetched before the guest's first
 //                                      Vulkan instance. Off with another distro, without
 //                                      navigator.gpu, or in a build without kwvk-naga.wasm
@@ -160,7 +160,7 @@
 //                                      where the page's thread has WebCodecs' VideoDecoder): the
 //                                      base's libva driver sends pictures over vsock port 1024 to
 //                                      a VideoDecoder here and reads them back (the SDK's
-//                                      createKernel({ va }), gx/.agents/va.md). It finds libva's DRM
+//                                      createKernel({ va }), graphics/.agents/va.md). It finds libva's DRM
 //                                      display on the virtio-gpu device, so it needs guest GL's
 //                                      device (not with ?gpu=0). Nothing is asked of WebCodecs
 //                                      before the guest's first connection.
@@ -179,7 +179,7 @@
 //                                      as vtest does, once WebGL tells that the fences have
 //                                      retired (the SDK's gl.strictWaits), for comparing frame
 //                                      times; the Guest GL row shows them. Default: at once where
-//                                      safe (gx/.agents/gl.md, Busy waits).
+//                                      safe (graphics/.agents/gl.md, Busy waits).
 //   ?root=initramfs                   safe mode for this boot (kw.root=initramfs): the plain
 //                                      image root instead of the overlay root; /data stays
 //                                      mounted (Settings' Safe mode button; .agents/data-disk.md)
@@ -555,7 +555,7 @@ export function glDefault(display: boolean): boolean {
  * whether the browser then gives a WebGL2 context shows at boot).
  */
 export function glBlocker(): string | null {
-	if (!glUrl) return "this page's build has no GL renderer (virgl.mjs: gx/gl/wasm/build.sh, or a release that carries it)";
+	if (!glUrl) return "this page's build has no GL renderer (virgl.mjs: graphics/gl/wasm/build.sh, or a release that carries it)";
 	if (typeof OffscreenCanvas !== "function" || typeof WebGL2RenderingContext !== "function") return "this browser has no WebGL2 on the page's thread (OffscreenCanvas)";
 	return null;
 }
@@ -571,7 +571,7 @@ export const VK_DISTROS: readonly string[] = ["debian"];
  * Vulkan instance).
  */
 export function vkBlocker(): string | null {
-	if (!vkShaderUrl) return "this page's build has no Vulkan translator (kwvk-naga.wasm: gx/vk/naga/build.sh, or a release that carries it)";
+	if (!vkShaderUrl) return "this page's build has no Vulkan translator (kwvk-naga.wasm: graphics/vk/naga/build.sh, or a release that carries it)";
 	if (!(navigator as { gpu?: unknown }).gpu) return "this browser has no WebGPU on the page's thread (navigator.gpu)";
 	return null;
 }

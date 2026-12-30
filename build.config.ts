@@ -13,16 +13,16 @@
 //                                 download them: js/node/distro-fetch.ts, which
 //                                 finds package.json with
 //                                 new URL("..", String(import.meta.url)))
-//   the graphics layer's artifacts (gx/artifacts.ts), next to the entries under their own names:
+//   the graphics layer's artifacts (graphics/artifacts.ts), next to the entries under their own names:
 //   vendor/build/gl-wasm/virgl.{mjs,wasm} -> dist/virgl.{mjs,wasm}
-//                                 the guest GL renderer (gx/gl/wasm/build.sh; UNKERNEL_GL=dir
+//                                 the guest GL renderer (graphics/gl/wasm/build.sh; UNKERNEL_GL=dir
 //                                 takes another build): the web entry finds it with
 //                                 new URL("./virgl.mjs", import.meta.url) and imports it
 //                                 only for createKernel({ gl }), and names virgl.wasm the
 //                                 same way (so bundlers emit it) for virgl.mjs's locateFile;
 //                                 virgl.mjs alone (gl.module) finds virgl.wasm next to itself
 //   vendor/build/vk/kwvk-naga.wasm -> dist/kwvk-naga.wasm
-//                                 the guest Vulkan renderer's SPIR-V translator (gx/vk/naga;
+//                                 the guest Vulkan renderer's SPIR-V translator (graphics/vk/naga;
 //                                 UNKERNEL_VK=file takes another): the web entry finds it
 //                                 with new URL("./kwvk-naga.wasm", import.meta.url); optional
 //                                 (a warning without it, and createKernel({ vk }) fails at the
@@ -52,7 +52,7 @@ import { builtinModules, createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { defineBuildConfig } from "obuild/config";
-import { GX_ARTIFACTS, GX_OWNER_MODULES, gxFileProblem } from "./gx/artifacts.ts";
+import { GX_ARTIFACTS, GX_OWNER_MODULES, gxFileProblem } from "./graphics/artifacts.ts";
 
 const WASM = process.env.UNKERNEL_BUNDLE || "vendor/build/bundle/unkernel.wasm";
 /** The graphics layer's artifacts, each file with where it is copied from (`packageEnv` names a single-file artifact's file). */
@@ -195,7 +195,7 @@ async function bundleWorker(pkgDir: string, w: WorkerSpec, codes: Map<string, st
 		throw new Error(`${entry}: expected one chunk, got ${output.map((o) => o.fileName).join(", ")}`);
 	if (w.name === "node" || w.name === "web") {
 		const ownerModules = new Set(["js/core/create-kernel.ts", "js/core/worker-host.ts", ...GX_OWNER_MODULES].map((f) => path.join(pkgDir, f)));
-		for (const f of ownerModules) if (!(await isFile(f))) throw new Error(`${path.relative(pkgDir, f)}: no such owner module (build.config.ts, gx/artifacts.ts GX_OWNER_MODULES)`);
+		for (const f of ownerModules) if (!(await isFile(f))) throw new Error(`${path.relative(pkgDir, f)}: no such owner module (build.config.ts, graphics/artifacts.ts GX_OWNER_MODULES)`);
 		const carried = chunk.moduleIds.filter((id) => ownerModules.has(path.normalize(id)));
 		if (carried.length) throw new Error(`${entry}: the kernel worker contains owner modules: ${carried.map((id) => path.relative(pkgDir, id)).join(", ")}`);
 	}
@@ -236,13 +236,13 @@ export default defineBuildConfig({
 			// Name the shared chunks after what they hold: dist/_chunks/core.mjs
 			// (universal, with the graphics layer's host side) and node.mjs (Node-only code
 			// shared by node.mjs and cli.mjs).
-			// Relative to the package: a checkout may itself be a directory named gx.
+			// Relative to the package: a checkout may itself be in a directory named graphics (<root>/js is not graphics/js).
 			const sourceIn = (id: string, ...dirs: string[]) =>
 				dirs.includes(path.relative(ctx.pkgDir, path.dirname(id)).replaceAll("\\", "/")) && /^[\w-]+\.ts$/.test(path.basename(id));
 			const split = output.codeSplitting as { groups?: Array<{ name: string; test: (id: string) => boolean }> } | undefined;
 			split?.groups?.unshift(
 				// Sources only: rolldown-plugin-dts runs .d.ts modules through the same graph.
-				{ name: "core", test: (id) => sourceIn(id, "js/core", "gx/js") },
+				{ name: "core", test: (id) => sourceIn(id, "js/core", "graphics/js") },
 				{ name: "node", test: (id) => sourceIn(id, "js/node") },
 			);
 		},

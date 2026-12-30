@@ -4,7 +4,7 @@
 // page's Wayland desktop (wayland.ts; Debian). SDL2 on Wayland (the
 // session's SDL_VIDEODRIVER, kw-wayland.sh) with desktop OpenGL through
 // EGL: fixed-function GL with vertex buffers, inside the GL 2.1
-// compatibility profile that guest GL offers (gx/.agents/gl.md); with guest GL
+// compatibility profile that guest GL offers (graphics/.agents/gl.md); with guest GL
 // off Mesa draws it in software (llvmpipe), too slowly to play. The mouse
 // tilts the floor (SDL's relative mode: wland has relative pointers and
 // pointer locks). About 334 MiB installed, 85 MiB to download, Mesa and

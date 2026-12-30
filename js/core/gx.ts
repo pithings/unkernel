@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest graphics (gx/js: virtio-gpu, GL, Vulkan, VA-API) in the SDK. This is
+// Guest graphics (graphics/js: virtio-gpu, GL, Vulkan, VA-API) in the SDK. This is
 // the only file of js/ that knows gx, besides the public names index.ts
-// re-exports: it gives gx what it needs of a machine (gx/js/host.ts) and
+// re-exports: it gives gx what it needs of a machine (graphics/js/host.ts) and
 // the rest of the SDK gx's types. Kernel takes gx's devices as any virtio
 // device (virtio.ts VirtioDeviceFactory), and worker mode carries its
 // messages unread ("gx", worker-protocol.ts).
 
-import { Gx, GxHandle, GxNoProgramError, GxWorker, type GxAssets, type GxChannel, type GxDeviceStats, type GxHosts, type GxOptions, type GxRun } from "../../gx/js/index.ts";
+import { Gx, GxHandle, GxNoProgramError, GxWorker, type GxAssets, type GxChannel, type GxDeviceStats, type GxHosts, type GxOptions, type GxRun } from "../../graphics/js/index.ts";
 import type { CameraFrameStore } from "./camera.ts";
 import { guestRun, noKwbox } from "./mounts.ts";
 import { PtyError } from "./tty.ts";

@@ -37,7 +37,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { Plugin } from "vite";
 import { distroReply } from "../server/range.ts";
-import { GX_ARTIFACTS, type GxKey } from "../../gx/artifacts.ts";
+import { GX_ARTIFACTS, type GxKey } from "../../graphics/artifacts.ts";
 import { WINE_PROGRAMS_FILE, baseSplit, pageSource, programsFile, rescanImages, splitBase, type PageImage } from "./kernel.ts";
 
 /** The options `gl` and `vk`: false leaves that graphics artifact out (its export is null; default true). */
@@ -148,10 +148,10 @@ export function kernelPlugin(options: KernelPluginOptions = {}): Plugin {
 
 /**
  * The dev server's /_gl/virgl.mjs and /_gl/virgl.wasm: the page's GL
- * renderer files (kernel.ts), as they are on disk (gx/gl/wasm/build.sh
+ * renderer files (kernel.ts), as they are on disk (graphics/gl/wasm/build.sh
  * rewrites them in place, so revalidated: no-cache), with the isolation
  * headers. 404 without a GL renderer. Likewise /_vk/kwvk-naga.wasm, the
- * Vulkan renderer's translator (gx/vk/naga/build.sh), and
+ * Vulkan renderer's translator (graphics/vk/naga/build.sh), and
  * /_wine/wine-programs.bin, the Wine apps' programs (guest/wine/programs.sh).
  */
 function serveFiles(req: IncomingMessage, res: ServerResponse, next: () => void): void {

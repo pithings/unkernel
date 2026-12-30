@@ -4,7 +4,7 @@
 // the page's Wayland desktop, with guest Vulkan on (Debian). A native Linux
 // program written against Direct3D 12, no Wine: vkd3d (Wine's D3D12
 // library) turns its calls into Vulkan, and the guest's Vulkan is the base's
-// ICD on this browser's WebGPU (gx/.agents/vk.md): D3D12 -> Vulkan -> WebGPU.
+// ICD on this browser's WebGPU (graphics/.agents/vk.md): D3D12 -> Vulkan -> WebGPU.
 // Debian 13's vkd3d-demos (vkd3d 1.2: vkd3d-gears and vkd3d-triangle, 22 kB)
 // with libvkd3d1, libvkd3d-shader1 and libvkd3d-utils1 is about 230 kB to
 // download, 880 KiB installed (the archive's arm64 packages, 2026-11-24).

@@ -7,7 +7,7 @@
 //
 // <dir> holds the release's assets (the release workflow's out/):
 // unkernel.wasm and distros.json, optionally the graphics layer's artifacts
-// (gx/artifacts.ts: virgl.mjs and virgl.wasm, the GL renderer, and
+// (graphics/artifacts.ts: virgl.mjs and virgl.wasm, the GL renderer, and
 // kwvk-naga.wasm, the Vulkan translator). It adds:
 //   unkernel-up.wasm   the UP kernel the page boots: the base bundle without
 //                      its SMP patch section (byte for byte the bundle when
@@ -34,7 +34,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { constants, gunzipSync, gzipSync } from "node:zlib";
-import { GX_ARTIFACTS } from "../../gx/artifacts.ts";
+import { GX_ARTIFACTS } from "../../graphics/artifacts.ts";
 import { banner, baseSplit, bundleInfo } from "./kernel.ts";
 
 interface FileEntry { file: string; size: number; sha256: string; gz?: { file: string; size: number; sha256: string } }

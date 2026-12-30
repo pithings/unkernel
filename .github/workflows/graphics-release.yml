@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# Graphics release: build the graphics layer's artifacts from source (the
+# guest GL renderer virgl.mjs and virgl.wasm, the guest Vulkan renderer's
+# translator kwvk-naga.wasm, and the guest side graphics-guest.tar.gz: the
+# Vulkan ICDs, the VA-API driver and kwbox's tools), pack them with their
+# index graphics.json, and publish them as a GitHub release of their own,
+# tagged graphics-v<version>. graphics/release.sh does the packing and the
+# publishing; this file gives it a runner and its tools.
+#
+# The release is not marked latest: the latest release stays the kernel's
+# (release.yml), which the SDK and the page download from, and which carries
+# its own copies of these artifacts. The tag does not match release.yml's
+# v*, so it starts nothing.
+#
+# Runs only by hand, from main (Actions > Graphics release > Run workflow).
+# The version is <package.json version>-<YYMMDD>-<commit> (the commit's UTC
+# date and short hash), as release.yml's. Unchecking "release" makes it a
+# build only: the packed files are the run's artifact "graphics-release", and
+# nothing is tagged or published. Any other ref is refused before anything
+# is built.
+#
+# Cache: the pinned downloads (emscripten, the Vulkan and VA-API headers,
+# Zig when the runner's is another version), under a key of their own, so
+# release.yml's downloads cache is never saved without the kernel's.
+name: Graphics release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Tag this commit graphics-v<version>-<YYMMDD>-<commit> and publish a GitHub release (unchecked = build only)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graphics-release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  guard:
+    name: Check the ref is main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Refuse refs that are not main; pick the version
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_INPUT: ${{ inputs.release }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] ||
+            { echo "::error::graphics releases run only from main, not $GITHUB_REF"; exit 1; }
+          base="$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$GITHUB_SHA" \
+            -H "Accept: application/vnd.github.raw" | jq -r .version)"
+          date="$(date -u -d "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq .commit.committer.date)" +%y%m%d)"
+          version="$base-$date-${GITHUB_SHA::7}"
+          if [ "$RELEASE_INPUT" = true ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/graphics-v$version" --silent 2>/dev/null; then
+            echo "::error::tag graphics-v$version exists already: this commit's graphics artifacts have been released"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ok: $GITHUB_SHA, $([ "$RELEASE_INPUT" = true ] && echo "release" || echo "build") of graphics-v$version"
+
+  build:
+    name: Build and pack
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends meson ninja-build pkg-config
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Restore downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: graphics-downloads-${{ hashFiles('tools/env.sh', 'graphics/**/pins.sh') }}
+          restore-keys: |
+            graphics-downloads-
+            downloads-
+
+      # graphics/release.sh --build runs every artifact's build script
+      # (graphics/artifacts.ts: emscripten and virglrenderer for the GL renderer,
+      # naga for wasm32 for the translator) and graphics/guest/build.sh, and takes
+      # the version from GX_VERSION.
+      - name: Build and pack the artifacts
+        env:
+          GX_VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          rustup target add wasm32-unknown-unknown
+          graphics/release.sh --build out
+          [ "$(jq -r .commit out/graphics.json)" = "$GITHUB_SHA" ]
+
+      - name: Save downloads
+        if: steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: graphics-release
+          path: out/
+          if-no-files-found: error
+
+  # graphics/release.sh --publish refuses a tag that has a release, and checks each
+  # file against graphics.json before it uploads.
+  release:
+    name: Publish on GitHub
+    needs: [guard, build]
+    if: inputs.release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # the tag and the GitHub release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: graphics-release
+          path: out
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: graphics/release.sh --publish out

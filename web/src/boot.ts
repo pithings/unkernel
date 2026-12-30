@@ -1730,7 +1730,7 @@ export function start(): void {
 	/**
 	 * Where the renderer's time went per readback (TRANSFER_GET2, about one a
 	 * frame for a program that shows its frames) between two of its counters
-	 * (vm.gl.stats.renderer; gx/.agents/gl.md, Stats), MS apart; null without a
+	 * (vm.gl.stats.renderer; graphics/.agents/gl.md, Stats), MS apart; null without a
 	 * readback in between. Parked: busy waits held until WebGL said the GPU
 	 * was done; reading: glReadPixels or getBufferSubData, which wait for the
 	 * GPU work they read; issuing: decoding command buffers into GL calls. The

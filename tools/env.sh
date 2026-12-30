@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 # Sourced by setup.sh and the kernel/, guest/ (through guest/lib/env.sh) and
-# gx/ build scripts (bash). Sets:
+# graphics/ build scripts (bash). Sets:
 #   root, vendor        repository root and its vendor/ directory
 #   build               where the build outputs go: $KW_BUILD (an absolute
 #                       path), default vendor/build; sources, downloads and

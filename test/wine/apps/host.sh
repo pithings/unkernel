@@ -7,7 +7,7 @@
 #   host.sh RENDERER program.exe [args...]
 # RENDERER: gl (wined3d on OpenGL), vk (wined3d on Vulkan), dxvk (DXVK and
 # vkd3d-proton), kwvk (DXVK 1.10.3 on guest Vulkan's native ICD: 64-bit only,
-# gx/vk/icd/build.sh native first, and gx/test/vk/relay.mjs running where KWVK_LINK
+# graphics/vk/icd/build.sh native first, and graphics/test/vk/relay.mjs running where KWVK_LINK
 # says, tcp:127.0.0.1:10210 by default; no guest, so it is quick). Environment:
 #   KW_GPU        a pattern of the Vulkan driver to use: radeon (default), lvp;
 #                 VK_DRIVER_FILES, when set, wins

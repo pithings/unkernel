@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Ollama: its server and `ollama run` with every layer on the guest's Vulkan,
 // which here is this browser's WebGPU (guest Vulkan: the base's ICD,
-// gx/.agents/vk.md). Ollama 0.40 runs models in llama.cpp's llama-server, so
+// graphics/.agents/vk.md). Ollama 0.40 runs models in llama.cpp's llama-server, so
 // the GPU path is ggml's Vulkan backend, as in the llama.cpp app
 // (llama.ts). Debian only (the ICD links glibc).
 //
@@ -45,7 +45,7 @@
 // SwiftShader, they run too, at a tenth of a token a second or less, where
 // ggml's 512-wide workgroups run as virtual invocations). On 2026-11-24
 // llama.cpp b12651's own Vulkan build (x86-64, natively through
-// gx/test/vk/relay.mjs on SwiftShader) ran Ollama's qwen3:0.6b (Q4_K_M) and
+// graphics/test/vk/relay.mjs on SwiftShader) ran Ollama's qwen3:0.6b (Q4_K_M) and
 // qwen3.5:0.8b (Q8_0) with every layer on kwvk, no pipeline refused and no
 // op on the CPU but the token embeddings' lookup (2 graph splits), and sane
 // text (the CPU backend's for its first tokens). MODEL=qwen3 (Qwen3 0.6B, qwen3:0.6b, Q4_K_M, 498 MiB, Apache-2.0)

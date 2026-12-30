@@ -4,7 +4,7 @@
 // as a window on the page's Wayland desktop (wayland.ts; Debian). SDL2 on
 // Wayland (the session's SDL_VIDEODRIVER, kw-wayland.sh) with
 // fixed-function OpenGL through EGL, inside the GL 2.1 compatibility
-// profile that guest GL offers (gx/.agents/gl.md). Started windowed. The
+// profile that guest GL offers (graphics/.agents/gl.md). Started windowed. The
 // mouse looks (SDL's relative mode: wland has relative pointers and pointer
 // locks). About 252 MiB installed, 82 MiB to download, Mesa and LLVM about
 // 188 MiB of that (the image's package lists, 2026-11-22). Its sound

@@ -4,7 +4,7 @@
 // bots, as a window on the page's Wayland desktop (wayland.ts; Debian).
 // SDL2 on Wayland (the session's SDL_VIDEODRIVER, kw-wayland.sh) with
 // ioquake3's OpenGL 1 renderer through EGL, inside the GL 2.1
-// compatibility profile that guest GL offers (gx/.agents/gl.md); with guest GL
+// compatibility profile that guest GL offers (graphics/.agents/gl.md); with guest GL
 // off Mesa draws it in software (llvmpipe). Started windowed at 1024x768
 // (cvars it saves in ~/.openarena). The mouse aims (SDL's relative mode:
 // wland has relative pointers and pointer locks). Online play needs UDP,

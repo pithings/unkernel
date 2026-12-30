@@ -7,7 +7,7 @@
 // The kernel runs in the direct map (virtual = physical = linear address)
 // and the transport offers no VIRTIO_F_ACCESS_PLATFORM, so every address in
 // a ring or a command is an offset into the kernel's memory. The device
-// model (VirtioDeviceModel; gx/js/virtio-gpu.ts) pops descriptor chains, reads the
+// model (VirtioDeviceModel; graphics/js/virtio-gpu.ts) pops descriptor chains, reads the
 // driver's buffers and writes its answers in place, and pushes each chain to
 // the used ring, during the notify import or any time later from this
 // thread (the response path is asynchronous: complete() may run from a

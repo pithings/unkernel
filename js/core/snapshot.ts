@@ -52,7 +52,7 @@ export interface DeviceSnapshots {
 	network?: { mac: number[] } | null;
 	/**
 	 * virtio-gpu (kwvirtio): the transport's state. A snapshot is refused
-	 * while the device holds resources or commands (gx/js/virtio-gpu.ts), so the
+	 * while the device holds resources or commands (graphics/js/virtio-gpu.ts), so the
 	 * model itself has nothing to keep.
 	 */
 	gpu?: { transport: VirtioTransportSnapshot[] } | null;

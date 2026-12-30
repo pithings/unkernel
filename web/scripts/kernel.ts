@@ -45,11 +45,11 @@
 // with the same initramfs, command line and data disk template
 // (js/core/kpatch.ts); without the section there is no SMP bundle.
 //
-// The graphics layer's artifacts (gx/artifacts.ts says which files, where a
+// The graphics layer's artifacts (graphics/artifacts.ts says which files, where a
 // build leaves them, and which variable gives the page others):
 //
 // The guest GL renderer (createKernel({ gl }), the page's GL option):
-// virgl.mjs and virgl.wasm (gx/gl/wasm/build.sh), optional. KW_GL=<dir> gives
+// virgl.mjs and virgl.wasm (graphics/gl/wasm/build.sh), optional. KW_GL=<dir> gives
 // them (KW_GL=0: none); else a local build's vendor/build/gl-wasm/ with a
 // local kernel, or the release's (page.json's gl) on the mirror.
 // Without them the page offers no GL. The dev server serves them at
@@ -58,7 +58,7 @@
 // virgl.mjs finds virgl.wasm next to itself.
 //
 // The guest Vulkan renderer's SPIR-V to WGSL translator (createKernel({ vk }),
-// the page's Vulkan option): kwvk-naga.wasm (gx/vk/naga/build.sh), optional,
+// the page's Vulkan option): kwvk-naga.wasm (graphics/vk/naga/build.sh), optional,
 // picked the same way: KW_VK=<dir> (KW_VK=0: none), else a local build's
 // vendor/build/vk/ with a local kernel, else the release's (page.json's vk)
 // on the mirror. Without it the page offers no Vulkan. The dev server serves it at
@@ -111,7 +111,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { GX_ARTIFACTS, gxFileProblem, type GxArtifact, type GxKey } from "../../gx/artifacts.ts";
+import { GX_ARTIFACTS, gxFileProblem, type GxArtifact, type GxKey } from "../../graphics/artifacts.ts";
 import { smpKernelFromBundle, withoutSmpPatch } from "../../js/core/kpatch.ts";
 
 const REPO = "pithings/unkernel";
