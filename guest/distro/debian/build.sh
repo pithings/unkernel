@@ -49,9 +49,6 @@
 #   /usr/lib/kw/xwayland-satellite  rootless Xwayland for wland (Fedora's
 #                             build, pinned in pins.sh), which the relay
 #                             starts for the first X client
-#   /usr/lib/kw/x86_64/, i386/  the graphics layer's libraries for x86
-#                             programs on the x86 front end
-#                             (gx/guest/build.sh)
 #   user                      the default user of the console and kwtty
 #                             sessions (uid 1000, bash, /home/user with
 #                             /etc/skel's files and the README), in sudo,
@@ -238,9 +235,6 @@ chmod 755 "$stage/usr/lib/kw/wlandr"
 fetch_verified "$XWS_URL" "$dl/$XWS_RPM" "$XWS_SHA256"
 python3 -I "$here/tools/rpmfile.py" "$dl/$XWS_RPM" ./usr/bin/xwayland-satellite > "$stage/usr/lib/kw/xwayland-satellite"
 chmod 755 "$stage/usr/lib/kw/xwayland-satellite"
-# The graphics layer's libraries for x86 programs (gx/guest/build.sh;
-# KW_VK=0 leaves them out).
-install_gx x86 "$distro_out/debian-gx" "$stage"
 
 # --- in the image: apt's source cache, the baked packages ----------------------------
 # The packages the image comes with, on top of the tarball's (with their

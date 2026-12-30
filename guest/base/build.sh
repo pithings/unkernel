@@ -52,7 +52,7 @@
 set -euo pipefail
 
 . "$(dirname "$0")/../lib/env.sh"     # root, zig, dl, base_out, cc_guest, fetch_verified, need_zig
-. "$guest/lib/stage.sh"               # install_tree, install_gx
+. "$guest/lib/stage.sh"               # install_tree
 . "$guest/base/pins.sh"               # BUSYBOX_STATIC_*
 need_zig
 umask 022
@@ -115,7 +115,8 @@ mkdir -p "$layer"/{data,etc/profile.d,usr/bin,usr/sbin,usr/lib/kw}
 # lists them ($out/gx/kwbox, gx/guest/build.sh). binfmt_misc cannot pass a
 # TOOL, so kwwasi has a link of its own (relative: the layer is at / in a
 # distro's root).
-install_gx layer "$out/gx" "$layer"
+"$root/gx/guest/build.sh" "$out/gx"
+cp -RP "$out/gx/root/." "$layer/"
 tools=(kwvsock kwshm kwtty kw9p kwwasi kwcmd kwhotplug)
 obj="$out/kwbox-obj"
 objs=()

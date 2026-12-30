@@ -10,9 +10,6 @@
 #   install_tree SRC DEST    the files of the mirror tree SRC (initramfs/,
 #                            rootfs/) into DEST at the same paths
 #                            (tools/install-tree.sh)
-#   install_gx FLAVOUR OUT DEST
-#                            the graphics layer's files (gx/guest/build.sh
-#                            FLAVOUR, staged in OUT) into DEST
 #   install_common DEST      what every distro image has and the base's kw
 #                            layer (RAM-resident) leaves out: the game and
 #                            display self-test, /usr/bin/glimmer
@@ -49,12 +46,6 @@ distro_unpack() {
 	tar -xzf "${!t}" -C "$stage" --no-same-owner
 	chmod -R u+rwX "$stage"
 	echo "$name" > "$stage/usr/lib/kw-distro"
-}
-
-# install_gx FLAVOUR OUT DEST: directories DEST has keep their modes.
-install_gx() {
-	"$root/gx/guest/build.sh" "$1" "$2"
-	cp -RP "$2/root/." "$3/"
 }
 
 # install_common DEST

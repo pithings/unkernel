@@ -12,7 +12,7 @@
 #                               kw_icd.json pointing at the absolute path there
 #   gx/vk/icd/build.sh x86_64   x86-64 glibc, for x86-64 programs on the
 #                               kernel's x86 front end with an amd64 loader
-#                               (the Debian image's /usr/lib/kw/x86_64/):
+#                               (the kw layer's /usr/lib/kw/x86_64/):
 #                               $build/vk/x86_64/libvulkan_kw.so and kw_icd.json
 #                               (library_path /usr/lib/kw/x86_64/libvulkan_kw.so);
 #                               no test programs

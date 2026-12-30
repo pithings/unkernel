@@ -54,7 +54,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   environment variables); `guest/base/build.sh` runs `vk/icd/build.sh`
   (`KW_VK=0` leaves it out; about 110 KB of the layer). kernel/guest.md,
   The kw layer. Debian only (it links glibc); programs need `libvulkan1`.
-  The Debian image also carries the ICD built for x86-64 and i386 glibc
+  The layer also carries the ICD built for x86-64 and i386 glibc
   (`vk/icd/build.sh x86_64` and `i386`, `libvulkan_kw.so` and `kw_icd.json`
   in `/usr/lib/kw/x86_64` and `/usr/lib/kw/i386`, outside the loader's
   search path) for x86 programs on the x86 front end with an amd64 or i386
