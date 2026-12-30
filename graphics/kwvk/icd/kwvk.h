@@ -174,6 +174,7 @@ struct kw_buffer {
 	struct kw_memory *mem;
 	VkDeviceSize offset;
 	struct kw_ranges dirty; /* what submitted work may have written: read back at the next wait (or map) */
+	int local; /* bound to device-only memory (no shadow): set at the bind, read without d->mu */
 	int fresh; /* bound while its memory had no last-sent copy */
 	int linear; /* a linear-tiling image's texels (kw_image.lin): flushed at every submit */
 	struct kw_buffer *next, *prev;

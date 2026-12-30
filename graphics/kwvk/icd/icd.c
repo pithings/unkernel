@@ -1405,6 +1405,7 @@ static API VkResult CALL kw_vkBindBufferMemory(VkDevice dh, VkBuffer bh, VkDevic
 	b->mem = m;
 	b->offset = off;
 	b->fresh = !m->sent;
+	b->local = !m->shadow;
 	if (m->sent && off < m->size) {
 		/* the host buffer starts zeroed: make the diff send what is there */
 		uint64_t size = round4(b->size), room = round4(m->size) - off;
@@ -3277,6 +3278,12 @@ static API VkResult CALL kw_vkResetCommandBuffer(VkCommandBuffer c, VkCommandBuf
 	return VK_SUCCESS;
 }
 
+/* Device-only memory has no guest copy and a destroyed buffer no memory:
+ * nothing to flush or read back. Recording holds no lock, and another thread
+ * may free the memory of a buffer a set names but no shader uses: b->mem is
+ * not followed here. */
+static int buf_tracked(struct kw_buffer *b) { return b && !b->local && !__atomic_load_n(&b->dead, __ATOMIC_ACQUIRE); }
+
 /*
  * The GPU may write [lo, hi) of b (hi past the end: to its end). A range may
  * only be narrower than the buffer where the command says exactly what it
@@ -3285,8 +3292,7 @@ static API VkResult CALL kw_vkResetCommandBuffer(VkCommandBuffer c, VkCommandBuf
 #define KW_WHOLE UINT64_MAX
 static void cb_list_add(struct kw_written **list, size_t *n, size_t *cap, struct kw_buffer *b, uint64_t lo, uint64_t hi)
 {
-	/* device-only or destroyed memory has no live guest copy: nothing to flush or read back */
-	if (!b || __atomic_load_n(&b->dead, __ATOMIC_ACQUIRE) || (b->mem && !b->mem->shadow))
+	if (!buf_tracked(b))
 		return;
 	uint64_t end = (b->size + 3) & ~3ull; /* host buffers are rounded up to 4 */
 	if (hi > end)
@@ -3408,7 +3414,7 @@ static void mark_written(VkCommandBuffer c, int bp)
 			continue;
 		for (size_t k = 0; k < ds->nslots; k++) {
 			const struct kw_dslot *v = &ds->slots[k];
-			if (!v->buf || __atomic_load_n(&v->buf->dead, __ATOMIC_ACQUIRE) || (v->buf->mem && !v->buf->mem->shadow))
+			if (!buf_tracked(v->buf))
 				continue;
 			uint64_t lo, hi;
 			slot_range(v, cb->dyn[bp][s], cb->ndyn[bp][s], &lo, &hi);
