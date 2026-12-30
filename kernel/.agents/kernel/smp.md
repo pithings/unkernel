@@ -233,7 +233,8 @@ busy parent, and forks while another allowed CPU is idle take the idlest
 CPU; 2 keeps every child local, 0 is upstream's). A child the parent does
 not wait for has not run yet when an idle CPU's balance pulls it. Against
 `kw_fork_local=0` (2026-12-08, base shell, a 4-thread host,
-`../test/smp-scale.ts --scale 10`, medians of 5 alternating rounds):
+`../test/smp-scale.ts --scale 10`, one loop per CPU, medians of 5 alternating
+rounds, measured without the idle CPU check):
 fork+exec of `/bin/true` 506 to 423 ms on 2 CPUs and 745 to 608 on 4,
 subshell forks 946 to 789 and 1150 to 826.
 
