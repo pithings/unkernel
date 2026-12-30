@@ -1053,7 +1053,7 @@ test "a64 jit branch: a self-loop runs inside a region as a guest: exact budgets
     // Most passes stay in the region: few entries per 10000 instructions.
     const before = p.m[0].cpu.priv.jit.entries;
     _ = try p.go(guest_loop.regs, 10000);
-    if (p.m[0].cpu.priv.jit.entries - before >= 50) return error.TooManyEntries;
+    try tt.expect(p.m[0].cpu.priv.jit.entries - before < 50);
     // A changed code epoch (a stand-in compiled code reads; `run` reads the
     // real one): every poll stops, and the budget still ends exactly.
     var fake: u64 = p.m[0].cpu.priv.a64.seen_epoch +% 1;
@@ -1173,7 +1173,9 @@ test "a64 jit branch: inlined static TLSDESC calls: budgets, faults, fallback, B
     //   ldr  x1, [x0, #0x10]    (0xf940_0801)
     //   add  x0, x0, #0x10      (0x9100_4000)
     //   blr  x1                 (0xd63f_0020)
+    //   ldr  x4, [x3]           (0xf940_0064)
     //   add  x2, x2, x0         (0x8b00_0042)
+    //   add  x2, x2, x4         (0x8b04_0042)
     //   b    0x10000
     const adrp_x0_40000: u32 = 0x9000_0180; // pc=0x10000 -> page 0x10000 + (0x30 << 12) = 0x40000
     const ldr_x1_x0_10: u32 = 0xf940_0801;
@@ -1181,7 +1183,6 @@ test "a64 jit branch: inlined static TLSDESC calls: budgets, faults, fallback, B
     const add_x2_x2_x0: u32 = 0x8b00_0042;
     const ldr_x0_x0_8: u32 = 0xf940_0400;
     const bti_c: u32 = 0xd503_245f;
-    const caller = [_]u32{ adrp_x0_40000, ldr_x1_x0_10, add_x0_x0_10, encBlr(1), add_x2_x2_x0, encB(0x10014, 0x10000) };
 
     // 1) Plain 2-insn resolver and BTI-prefixed 3-insn resolver at 0x20000;
     //    alternate ("dynamic") resolver at 0x20020 returning 99.
@@ -1190,7 +1191,6 @@ test "a64 jit branch: inlined static TLSDESC calls: budgets, faults, fallback, B
     const ldr_x4_x3: u32 = 0xf940_0064; // ldr x4, [x3]
     const add_x2_x2_x4: u32 = 0x8b04_0042; // add x2, x2, x4
     const caller_hoist = [_]u32{ adrp_x0_40000, ldr_x1_x0_10, add_x0_x0_10, encBlr(1), ldr_x4_x3, add_x2_x2_x0, add_x2_x2_x4, encB(0x1001c, 0x10000) };
-    _ = caller;
     const resolvers = [_]struct { words: []const u32, insns: u64 }{
         .{ .words = &.{ ldr_x0_x0_8, encRet(30), svc, svc, svc, svc, svc, svc, movz(0, 99), encRet(30) }, .insns = 2 },
         .{ .words = &.{ bti_c, ldr_x0_x0_8, encRet(30), svc, svc, svc, svc, svc, movz(0, 99), encRet(30) }, .insns = 3 },
