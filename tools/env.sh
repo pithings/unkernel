@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# Sourced by setup.sh and the kernel/, guest/ (through guest/lib/env.sh) and
-# graphics/ build scripts (bash). Sets:
+# Sourced by setup.sh and the kernel/, base/, distros/ (through
+# distros/lib/env.sh), graphics/ and web/wine/ build scripts (bash). Sets:
 #   root, vendor        repository root and its vendor/ directory
 #   build               where the build outputs go: $KW_BUILD (an absolute
 #                       path), default vendor/build; sources, downloads and
@@ -16,8 +16,8 @@
 #                       x86 front end runs): the kernel tests' x86 builds
 # and provides real_bin, use_real_host_tools, fetch_verified and need_zig.
 #
-# The guest's pins are next to their builders (guest/*/pins.sh,
-# guest/tools/pins.sh), the kernel's and the toolchain's in kernel/build.sh.
+# The guest's pins are next to their builders (base/pins.sh,
+# distros/*/pins.sh), the kernel's and the toolchain's in kernel/build.sh.
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 vendor="$root/vendor"

@@ -38,7 +38,7 @@ const SAT_KOJI = `https://kojipkgs.fedoraproject.org/packages/xwayland-satellite
 const SAT_KOJI_SHA256 = "0ddf1e8d5071d54d3edc407a5d9f855a784625c46b6ba7a74f8062f8ac7cf0ea";
 /** Where satellite lives in the guest, shared by the apps (relative to home). */
 const SAT_DIR = ".local/lib/xwayland-satellite";
-/** The Debian image's own copy (guest/distro/debian/pins.sh), taken first. */
+/** The Debian image's own copy (distros/debian/pins.sh), taken first. */
 const SAT_IMAGE = "/usr/lib/kw/xwayland-satellite";
 
 /** What an app that runs XWL_SH (not XWL_ROOTFUL) puts in its `downloads`: satellite's RPM. */

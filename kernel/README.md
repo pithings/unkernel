@@ -3,8 +3,8 @@
 Linux 7.4 built as one wasm module (`arch/wasm`, grown from Joel Severin's
 linux-wasm port), with the kwemu aarch64 CPU (`src/`, contract in
 `include/kw_emu.h`) linked in to run unmodified aarch64 user space, and the
-bundle that carries it with the base initramfs (the guest side is in the
-top-level `guest/`, its README.md). The overview is the top-level README.md; the
+bundle that carries it with the base initramfs (in the top-level
+`base/`, its README.md; the distro images are in `distros/`). The overview is the top-level README.md; the
 reference for changing anything here is in `.agents/` (start at
 [.agents/kernel.md](../.agents/kernel.md)).
 
@@ -28,8 +28,8 @@ build` and `kernel/build.sh all`. Steps, each on its own:
 | `smp` | the SMP kernel in `vendor/build/kernel-smp`, then the bundle with its patch |
 | `lower` | `vmlinux32.wasm`, the 32-bit-memory build every host runs |
 | `datadisk` | `vendor/build/disk/kwdata.kwsparse.gz`, the data disk template |
-| `base` | the base initramfs `vendor/build/initramfs/base.cpio` and `base-test.cpio` (`guest/build.sh base`) and the bundle `vendor/build/bundle/unkernel.wasm` (kernel, base initramfs, command line, template, SMP patch), also copied to `web/kernel/`; `KW_BASE_OUT=dir` writes all three to dir and copies nothing |
-| `distro [NAME...]` | the distro images `vendor/build/distro/NAME.{erofs,ext4}`, their ids `NAME.id` and the index `distros.json` (`guest/build.sh distro`) |
+| `base` | the base initramfs `vendor/build/initramfs/base.cpio` and `base-test.cpio` (`base/build.sh`) and the bundle `vendor/build/bundle/unkernel.wasm` (kernel, base initramfs, command line, template, SMP patch), also copied to `web/kernel/`; `KW_BASE_OUT=dir` writes all three to dir and copies nothing |
+| `distro [NAME...]` | the distro images `vendor/build/distro/NAME.{erofs,ext4}`, their ids `NAME.id` and the index `distros.json` (`distros/build.sh distro`) |
 | `all` | all of the above |
 | `stats` | `vendor/build/bundle/unkernel-stats.wasm`, kwemu with exit counters (`--stats`; not in `all`) |
 
@@ -38,7 +38,7 @@ build` and `kernel/build.sh all`. Steps, each on its own:
 images. `KSRC`, `KOUT`, `KOUT_SMP` and `KW_BUILD` build another tree or into
 another output root; the header of `build.sh` lists every variable.
 Downloads are pinned (`build.sh`, the repository's `tools/env.sh`,
-`guest/**/pins.sh`, `graphics/**/pins.sh`).
+`base/pins.sh`, `distros/**/pins.sh`, `graphics/**/pins.sh`).
 
 ## Run
 

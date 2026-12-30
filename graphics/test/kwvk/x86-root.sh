@@ -14,7 +14,7 @@
 #
 # --wayland: for x86-game-check.mjs --wayland: the Wayland client libraries
 # SDL 2 loads (libwayland-client, -cursor, -egl, libxkbcommon) and wland's
-# relay, the pinned static aarch64 wlandr of guest/distro/debian/pins.sh, at
+# relay, the pinned static aarch64 wlandr of distros/debian/pins.sh, at
 # /usr/lib/kw/wlandr (run by the base shell, outside the chroot).
 # Default OUT: $KW_BUILD/vk/x86-root.ext4. Needs curl, xz, ar, mkfs.ext4
 # and zig (tools/env.sh); downloads about 20 MB from deb.debian.org.
@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
 C
 "$zig" cc -target x86_64-linux-musl -static -Os -s -o "$r/usr/bin/runas" "$work/runas.c"
 if [ $wayland = 1 ]; then
-	. "$root/guest/distro/debian/pins.sh"
+	. "$root/distros/debian/pins.sh"
 	fetch_verified "$WLANDR_URL" "$vendor/downloads/$WLANDR_TARBALL" "$WLANDR_SHA256"
 	tar -xzf "$vendor/downloads/$WLANDR_TARBALL" -O wlandr >"$r/usr/lib/kw/wlandr"
 	chmod 755 "$r/usr/lib/kw/wlandr"

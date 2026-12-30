@@ -2,7 +2,7 @@
 
 The data disk, the overlay root on it, safe mode, image updates and
 cut-off apk runs: what they do and what a change must preserve. The base
-initramfs (`guest/base/`) implements them. The template is built by
+initramfs (`base/`) implements them. The template is built by
 `kernel/build.sh datadisk` (kernel/guest.md), the block device is kwblk
 (kernel/devices.md), the host side `js/core/block.ts` (js.md, Disks).
 
@@ -16,7 +16,7 @@ template if missing).
 
 ## The overlay root
 
-- The base's `/init` (`guest/base/initramfs/init`, its header has the
+- The base's `/init` (`base/initramfs/init`, its header has the
   sequence) mounts the data disk (ext4 labelled `kwdata`, found by its
   label, never by device name) at `/data` with `noatime,commit=1`,
   `discard` if the device has it, and 1 s dirty expiry; then the distro

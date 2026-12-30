@@ -13,7 +13,7 @@
 //   1  the page offers capture (KW.config.mic) and the guest has
 //      /dev/snd/pcmC0D0c, and nothing asked for the microphone at boot
 //      (no "[audio in]" line before the first recording)
-//   2  kwrec (guest/src/test/kwrec.c: ALSA hw:0,0 with the raw ioctls, as
+//   2  kwrec (base/src/test/kwrec.c: ALSA hw:0,0 with the raw ioctls, as
 //      arecord) records 2 s at 48 kHz S16_LE mono; after the silence until
 //      the microphone runs, the samples are the tone: its frequency from
 //      the zero crossings within 5% of 440 Hz, its RMS level above 1000

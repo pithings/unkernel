@@ -12,9 +12,9 @@ kernel is `include/kw_emu.h` (ABI 10).
 The kernel bundle (`unkernel.wasm`) carries a small base initramfs that
 boots a distro image (Alpine or Debian, read-only erofs, attached as a disk)
 under an overlay root, or the base shell without one. README.md is the overview,
-kernel/README.md maps the kernel directory and its build steps, and
-guest/README.md the guest side (base initramfs, distro images, guest
-programs). Guest graphics (GL, Vulkan, VA-API, virtio-gpu) is in `graphics/`:
+kernel/README.md maps the kernel directory and its build steps,
+base/README.md what the bundle carries (base initramfs, guest programs) and
+distros/README.md the distro images. Guest graphics (GL, Vulkan, VA-API, virtio-gpu) is in `graphics/`:
 `virgl/`, `kwvk/` and `kwva/` per API, `js/` the host side in the SDK, `guest/` what
 the base carries of it, `test/`, and `artifacts.ts`, the files its builds give
 the package and the page. `tools/` has the build scripts' shared helpers.
@@ -81,8 +81,8 @@ These cut across areas; each area file lists its own invariants.
 - **wasm-ld**: commit in `vendor/src/llvm22`, run `kernel/build.sh
   toolchain`, and re-export (toolchain.md).
 - **Guest image**: `kernel/build.sh base` (the base initramfs and the
-  bundle) or `kernel/build.sh distro [NAME]` (the images and
-  `distros.json`); guest/README.md. The base also takes in `graphics/guest`.
+  bundle; base/README.md) or `kernel/build.sh distro [NAME]` (the images and
+  `distros.json`; distros/README.md). The base also takes in `graphics/guest`.
 - **Page**: kernel and guest changes reach the deployed page with the next
   release (`.github/workflows/release.yml`, which the maintainer runs
   by hand; web.md).

@@ -141,7 +141,7 @@ check() {
 	for t in mke2fs debugfs e2fsck; do
 		tool "$t" "e2fsprogs >= 1.43" && note "$t" ok
 	done
-	# patch applies erofs-utils' patches (guest/tools/erofs-utils.sh); perl runs
+	# patch applies erofs-utils' patches (distros/tools/erofs-utils.sh); perl runs
 	# in the kernel build.
 	for t in patch perl; do
 		tool "$t" && note "$t" ok

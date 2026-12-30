@@ -49,7 +49,7 @@ const distroDir = path.resolve(process.env.UNKERNEL_TEST_DISTRO_DIR ?? fileURLTo
 const debian = path.join(distroDir, "debian.erofs");
 const noDebian = !existsSync(debian) && `no ${debian} (kernel/build.sh distro debian)`;
 
-/** Debian's prompt (guest/distro: the "⇒" of the shared prompt). */
+/** Debian's prompt (distros: the "⇒" of the shared prompt). */
 const PROMPT = /⇒/;
 /** Little enough that the guest runs out within seconds. */
 const MEMORY_MIB = 192;

@@ -231,5 +231,5 @@ async function attachTarget(target, name, { shots } = {}) {
 	return page;
 }
 
-/** The prompt is "~ ⇒ " (each distro's rootfs/etc/profile.d/kw-prompt.sh under guest/distro/), or a plain one ending in :~# or :~$. */
+/** The prompt is "~ ⇒ " (each distro's rootfs/etc/profile.d/kw-prompt.sh under distros/), or a plain one ending in :~# or :~$. */
 export const PROMPT = /(:~[#$]|⇒)\s*$/m;

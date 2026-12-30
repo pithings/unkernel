@@ -14,7 +14,7 @@ recompiles. Not yet run on the aarch64 guest (Alpine has qemu-system-i386
 and qemu-ui-curses 11.0.3 for aarch64).
 
 WASI programs on the host's engine (prototype; js.md, WASI programs):
-`guest/src/kwwasi.c` is a binfmt_misc
+`base/src/kwwasi.c` is a binfmt_misc
 interpreter for `\0asm\1\0\0\0` that sends argv, environment, the preopen
 and the module's identity over vsock port 1021 (the module only when the
 host has not compiled it for that identity) and then does the program's

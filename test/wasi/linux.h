@@ -5,7 +5,7 @@
  * "linux_v0"): system calls, for a wasm32-wasi program whose host
  * is a Linux kernel. Numbers, flags, structs and errnos are those of Linux's
  * 64-bit generic ABI (arm64's), not wasi-libc's; errors are negative.
- * Which calls there are, and why not others, is in guest/src/kwwasi.c.
+ * Which calls there are, and why not others, is in base/src/kwwasi.c.
  *
  * Processes and signals are a module of their own, posix.h, and file
  * modes and owners are of the same one, which needs no Linux. A program may

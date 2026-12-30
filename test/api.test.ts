@@ -50,7 +50,7 @@ const KERNEL_TROUBLE = "WARNING|BUG|INFO: rcu| stall|not watching|blocked for mo
 /** The kernel under test compiled once by the test (a Module skips the SMP patch, so this applies it for UNKERNEL_TEST_CPUS > 1). */
 const compileTestKernel = () => sdk.loadKernelModule(readFileSync(kernelFile), { smp: (testCpus ?? 1) > 1 });
 
-/** The shell prompts: the base shell's (guest/base/initramfs/etc/profile), Alpine's (guest/distro/alpine/rootfs). */
+/** The shell prompts: the base shell's (base/initramfs/etc/profile), Alpine's (distros/alpine/rootfs). */
 const PROMPT = /base\x1b\[0m \S* # |⇒/;
 /**
  * A shell command that prints nproc once the guest has `n` CPUs online (at most 10 s): an SMP kernel
@@ -66,7 +66,7 @@ const distroDir = path.resolve(process.env.UNKERNEL_TEST_DISTRO_DIR ?? fileURLTo
 const alpine = (kernelBytes.includes("cannot find valid erofs superblock") ? ["erofs", "ext4"] : ["ext4", "erofs"])
 	.map((f) => path.join(distroDir, `alpine.${f}`)).find((f) => existsSync(f));
 const noAlpine = !alpine && `no ${path.join(distroDir, "alpine.erofs")} (kernel/build.sh distro alpine)`;
-/** mkfs.erofs for the erofs compression test: the pinned build the distro images use (guest/tools/erofs-utils.sh). */
+/** mkfs.erofs for the erofs compression test: the pinned build the distro images use (distros/tools/erofs-utils.sh). */
 const mkfsErofs = process.env.UNKERNEL_MKFS_EROFS ?? fileURLToPath(new URL("../vendor/toolchain/erofs-utils/bin/mkfs.erofs", import.meta.url));
 const kernelModule = await WebAssembly.compile(kernelBytes);
 const kernelImports = WebAssembly.Module.imports(kernelModule);
@@ -78,7 +78,7 @@ const kernelHasShm = kernelImports.some((i) => i.name === "wasm_driver_shm_init"
 const kernelHasJit = kernelImports.some((i) => i.name === "kw_host_jit_caps");
 /** Does the bundle carry the SMP kernel (its patch; kernel.md, Two kernels)? */
 const hasSmpPatch = WebAssembly.Module.customSections(kernelModule, "unkernel.kernel.smp.kwpatch").length > 0;
-/** The capture tests' guest programs (guest/src/test/kwrec.c, kwcap.c), or a reason to skip them: a release bundle (KW_RELEASE=1, the release's package test) has them only in base-test.cpio. */
+/** The capture tests' guest programs (base/src/test/kwrec.c, kwcap.c), or a reason to skip them: a release bundle (KW_RELEASE=1, the release's package test) has them only in base-test.cpio. */
 const bundleInitrd = Buffer.from(bundledBoot(kernelModule).initrd ?? []);
 const noCaptureTools = !(bundleInitrd.includes("usr/bin/kwrec") && bundleInitrd.includes("usr/bin/kwcap")) && "the bundle's initramfs has no kwrec and kwcap (a release build)";
 
@@ -317,7 +317,7 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 			return why;
 		};
 		const k = "[    1.000000] Run /init as init process\r\n";
-		// guest/base/initramfs/etc/profile and guest/distro/*/rootfs/etc/profile.d/kw-prompt.sh, as ash prints them.
+		// base/initramfs/etc/profile and distros/*/rootfs/etc/profile.d/kw-prompt.sh, as ash prints them.
 		assert.equal(first(k, "\x1b[33mbase\x1b[0m / # "), "shell prompt");
 		assert.equal(first(k, "\x1b[36m~ \x1b[35m⇒\x1b[0m "), "shell prompt");
 		assert.equal(first(k, "\x1b[36m~ \x1b[35m⇒", "\x1b[0m "), "shell prompt", "a prompt split across writes");
@@ -802,7 +802,7 @@ console.log(r.stdout + r.stderr);
 		await vm.stop();
 	});
 
-	// Capture (kwsnd's capture substream, sound.ts SoundSource): kwrec (guest/src/test/kwrec.c) reads hw:0,0 with
+	// Capture (kwsnd's capture substream, sound.ts SoundSource): kwrec (base/src/test/kwrec.c) reads hw:0,0 with
 	// ALSA's ioctls as arecord does, and dd reads /dev/dsp (OSS: 8 kHz U8 mono); od prints what they got.
 	/** The test signal: sample k of a stream, as S16 (never 0, so the leading silence is told apart). */
 	const capSample = (k: number) => ((k * 7919) % 60000) - 30000 || 1;
@@ -925,7 +925,7 @@ console.log(r.stdout + r.stderr);
 		assert.ok(producer, "onRing got the ring");
 	});
 
-	// The camera (kwcam, camera.ts): kwcap (guest/src/test/kwcap.c) streams /dev/video0 with V4L2's ioctls (MMAP, as
+	// The camera (kwcam, camera.ts): kwcap (base/src/test/kwcap.c) streams /dev/video0 with V4L2's ioctls (MMAP, as
 	// v4l2-ctl --stream-mmap) and prints each frame's sequence number, FNV-1a hash and timestamp.
 	const fnv1a = (b: Uint8Array) => {
 		let h = 2166136261;
@@ -1247,7 +1247,7 @@ console.log(r.stdout + r.stderr);
 	// lz4 decompresses a cluster into its output pages as one buffer, which erofs maps with vm_map_ram(); the flat
 	// vmalloc (kernel.md, Memory model) cannot map scattered pages, so erofs bounces them through a contiguous buffer.
 	test("erofs: lz4 and lz4hc images, also with big physical clusters, read back what mkfs.erofs packed",
-		{ skip: !existsSync(mkfsErofs) && `no ${mkfsErofs} (guest/tools/erofs-utils.sh)` }, async (t) => {
+		{ skip: !existsSync(mkfsErofs) && `no ${mkfsErofs} (distros/tools/erofs-utils.sh)` }, async (t) => {
 		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-api-erofs-"));
 		t.after(() => rmSync(dir, { recursive: true, force: true }));
 		const src = path.join(dir, "src");
@@ -1425,7 +1425,7 @@ console.log(r.stdout + r.stderr);
 		await vm.stop();
 	});
 
-	/** FNV-1a 32, as guest/src/kwshm.c prints it. */
+	/** FNV-1a 32, as base/src/kwshm.c prints it. */
 	const fnv32 = (b: Uint8Array) => {
 		let h = 2166136261;
 		for (let i = 0; i < b.length; i++) h = Math.imul(h ^ b[i]!, 16777619);
@@ -1934,7 +1934,7 @@ console.log(r.stdout + r.stderr);
 		assert.equal(await k2.closed, "released");
 	});
 
-	// Host file systems (js/core/9p.ts, mounts.ts; guest/src/kw9p.c): 9p over vsock, mounted through kwtty.
+	// Host file systems (js/core/9p.ts, mounts.ts; base/src/kw9p.c): 9p over vsock, mounted through kwtty.
 	for (const { worker, name } of MODES) describe(`host file systems over 9p, one kernel (${name})`,
 		{ concurrency: 1, skip: (!kernelHasVsock && "the kernel under test has no kwvsock") || (!kernelHas9p && "the kernel under test has no 9p") }, () => {
 		let reads = 0, bigReads = 0, closes = 0;
@@ -2172,7 +2172,7 @@ console.log(r.stdout + r.stderr);
 		return { st, waitFor, done };
 	};
 
-	// kwtty (guest/src/kwtty.c, js/core/tty.ts): terminal sessions over vsock, each with its own pty.
+	// kwtty (base/src/kwtty.c, js/core/tty.ts): terminal sessions over vsock, each with its own pty.
 	for (const { worker, name } of MODES) describe(`terminal sessions over vsock (kwtty), one kernel (${name})`,
 		{ concurrency: 1, skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, () => {
 		const k = sharedKernel(() => ({ worker, log: () => {} })); // vsock is on by default
@@ -2693,7 +2693,7 @@ console.log(r.stdout + r.stderr);
 		});
 	});
 
-	// Host commands (js/core/commands.ts; guest/src/kwcmd.c): guest processes that run functions of the host.
+	// Host commands (js/core/commands.ts; base/src/kwcmd.c): guest processes that run functions of the host.
 	for (const { worker, name } of MODES) describe(`host commands (kwcmd), one kernel (${name})`,
 		{ concurrency: 1, skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, () => {
 		const seen: Array<Record<string, unknown> | string> = [];
@@ -2800,7 +2800,7 @@ console.log(r.stdout + r.stderr);
 			(e: Error) => e instanceof sdk.CommandError && e.code === "ENODEV");
 	});
 
-	// Every snapshot parks the guest's tasks, which ends a vsock connect() with EINTR (guest/src/kwconnect.h).
+	// Every snapshot parks the guest's tasks, which ends a vsock connect() with EINTR (base/src/kwconnect.h).
 	describe("a guest tool parked while it connects to the host connects again, one kernel", { concurrency: 1, skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, () => {
 		let calls = 0;
 		const k = sharedKernel(() => ({ log: () => {}, commands: { hello: () => { calls++; return "hi\n"; } } }));
@@ -2864,7 +2864,7 @@ console.log(r.stdout + r.stderr);
 		});
 	});
 
-	// A distro root (guest/distro/alpine, the kw layer of guest/base/rootfs on top): what only a full userland has.
+	// A distro root (distros/alpine, the kw layer of base/rootfs on top): what only a full userland has.
 	describe("Alpine, one kernel", { concurrency: 1, skip: noAlpine || (!kernelHasVsock && "the kernel under test has no kwvsock") }, () => {
 		const alpLog: string[] = [];
 		const alp = sharedKernel(() => ({ distro: alpine!, log: (m) => alpLog.push(m), commands: { whoru: (c) => `uid ${c.uid}\n` } }));

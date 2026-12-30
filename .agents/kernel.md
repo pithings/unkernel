@@ -712,7 +712,7 @@ the quick loop and never builds SMP.
 - **Overrides**: `KSRC` (the tree), `KOUT`, `KOUT_SMP`, and `KW_BUILD` (the
   output root, default `vendor/build`: kernels, kwemu-smp and kwemu-stats,
   initramfs, the data disk template, bundle, distro images; the toolchain's
-  `vendor/build/lld22` stays; `KW_BASE_OUT` and `KW_DISTRO_OUT` move the base and the distro images, guest/README.md).
+  `vendor/build/lld22` stays; `KW_BASE_OUT` and `KW_DISTRO_OUT` move the base and the distro images, distros/README.md).
   The CLI, `pnpm build` and the tests read `vendor/build`, so pass them
   paths (`--kernel`, `--distro`, `UNKERNEL_TEST_KERNEL`,
   `UNKERNEL_TEST_DISTRO_DIR`). `KWEMU=path` takes a prebuilt

@@ -830,7 +830,7 @@ export function start(): void {
 	const KSTAMP_RE = /^\[ *\d+\.\d+\] */;
 	// The base's check of the root with the data disk's changes failed, so this boot
 	// runs the plain image (safe mode), or it found no distro to boot and started its
-	// base shell (guest/base/initramfs/init).
+	// base shell (base/initramfs/init).
 	let userTail = "", safeSeen = false, baseSeen = false;
 	const plain = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "").trim();
 	function watchUser(t: string) {
@@ -1506,7 +1506,7 @@ export function start(): void {
 		ui.check("distro", "Distro", cfg.distroWhy ? "warn" : "pass", distro.name, `${cfg.distroWhy ? `${cfg.distroWhy}; ` : ""}${distro.url}: ${info.fs}, ${fmtMiB(info.size)}, label ${info.label}, uuid ${info.uuid}; read-only /dev/wda, read with Range requests as the guest needs it`);
 		ui.hostLog(`[host] distro: ${distro.url} (${info.fs}, ${info.size} bytes, uuid ${info.uuid})${ms != null ? ` opened in ${fmtS(ms)}` : ""}`);
 	}
-	/** Once user space runs: /run/kw-base (guest/base/initramfs/init) says which image booted and where its changes go. */
+	/** Once user space runs: /run/kw-base (base/initramfs/init) says which image booted and where its changes go. */
 	async function showBase(vm: KernelHandle) {
 		try {
 			// Shell builtins only: a program (cat) would be read from the distro image, over HTTP.

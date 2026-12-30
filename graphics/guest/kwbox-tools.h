@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 /*
- * The tools the graphics layer adds to kwbox (guest/src/kwbox.c), for its
+ * The tools the graphics layer adds to kwbox (base/src/kwbox.c), for its
  * build to include (-include) and link with the objects that
  * graphics/guest/build.sh compiles: T(NAME, PROG, MAIN) per tool, for
  * `kwbox NAME`, run as PROG by the function MAIN.

@@ -109,7 +109,7 @@ const TOP_ROW = `(() => {
 })()`;
 // Keyboard focus is in the console's textarea (so the on-screen keyboard is up).
 const TERM_FOCUSED = "document.activeElement?.tagName === 'TEXTAREA' && document.getElementById('term').contains(document.activeElement)";
-// The prompt is "~ ⇒ " on every distro (guest/distro/*/rootfs/etc/profile.d/kw-prompt.sh).
+// The prompt is "~ ⇒ " on every distro (distros/*/rootfs/etc/profile.d/kw-prompt.sh).
 const PROMPT = "/⇒\\s*$/m";
 // System's window is shown (sysapps.ts: its element #system has class open while it is).
 const SYSTEM_OPEN = "document.getElementById('system')?.classList.contains('open')";

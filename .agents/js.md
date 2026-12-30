@@ -405,7 +405,7 @@ parts that are easy to get wrong.
   works (Node, a cross-origin isolated page) and the import reads it
   there. The CLI's `--sound-in-wav FILE` and `--sound-in` (a 440 Hz
   tone) are the test hooks; `test/api.test.ts` records a known signal
-  with kwrec (`guest/src/test/kwrec.c`, ALSA's ioctls) and `/dev/dsp`:
+  with kwrec (`base/src/test/kwrec.c`, ALSA's ioctls) and `/dev/dsp`:
   sample for sample from a `read()` source inline; in worker mode (shared
   and messages) and from a producer on its own clock (`onRing`) as
   stretches of the signal in order (under the test's load the owner's
@@ -443,7 +443,7 @@ parts that are easy to get wrong.
   to encoder); a stream's start or stop forgets them. No va option, YUYV or
   I420, or a camera that is `true`: no ids, nothing kept. The CLI's `--camera` (`patternSource()`: scrolling bars and the
   frame number; `--camera=h264` also H.264, below) is the test hook; `test/api.test.ts` streams it with kwcap
-  (`guest/src/test/kwcap.c`, V4L2 MMAP and read()) in YUYV, NV12 and I420,
+  (`base/src/test/kwcap.c`, V4L2 MMAP and read()) in YUYV, NV12 and I420,
   inline and in worker mode (shared and messages): every frame is one the
   source made, bit for bit (inline in order, one each; in a worker the
   owner's clock may give one twice or skip one), at no more than the
@@ -1056,7 +1056,7 @@ parts that are easy to get wrong.
 ## WASI programs (prototype; `js/core/wasi-exec.ts`, `wasi-program.ts`)
 
 - The guest's executable wasm32-wasi files run on the host's engine:
-  binfmt_misc hands them to kwwasi (`guest/src/kwwasi.c`, whose top
+  binfmt_misc hands them to kwwasi (`base/src/kwwasi.c`, whose top
   describes the protocol; a change goes in kwwasi.c and both files), which
   connects to vsock port 1021, sends argv, environment, the preopen and
   the module's identity (the module itself only when asked), and then does
@@ -1593,7 +1593,7 @@ parts that are easy to get wrong.
 - Do not feed a throughput test from busybox `head -c`: it copies a byte
   at a time (~22 MiB/s by itself).
 - Test: `test/api.test.ts` (inline and worker) with
-  `guest/src/kwvsock.c`; `VsockDevice.refuse` is the hook that refuses
+  `base/src/kwvsock.c`; `VsockDevice.refuse` is the hook that refuses
   guest sends to exercise the kernel's retry path. Skipped when the kernel
   under test has no `wasm_driver_vsock_init` import;
   `UNKERNEL_TEST_KERNEL=path` runs the file against another bundle.
@@ -1702,7 +1702,7 @@ parts that are easy to get wrong.
 
 ## Programs on a pty or on pipes (`js/core/tty.ts`)
 
-- The host client of kwtty (`guest/src/kwtty.c`, `/usr/bin/kwbox tty
+- The host client of kwtty (`base/src/kwtty.c`, `/usr/bin/kwbox tty
   serve`, respawned by inittab), which gives each connection its own pty
   and runs a user's login shell, or a program, on it, or with PIPES runs it
   on stdin, stdout and stderr pipes. On a pty the API follows zigpty /
@@ -1728,7 +1728,7 @@ parts that are easy to get wrong.
   only that; a guest that gets no USER (a host from before it) runs root's
   session, as before. The SDK's own programs run as root (`guestRun()`:
   `kwbox 9p`, umount, `kwbox cmd sync`, which links into `/run/kw/bin`), so do
-  `guest/tools/vm-run.ts`'s build steps. The console is not a kwtty session:
+  `distros/tools/vm-run.ts`'s build steps. The console is not a kwtty session:
   its user is `kw.user=` on the command line (the CLI's `--user`).
 - Connections into the guest (CONNECT, OPENED feature bit 1
   `TTY_FEATURE_CONNECT`): `vm.connect(port, { timeout, signal, ttyPort })`
@@ -1834,7 +1834,7 @@ parts that are easy to get wrong.
   work. An unknown name fails Tattach with ENOENT, and so does a later
   Tattach on a bound connection that names another export. One backend
   mounted at two paths is two exports with a connection each. The guest's `kwbox 9p NAME DIR [ro]`
-  (`guest/src/kw9p.c`) makes DIR (`mkdir -p`), refuses one that is
+  (`base/src/kw9p.c`) makes DIR (`mkdir -p`), refuses one that is
   already a mount point (EBUSY), connects to CID 2 and mounts 9p with
   `trans=fd` on the socket, source `kw9p:NAME`, and fixed options
   `cache=readahead,metatimeout=1000,noxattr,access=client,msize=131072`.
@@ -2043,7 +2043,7 @@ parts that are easy to get wrong.
 - Test: `test/api.test.ts` (inline and worker; "shm in worker mode" for
   each read path: SMP in place, the ring, messages on UP and SMP, with a
   release while views are held and a snapshot and restore) with
-  `guest/src/kwshm.c`. Skipped when the kernel has no kwshm.
+  `base/src/kwshm.c`. Skipped when the kernel has no kwshm.
 
 ## Serial ports (`js/core/serial.ts`, `js/web/serial.ts`)
 
@@ -2583,13 +2583,13 @@ parts that are easy to get wrong.
 - The distro image (`js/core/distro.ts`; `createKernel({ distro })`, the
   CLI's `--distro`): an erofs or ext4 file system labelled kwroot that the
   base initramfs of the bundle (`unkernel.wasm`) mounts under the root
-  overlay (contract: guest/README.md, kernel/guest.md). It is attached as
+  overlay (contract: distros/README.md, kernel/guest.md). It is attached as
   /dev/wda, before `disks`, whose indices (DiskState, `onDiskError`,
   `detachDisk()`) stay those of `disks`. A path or URL becomes a spec
   through `Platform.distroSpec`: Node a read-only `file` (or `http`),
   browsers a read-only `http` spec, read in 256 KiB chunks with no
   IndexedDB copy, after the prefetch its distro header asks for (written by
-  guest/lib/image.sh: Alpine's whole image; Debian's first 3 MiB, its
+  distros/lib/image.sh: Alpine's whole image; Debian's first 3 MiB, its
   metadata and the data a boot reads, which the build lays out in front;
   a boot from a URL then makes one lazy request, for the device's last
   block, which is probed at boot; 2026-11-19). Without a header (lazy reads only), Alpine's erofs needed 8
@@ -2606,7 +2606,7 @@ parts that are easy to get wrong.
 - Distro images by name (`js/node/distro-fetch.ts`, `fetchDistro(name,
   opts)` in node.ts, the CLI's `--distro NAME`): in a source checkout
   (the package root has `kernel/build.sh`) `vendor/build/distro/NAME.erofs`
-  (or `.ext4`), never a download; otherwise `distros.json` (guest/README.md)
+  (or `.ext4`), never a download; otherwise `distros.json` (distros/README.md)
   and `NAME.erofs` from the GitHub release `v<package.json version>`
   (`UNKERNEL_RELEASE_URL`: another release directory), into
   `$UNKERNEL_CACHE_DIR`, else `$XDG_CACHE_HOME/unkernel` or

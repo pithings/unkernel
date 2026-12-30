@@ -512,7 +512,7 @@ image), plus `/usr/lib/kw-distro` (a name of `[a-z0-9]+`) for its changes
 to be kept on a data disk, and optionally an account `user` with `sudo`
 without a password (programs run as root without it, and the SDK logs a
 warning). The build of the
-released images (`guest/build.sh distro`, [guest/README.md](guest/README.md),
+released images (`distros/build.sh distro`, [distros/README.md](distros/README.md),
 Adding a distro) is the reference; those also carry a header that tells
 the SDK which part of the image a boot reads, to fetch it ahead over HTTP.
 
@@ -1100,8 +1100,8 @@ zig build test          # emulator tests
 The build makes the kernel bundle `vendor/build/bundle/unkernel.wasm` and
 the distro images `vendor/build/distro/{alpine,debian}.erofs` with their
 index `distros.json`; a source checkout uses those and never downloads
-them. [guest/README.md](guest/README.md) describes the base system and how
-to add a distro.
+them. [base/README.md](base/README.md) describes the base system, and
+[distros/README.md](distros/README.md) the images and how to add a distro.
 
 [kernel/README.md](kernel/README.md) maps the kernel directory and its
 build steps. [AGENTS.md](AGENTS.md) and [.agents/](.agents/) hold the

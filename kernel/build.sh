@@ -5,10 +5,10 @@
 # and their 32-bit-memory variants (the ones the page and the bundle use):
 # the UP kernel and the SMP kernel (CONFIG_SMP, one wasm instance per CPU on
 # a shared memory) from the same tree; the data disk template; the base
-# initramfs (guest/build.sh base) and the single-file bundle unkernel.wasm
+# initramfs (base/build.sh) and the single-file bundle unkernel.wasm
 # (the UP kernel, the base initramfs, the data disk template and a patch
 # from the UP to the SMP kernel); and the distro images with their index
-# distros.json (guest/build.sh distro).
+# distros.json (distros/build.sh distro).
 # ./setup.sh at the repository root checks the prerequisites and runs `all`.
 #
 #   kernel/build.sh [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|all]  (default: all)
@@ -64,7 +64,7 @@
 #   vendor/build/initramfs/         base.cpio (also holds /usr/bin/kwtest, abitest and kwbench;
 #                                   with KW_RELEASE=1 only base-test.cpio does; `base`)
 #   vendor/build/distro/            the distro images <name>.erofs, <name>.ext4, their ids
-#                                   <name>.id and the index distros.json (`distro`; guest/README.md)
+#                                   <name>.id and the index distros.json (`distro`; distros/README.md)
 #   vendor/build/bundle/            unkernel.wasm (vmlinux32.wasm + base.cpio + cmdline + the data
 #                                   disk template + the SMP patch in custom sections; `base`): the
 #                                   default of the CLI (js/cli.ts) and the SDK, and copied to
@@ -81,7 +81,7 @@
 #                  reads and writes base.cpio, base-test.cpio and unkernel.wasm there
 #                  instead of vendor/build/initramfs and vendor/build/bundle, and does not
 #                  copy unkernel.wasm to web/kernel/ (a build beside the main outputs);
-#                  KW_DISTRO_OUT=dir does the same for `distro` (guest/README.md)
+#                  KW_DISTRO_OUT=dir does the same for `distro` (distros/README.md)
 #   KW_SMP=1|0     1: the bundle must carry the SMP patch (fail otherwise); 0: no SMP
 #                  kernel in `all` and no patch in the bundle. Default: `all` builds
 #                  both and requires it, every other step adds it when it matches
@@ -128,7 +128,7 @@ BINARYEN_SHA256_aarch64=9dee1c7735f4aaff2a18bd62b6087147f49dff66e709de436ffa7560
 
 ksrc="${KSRC:-$vendor/src/linux-wasm-kernel}"
 kout="${KOUT:-$build/kernel}"
-# The base initramfs and its bundle (guest/lib/env.sh), the distro images.
+# The base initramfs and its bundle (base/build.sh, distros/lib/env.sh), the distro images.
 base_out="$(realpath -m "${KW_BASE_OUT:-$build/initramfs}")"
 distro_out="$(realpath -m "${KW_DISTRO_OUT:-$build/distro}")"
 kout_smp="${KOUT_SMP:-$build/kernel-smp}"
@@ -568,7 +568,7 @@ refresh_bundle() {
 	refresh_index
 }
 
-# distros.json (guest/build.sh index), when there are distro images and the
+# distros.json (distros/build.sh index), when there are distro images and the
 # bundle and the images are both the main outputs or both elsewhere
 # (KW_BASE_OUT and KW_DISTRO_OUT), so a build beside the main outputs does
 # not rewrite the main index.
@@ -576,7 +576,7 @@ refresh_index() {
 	[ -z "${KW_BASE_OUT:-}" ] && [ -z "${KW_DISTRO_OUT:-}" ] ||
 		{ [ -n "${KW_BASE_OUT:-}" ] && [ -n "${KW_DISTRO_OUT:-}" ]; } || return 0
 	compgen -G "$distro_out/*.id" >/dev/null || return 0
-	"$root/guest/build.sh" index || echo "warning: distros.json in $distro_out not updated" >&2
+	"$root/distros/build.sh" index || echo "warning: distros.json in $distro_out not updated" >&2
 }
 
 case "$what" in
@@ -591,8 +591,8 @@ lower)
 	refresh_bundle
 	;;
 datadisk) build_datadisk; refresh_bundle ;;
-base) "$root/guest/build.sh" base; bundle_base; refresh_index ;;
-distro) shift; "$root/guest/build.sh" distro "$@" ;;   # <name>.{erofs,ext4,id}, distros.json
+base) "$root/base/build.sh"; bundle_base; refresh_index ;;
+distro) shift; "$root/distros/build.sh" distro "$@" ;;   # <name>.{erofs,ext4,id}, distros.json
 stats)
 	KWEMU_STATS=1
 	kout="${KOUT:-$build/kernel-stats}"
@@ -606,9 +606,9 @@ all)
 		KW_SMP=1   # so the bundle must carry the patch
 	fi
 	build_datadisk || true   # without mke2fs: a bundle without the data disk
-	"$root/guest/build.sh" base
+	"$root/base/build.sh"
 	bundle_base
-	"$root/guest/build.sh" distro   # every distro, then distros.json
+	"$root/distros/build.sh" distro   # every distro, then distros.json
 	;;
 *) echo "usage: $0 [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|all]" >&2; exit 2 ;;
 esac

@@ -73,7 +73,7 @@
 // user instructions (js/core/profile.ts) while --cmd runs, written to
 // profile.json in the out dir (symbolizeProfile reads it with a host copy of
 // the guest's files). --kernel boots another bundle than dist's (e.g. one whose base carries
-// the ICD: KW_BASE_OUT=DIR guest/build.sh base, then kernel/tools/bundle.mjs;
+// the ICD: KW_BASE_OUT=DIR base/build.sh, then kernel/tools/bundle.mjs;
 // with --no-push). --source runs the SDK from its sources instead of dist/ (no pnpm build):
 // js/ served as JavaScript through Node's module.stripTypeScriptTypes, and
 // /js/kwvk-naga.wasm from $KW_BUILD/vk.

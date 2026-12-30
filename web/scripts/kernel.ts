@@ -68,7 +68,7 @@
 // The Windows programs of the launcher's Wine apps (web/src/apps/wine.ts; Wine
 // itself comes from the upstream releases, in the page): wine-programs.bin,
 // which the page's build and the dev server make from source whatever the
-// kernel is (guest/wine/programs.sh: nothing to do when it is up to date,
+// kernel is (web/wine/programs.sh: nothing to do when it is up to date,
 // else about 15 s, and an 87 MB toolchain the first time), in
 // vendor/build/wine/, on Vercel in .vercel/cache/, which it keeps from one
 // build to the next. KW_WINE_PROGRAMS=<file> is a ready one,
@@ -124,7 +124,7 @@ const PAGE_DIR = `${DIR}page/`;
 /** A local build's base bundle and images. */
 const LOCAL_BASE = `${ROOT}vendor/build/bundle/unkernel.wasm`;
 const LOCAL_DISTROS = `${ROOT}vendor/build/distro/`;
-/** The Wine apps' programs (guest/wine/programs.sh). */
+/** The Wine apps' programs (web/wine/programs.sh). */
 export const WINE_PROGRAMS_FILE = "wine-programs.bin";
 const WINE_PROGRAMS = `${ROOT}${process.env.VERCEL ? ".vercel/cache/unkernel" : "vendor/build/wine"}/${WINE_PROGRAMS_FILE}`;
 const BASE_ASSET = "unkernel.wasm";
@@ -213,7 +213,7 @@ export interface PageArtifactFiles {
 	sha256: string;
 }
 
-/** One entry of distros.json (guest/tools/distros-json.mjs). */
+/** One entry of distros.json (distros/tools/distros-json.mjs). */
 interface IndexEntry { name: string; file: string; size: number; sha256: string; image?: string | null }
 interface DistrosIndex { abi: number | null; base: string | null; distros: IndexEntry[] }
 const UA = { "user-agent": "unkernel-web-build" };
@@ -252,9 +252,9 @@ async function wantAbi(): Promise<number> {
 	return want;
 }
 
-/** A base bundle's kwemu ABI and base id (kernel/tools/bundle.mjs, guest/tools/distros-json.mjs). */
+/** A base bundle's kwemu ABI and base id (kernel/tools/bundle.mjs, distros/tools/distros-json.mjs). */
 export async function bundleInfo(bytes: Uint8Array): Promise<{ abi: number | null; base: string | null }> {
-	const { bundleInfo } = (await import(new URL("../../guest/tools/distros-json.mjs", import.meta.url).href)) as {
+	const { bundleInfo } = (await import(new URL("../../distros/tools/distros-json.mjs", import.meta.url).href)) as {
 		bundleInfo(wasm: Uint8Array): { abi: number | null; base: string | null };
 	};
 	return bundleInfo(bytes);
@@ -529,17 +529,17 @@ async function withWinePrograms(s: PageSource): Promise<PageSource> {
 	if (kw === "0") return { ...s, winePrograms: null, wineProgramsWhy: "KW_WINE_PROGRAMS=0" };
 	if (kw) {
 		const winePrograms = await programsFile(path.resolve(kw));
-		if (!winePrograms) throw new Error(`KW_WINE_PROGRAMS=${kw}: no such file (guest/wine/programs.sh)`);
+		if (!winePrograms) throw new Error(`KW_WINE_PROGRAMS=${kw}: no such file (web/wine/programs.sh)`);
 		return { ...s, winePrograms, wineProgramsWhy: `KW_WINE_PROGRAMS=${kw}` };
 	}
-	const slow = setTimeout(() => log("building the Windows programs of the Wine apps (guest/wine/programs.sh; the first time it downloads an 87 MB toolchain; KW_WINE_PROGRAMS=0 does without)"), 1000);
+	const slow = setTimeout(() => log("building the Windows programs of the Wine apps (web/wine/programs.sh; the first time it downloads an 87 MB toolchain; KW_WINE_PROGRAMS=0 does without)"), 1000);
 	const failed = await new Promise<string>((done) => {
-		execFile("bash", [`${ROOT}guest/wine/programs.sh`, WINE_PROGRAMS], { maxBuffer: 1 << 26 }, (e, out, err) => done(e ? `${err}\n${out}\n${e.code === "ENOENT" ? "no bash" : ""}`.trim() || e.message : ""));
+		execFile("bash", [`${ROOT}web/wine/programs.sh`, WINE_PROGRAMS], { maxBuffer: 1 << 26 }, (e, out, err) => done(e ? `${err}\n${out}\n${e.code === "ENOENT" ? "no bash" : ""}`.trim() || e.message : ""));
 	});
 	clearTimeout(slow);
 	if (!failed) return { ...s, winePrograms: await programsFile(WINE_PROGRAMS), wineProgramsWhy: "built from source" };
-	log(`warning: the Windows programs were not built (guest/wine/programs.sh), so the page dims the apps that run them:\n${failed.split("\n").slice(-12).join("\n")}`);
-	return { ...s, winePrograms: null, wineProgramsWhy: "guest/wine/programs.sh failed, above" };
+	log(`warning: the Windows programs were not built (web/wine/programs.sh), so the page dims the apps that run them:\n${failed.split("\n").slice(-12).join("\n")}`);
+	return { ...s, winePrograms: null, wineProgramsWhy: "web/wine/programs.sh failed, above" };
 }
 
 async function choose(): Promise<PageSource> {

@@ -5,7 +5,7 @@
 // and nitro as its only dependency, installed by `bun install` and served
 // by `nitro dev` under Bun (`bun --bun`, so the nitro bin's node shebang
 // does not pick Node) on port 3000. Nothing to install first: `bun` is the
-// kw layer's shim on every distro (guest/base, /usr/lib/kw/shim), which
+// kw layer's shim on every distro (base, /usr/lib/kw/shim), which
 // fetches Bun on first use.
 //
 // The app is the scaffold minus its devDependencies (@types/node and

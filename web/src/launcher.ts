@@ -151,7 +151,7 @@ export function unavailable(d: AppDef): string | null {
 	if (d.needs?.camera && !KW.config.cam) return "needs the camera (off with ?cam=0)";
 	if (d.needs?.cpus && KW.config.cpus < d.needs.cpus) return `needs ${d.needs.cpus} or more CPUs (Settings, Machine, CPUs; this boot has ${KW.config.cpus})`;
 	if (d.needs?.vk && !KW.config.vk) return `needs guest Vulkan (${KW.config.vkWhy ?? "off in Settings, Display and sound"})`;
-	if (d.needs?.winPrograms && !winePrograms) return "needs unkernel's Windows programs, which this build of the page does not have (guest/wine/programs.sh)";
+	if (d.needs?.winPrograms && !winePrograms) return "needs unkernel's Windows programs, which this build of the page does not have (web/wine/programs.sh)";
 	if (d.needs?.wine && typeof DecompressionStream === "undefined") return "needs a newer browser (DecompressionStream)";
 	const mib = KW.memActualMiB || KW.config.memMiB;
 	if (d.needs?.wine && mib < WINE_MIN_MIB) return `needs ${WINE_MIN_MIB} MiB of memory (Settings, Machine, Memory; this boot has ${mib})`;

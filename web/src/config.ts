@@ -257,7 +257,7 @@ export const DEFAULT_ROUTES: Readonly<Record<string, string>> = Object.freeze({
 	// (llama.cpp's and Ollama's) and /ollama/v2/library/NAME/{manifests/TAG,blobs/sha256:HEX}
 	// (Ollama's registry), which the llama.cpp and Ollama apps' scripts ask first (apps/agents), and
 	// /claude, /nodejs, /opencode, /astral and /github/astral-sh/uv, which the install shim asks
-	// first where the name resolves to a routed address (guest/base/rootfs/usr/lib/kw/shim).
+	// first where the name resolves to a routed address (base/rootfs/usr/lib/kw/shim).
 	// And /ppa/OWNER/PPA/ubuntu and /ports/ubuntu-ports (Launchpad's and ports.ubuntu.com's dists
 	// and pool, arm64 and all), which VLC's script asks first likewise (apps/media/vlc.ts).
 	"mirror.unkernel.dev": "https://mirror.unkernel.dev",

@@ -187,7 +187,7 @@ programs, which it fetches: below).
   size, sha256}` or null; Wine itself is the apps' `tree`, below) are made by
   the page's build and by the dev server when it starts, from source and
   with any kernel, a release's too: no release has them. Both run
-  `guest/wine/programs.sh`, which does nothing when its output is of these
+  `web/wine/programs.sh`, which does nothing when its output is of these
   sources (0.05 s), else takes about 15 s, and the first time downloads 87
   MB (llvm-mingw, Dear ImGui, Vulkan headers, all from github.com) into
   `vendor/`, where the toolchain takes 620 MB. It needs an x86-64 Linux with
@@ -726,7 +726,7 @@ programs, which it fetches: below).
   data]`); worker mode passes the URL. The image is the read-only
   `/dev/wda`, the data disk `/dev/wdb`. The bundle's own command line is
   used unless `?append=` gives one (`?root=` appends `kw.root=`). Once
-  user space runs, boot.ts reads `/run/kw-base` (guest/base/initramfs/init)
+  user space runs, boot.ts reads `/run/kw-base` (base/initramfs/init)
   for the Distro and Root rows, About (the image id) and diagnostics'
   config line (`distro=`, `image=`). Where a feature or text is Alpine's
   (apk, wget), it is gated on `cfg.guest === "alpine"` (Rules,
@@ -1854,7 +1854,7 @@ answered at the kernel's next yield.
   `GSK_RENDERER=vulkan` uses guest Vulkan, graphics/.agents/vk.md), which needed renderer
   patch 14 (graphics/.agents/gl.md, Patches).
 - One wland release on both sides: the npm version in `web/package.json`
-  and the relay's `WLANDR_VERSION` (guest/distro/debian/pins.sh) change
+  and the relay's `WLANDR_VERSION` (distros/debian/pins.sh) change
   together (the link protocol is theirs). The relay comes with the Debian
   image, so it matches the page only where the image is the same
   release's (the page's own images are); nothing checks the link's
@@ -1874,7 +1874,7 @@ answered at the kernel's next yield.
   (and the lockfile), then `kernel/build.sh distro debian`
   without `KW_WLANDR`. To try a local wland build:
   `KW_WLANDR=<wland>/zig-out/release/wlandr-link-linux-arm64 kernel/build.sh
-  distro debian` (guest/distro/debian/build.sh; refused with
+  distro debian` (distros/debian/build.sh; refused with
   `KW_RELEASE=1`), and for the
   page a build against that checkout's package: copy its `package.json`,
   `LICENSE`, `README.md` and `dist/` to a directory of their own, then

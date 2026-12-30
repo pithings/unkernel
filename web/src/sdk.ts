@@ -56,7 +56,7 @@ export { glUrl };
  */
 export { vkShaderUrl };
 
-/** Our Windows programs for the launcher's Wine apps (guest/wine/programs.sh, apps/wine.ts), or null when the page's build has none. */
+/** Our Windows programs for the launcher's Wine apps (web/wine/programs.sh, apps/wine.ts), or null when the page's build has none. */
 export { winePrograms };
 
 const platform = webPlatform(kernelUrl, {

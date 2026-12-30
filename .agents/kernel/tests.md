@@ -1,9 +1,9 @@
 # Kernel tests
 
 Quick checks per change and the full matrix are in testing.md. To add a kernel check: a `CHECK(...)` in
-`guest/src/test/kwtest.c`.
+`base/src/test/kwtest.c`.
 
-## kwtest (`guest/src/test/kwtest.c`)
+## kwtest (`base/src/test/kwtest.c`)
 
 `/usr/bin/kwtest` in local builds' bundle and in `base-test.cpio` (`--initrd
 base-test`), not in release bundles (guest.md). Run as `rdinit=/usr/bin/kwtest` on both builds (UP and
@@ -16,7 +16,7 @@ every present CPU is in the affinity mask: the kernel brings the other CPUs
 up only once CPU 0 idles or a second after init starts (smp.md), so as
 rdinit kwtest would otherwise run its first SMP checks on one CPU.
 
-Built by `guest/base/build.sh` with `zig cc -target aarch64-linux-musl -mcpu=generic
+Built by `base/build.sh` with `zig cc -target aarch64-linux-musl -mcpu=generic
 -static -O2 -s`. It needs kwemu's scalar FP and AdvSIMD arithmetic (Zig's
 libc malloc uses CNT), and no AdvSIMD FP. Device nodes come from devtmpfs
 when it is mounted, else they are made in `/tmp` (as `/init` it makes
@@ -150,7 +150,7 @@ What it covers beyond syscalls:
   version once a new one is published, never run non-executable code, and
   never crash.
 
-## abitest (`guest/src/test/abitest.c`)
+## abitest (`base/src/test/abitest.c`)
 
 A freestanding arm64 ABI test (no libc, no exclusives, no TLS), so it runs
 before a libc does and is the only test that sees the registers exec leaves
@@ -172,11 +172,11 @@ CPUs.
 For the kernel's x86-64 tasks (kernel.md, x86-64 user ABI) base-test.cpio
 also has kwtest built for x86-64 (`kwtest.c` has x86 variants of its
 arch checks: CPUID and XCR0, x87 and MXCSR, the signal frame's YMM state,
-x86's regsets and core notes, the vDSO's versions and hash tables) and `guest/src/test/abitest_x64.c`, a
+x86's regsets and core notes, the vDSO's versions and hash tables) and `base/src/test/abitest_x64.c`, a
 freestanding x86-64 ABI test (stat and epoll_event layouts, uname, auxv
 and the vDSO, arch_prctl and %fs, MAP_32BIT, the vsyscall page, signal
 frames with and without SA_RESTORER, restarts, clone with CLONE_SETTLS,
-traps, the registers exec leaves), and `guest/src/test/abitest32.c`, its
+traps, the registers exec leaves), and `base/src/test/abitest32.c`, its
 i386 counterpart (int 0x80 and the vDSO's sysenter, TLS descriptors,
 legacy and RT signal frames, traps, the address ceiling), which
 abitest-x86_64 execs; each execs the other to check the registers a

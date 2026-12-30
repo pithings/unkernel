@@ -25,7 +25,7 @@ shell.
   starts three such rings at once and checks every transition and status,
   and that Alpine's i386 BusyBox hashes a file as the host does.
 - `matrix.mjs` runs that (`run.mjs`) and kwtest, abitest, kwtest-x86_64
-  and abitest-x86_64 (which execs `abitest32`, guest/src/test/abitest32.c)
+  and abitest-x86_64 (which execs `abitest32`, base/src/test/abitest32.c)
   from base-test.cpio on the UP and SMP kernels, 1 and 2 CPUs, JIT on and
   off; logs, arguments, statuses and kernel hashes go to
   `vendor/build/i386/matrix/` (`matrix-memory64/` with

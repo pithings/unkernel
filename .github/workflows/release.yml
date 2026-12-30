@@ -46,7 +46,7 @@
 #   downloads   Binaryen, the base's busybox, the Alpine and Debian root file
 #               systems, erofs-utils, lz4 and zstd (checksums are verified
 #               anyway); key: tools/env.sh, kernel/build.sh and the pins
-#               (guest/**/pins.sh, graphics/**/pins.sh)
+#               (base/pins.sh, distros/**/pins.sh, graphics/**/pins.sh)
 #   zig, pnpm   by their setup actions
 name: Release
 
@@ -216,7 +216,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/downloads
-          key: downloads-${{ hashFiles('tools/env.sh', 'kernel/build.sh', 'guest/**/pins.sh', 'graphics/**/pins.sh') }}
+          key: downloads-${{ hashFiles('tools/env.sh', 'kernel/build.sh', 'base/pins.sh', 'distros/**/pins.sh', 'graphics/**/pins.sh') }}
           restore-keys: downloads-
 
       # Exact key only: build.sh never re-applies the series on an existing
@@ -279,7 +279,7 @@ jobs:
           key: ${{ steps.kernel-out.outputs.cache-primary-key }}
 
       # The distro images' build runs the SDK from source (the Debian image
-      # boots on the base bundle at build time: guest/tools/vm-run.ts).
+      # boots on the base bundle at build time: distros/tools/vm-run.ts).
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile
 
@@ -370,7 +370,7 @@ jobs:
             --append "console=hvc0 rdinit=/usr/bin/kwtest" </dev/null | tee kwtest.log
           grep -q 'kwtest: 0 failure(s)' kwtest.log
 
-      # The arm64 user ABI without a libc (guest/src/test/abitest.c), on the
+      # The arm64 user ABI without a libc (base/src/test/abitest.c), on the
       # UP kernel and on the SMP kernel with 2 CPUs.
       - name: abitest (UP, SMP)
         run: |

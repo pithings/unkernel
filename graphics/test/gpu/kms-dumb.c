@@ -9,7 +9,7 @@
  * It prints the driver's name and version (DRM_IOCTL_VERSION, what
  * drmGetVersion() asks), takes the first connected connector's first mode
  * (virtio_gpu marks the host's size preferred and lists it first), fills a
- * dumb buffer with glimmer's test pattern (guest/src/glimmer.c
+ * dumb buffer with glimmer's test pattern (distros/src/glimmer.c
  * test_pixel(), the same picture test/glimmer-check.mjs checks), puts it on
  * the CRTC with SETCRTC, and then paints a 64x64 white square at (16, 16)
  * of the picture, made known with DIRTYFB (a damage clip, which virtio_gpu

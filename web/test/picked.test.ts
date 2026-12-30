@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Trees out of parts of archives (web/src/picked.ts), with recipes from
-// guest/wine/upstream.py for an archive made here: every way a deflate block
+// web/wine/upstream.py for an archive made here: every way a deflate block
 // can begin in a byte, sparse files, long names, edits, a server that fails.
 // Needs python3 and GNU tar.
 //   node --test web/test/picked.test.ts
@@ -41,7 +41,7 @@ writeFileSync(join(tree, "small"), "in no archive\n");
 writeFileSync(join(tree, "script"), "#!/bin/sh\n");
 chmodSync(join(tree, "script"), 0o755);
 symlinkSync(`/${long}`, join(tree, "link"));
-execFileSync("python3", ["-I", join(import.meta.dirname, "../../guest/wine/upstream.py"), tree, join(tmp, "r.json"), String(EPOCH), `${URL_}=${gz}`]);
+execFileSync("python3", ["-I", join(import.meta.dirname, "../../web/wine/upstream.py"), tree, join(tmp, "r.json"), String(EPOCH), `${URL_}=${gz}`]);
 const recipe = JSON.parse(readFileSync(join(tmp, "r.json"), "utf8")) as Recipe;
 const archive = readFileSync(gz);
 
@@ -75,7 +75,7 @@ test("a tree is made byte for byte, sparse, from ranges of the archive", async (
 test("a range may begin and end at any bit", async () => {
 	// Each two neighbouring blocks of the archive, by upstream.py's own list of them.
 	const py = `import sys, json; sys.argv = ["x"]
-src = open(${JSON.stringify(join(import.meta.dirname, "../../guest/wine/upstream.py"))}).read().rsplit("main()", 1)[0]
+src = open(${JSON.stringify(join(import.meta.dirname, "../../web/wine/upstream.py"))}).read().rsplit("main()", 1)[0]
 exec(src); at, tar = blocks(open(${JSON.stringify(gz)}, "rb").read()); print(json.dumps(at)); open(${JSON.stringify(join(tmp, "tar"))}, "wb").write(tar)`;
 	const at = JSON.parse(execFileSync("python3", ["-I", "-c", py], { encoding: "utf8" })) as [number, number | null, number][];
 	const tar = readFileSync(join(tmp, "tar")), WIN = 32 << 10, seen = new Set<string>();
@@ -135,7 +135,7 @@ test("the page's Wine recipe has the scripts as they are in test/wine/", () => {
 	const root = join(import.meta.dirname, "../..");
 	const wine = JSON.parse(readFileSync(join(root, "web/src/apps/wine/recipe.json"), "utf8")) as Recipe;
 	for (const [name, x, b] of wine.inline.filter((f) => f[0].startsWith("bin/")))
-		assert.ok(x === 1 && Buffer.from(b, "base64").equals(readFileSync(join(root, "test/wine", name.slice(4)))), `${name}: run guest/wine/recipe.sh`);
+		assert.ok(x === 1 && Buffer.from(b, "base64").equals(readFileSync(join(root, "test/wine", name.slice(4)))), `${name}: run web/wine/recipe.sh`);
 	assert.equal(wine.inline.filter((f) => f[0].startsWith("bin/")).length, 3);
 	const id = readFileSync(join(root, "web/src/apps/wine/id.ts"), "utf8");
 	assert.ok(id.includes(`WINE_ID = "${wine.id}"`) && id.includes(`WINE_BYTES = ${recipeBytes(wine)};`), "id.ts is recipe.json's");

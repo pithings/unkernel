@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Prototype check of WASI programs run by the guest on the host's wasm
-// engine (guest/src/kwwasi.c, js/core/wasi-exec.ts), on Alpine. Builds
+// engine (base/src/kwwasi.c, js/core/wasi-exec.ts), on Alpine. Builds
 // kwwasi and the test programs in test/wasi/ with zig (aarch64-linux-musl
 // and wasm32-wasi; threads.zig with zig build-exe), mounts them in the guest, copies kwwasi to /usr/lib/kw,
 // registers it with the guest's binfmt_misc (the kw layer does that at
@@ -71,7 +71,7 @@ const zig = process.env.ZIG ?? "zig";
 const dir = mkdtempSync(path.join(tmpdir(), "kwwasi-"));
 const cc = (target: string, src: string, out: string, flags: string[] = []) =>
 	execFileSync(zig, ["cc", "-target", target, "-O2", "-s", ...(target.startsWith("aarch64") ? ["-mcpu=generic", "-static"] : []), ...flags, "-o", path.join(dir, out), src]);
-cc("aarch64-linux-musl", path.join(root, "guest/src/kwwasi.c"), "kwwasi");
+cc("aarch64-linux-musl", path.join(root, "base/src/kwwasi.c"), "kwwasi");
 for (const t of ["hello", "cat", "ls", "loop", "trap", "calls", "put", "sock", "fs", "clock", "posix", "posix-more", "posix-edge", "posix-fs", "posix-fs-child", "posix-ipc", "posix-tty", "posix-tty-jobs", "posix-socket", "linux", "linux-io", "linux-alone", "extra", "has", "names"]) cc("wasm32-wasi", path.join(root, "test/wasi", `${t}.c`), `${t}.wasm`);
 cc("wasm32-wasi", path.join(root, "test/wasi/posix-fd.c"), "posix-fd.wasm");
 for (const [f, module] of [["no-wasi", "wasi_snapshot_preview1"], ["no-linux", "linux_v0"], ["no-module", "other_proc_v0"], ["no-version", "posix"], ["no-posix", "posix_none_v9"], ["no-section", "posix_proc_v0"]])
@@ -426,7 +426,7 @@ try {
 }
 
 /**
- * check() with the guest parked every 20 ms, as each snapshot does once, which ends a connect() with EINTR (guest/src/kwconnect.h):
+ * check() with the guest parked every 20 ms, as each snapshot does once, which ends a connect() with EINTR (base/src/kwconnect.h):
  * kwwasi's connection after the first `skip` is held until it asks for another, and then the host gets both.
  */
 async function parkedConnect(name: string, skip: number, cmd: string, want: Parameters<typeof check>[2]) {

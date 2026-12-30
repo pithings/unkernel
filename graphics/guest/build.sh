@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 # Builds the graphics layer's guest side and stages it for the base's kw
-# layer, on top of every distro's root. guest/base/build.sh copies it there
+# layer, on top of every distro's root. base/build.sh copies it there
 # without knowing what is in it; the distro images carry none of it.
 #
 #   graphics/guest/build.sh [OUT]   OUT (default $build/graphics-guest) gets,
@@ -10,7 +10,7 @@
 #
 #   OUT/root/    files at their guest paths, with their modes:
 #     /etc/profile.d/kw-gl.sh, /etc/X11/kw-kms.conf   rootfs/ here (a mirror
-#                           tree, guest/README.md, Conventions)
+#                           tree, base/README.md, Conventions)
 #     /usr/lib/kw/libvulkan_kw.so, /usr/share/vulkan/icd.d/kw_icd.json
 #                           guest Vulkan's ICD (graphics/kwvk/icd, graphics/.agents/vk.md):
 #                           the Vulkan loader's driver for the SDK's `vk`
