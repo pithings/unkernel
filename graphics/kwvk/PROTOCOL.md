@@ -1207,6 +1207,5 @@ sides can (Amendments, "External present").
   reply, so a fence wait is one round trip instead of two (the reply,
   then readBuffer). The ranges stay marked until then: a wait that comes
   first reads them with readBuffer as before. A buffer that a newer read
-  covered keeps that read's bytes; one whose memory the ICD has sent
-  bytes of since the submit skips the reply's bytes and is read back by
-  readBuffer.
+  covered keeps that read's bytes; one the ICD has sent bytes of since
+  the submit skips the reply's bytes and is read back by readBuffer.

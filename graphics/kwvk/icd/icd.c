@@ -1130,7 +1130,7 @@ static void send_diff_range(struct kw_device *d, struct kw_buffer *b, uint64_t l
 			kw_stats.writes++;
 		}
 		memcpy(t + start, s + start, end - start);
-		m->sent_seq = d->seq;
+		b->sent_seq = d->seq;
 		i = end;
 	}
 }
@@ -2656,10 +2656,10 @@ static int64_t mono_ns(void)
  * "Readback at submit") into the shadows, as kw_readback merges a
  * readBuffer's, and under the same rb_mu, so a readBuffer sent before
  * (older bytes) is merged first. Skipped: a buffer read back since by a
- * newer request (read_seq; it has those newer bytes), and one whose memory
- * the ICD sent bytes of since the submit (the reply's copy would revert
- * them where the shadow equals the last-sent copy), which stays marked for
- * the next wait's readBuffer. A buffer merged and marked by no later
+ * newer request (read_seq; it has those newer bytes), and one the ICD sent
+ * bytes of since the submit (the reply's copy would revert them where the
+ * shadow equals the last-sent copy), which stays marked for the next
+ * wait's readBuffer. A buffer merged and marked by no later
  * submit is no longer dirty.
  */
 static void submit_readback_merge(struct kw_device *d, uint64_t seq, const struct kw_rb *rb, uint32_t nrb, struct kw_reply *rep)
@@ -2681,7 +2681,7 @@ static void submit_readback_merge(struct kw_device *d, uint64_t seq, const struc
 			struct kw_buffer *b = d->buffers;
 			while (b && !(b == e->buf && b->id == e->id))
 				b = b->next;
-			if (!b || !b->mem || !b->mem->shadow || b->read_seq >= seq || b->mem->sent_seq >= seq)
+			if (!b || !b->mem || !b->mem->shadow || b->read_seq >= seq || b->sent_seq >= seq)
 				continue;
 			if (pass == 0) { /* every range first: a buffer may have several */
 				/* as kw_readback: not past the buffer's own size (the range

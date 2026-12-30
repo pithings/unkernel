@@ -157,7 +157,6 @@ struct kw_memory {
 	int mapped, touched;
 	size_t maplen; /* the shadow is a shared mapping of this length (0: malloc'd) */
 	void *placed; /* where vkMapMemory2 also mapped its pages */
-	uint64_t sent_seq; /* kw_device.seq when bytes of it last went to the host */
 	struct kw_memory *next, *prev;
 };
 /* byte ranges [lo, hi) of a buffer, sorted, disjoint and not adjacent; past
@@ -177,6 +176,7 @@ struct kw_buffer {
 	struct kw_ranges dirty; /* what submitted work may have written: read back at the next wait (or map) */
 	uint64_t dirty_seq; /* the last submit (kw_device.seq) that marked it */
 	uint64_t read_seq; /* the newest submit (kw_device.seq) a readBuffer or readback of it covered */
+	uint64_t sent_seq; /* kw_device.seq when bytes of it last went to the host */
 	int fresh; /* bound while its memory had no last-sent copy */
 	int linear; /* a linear-tiling image's texels (kw_image.lin): flushed at every submit */
 	struct kw_buffer *next, *prev;
