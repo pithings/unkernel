@@ -1114,6 +1114,39 @@ async function suite(device, adapter, translator, label, shaderBytes) {
 		check(`${label} storage image arrays, dynamic index`, got.join(",") === "20,21,11,12", got.join(","));
 	}
 
+	// (y) robust buffer access: a storage binding of 4 words in a larger buffer, read and written just past its end
+	// (into the buffer's other bytes) and far past the buffer's end
+	if (label === "spirv") {
+		const om = nid(), odsl = nid(), opl = nid(), op = nid(), oset = nid(), data = nid(), res = nid();
+		cl.post({ op: "vkCreateShaderModule", id: om }, shaderBytes("oob.comp"));
+		cl.post({ op: "vkCreateDescriptorSetLayout", id: odsl, bindings: [{ binding: 0, descriptorType: 7, descriptorCount: 1, stageFlags: 0x20 }, { binding: 1, descriptorType: 7, descriptorCount: 1, stageFlags: 0x20 }] });
+		cl.post({ op: "vkCreatePipelineLayout", id: opl, setLayouts: [odsl], pushConstantRanges: [{ stageFlags: 0x20, offset: 0, size: 4 }] });
+		cl.post({ op: "vkCreateComputePipelines", id: op, layout: opl, stage: { stage: 0x20, module: om, name: "main" } });
+		cl.post({ op: "vkCreateBuffer", id: data, size: 1024, usage: 0x20 | 0x3 });
+		cl.post({ op: "vkCreateBuffer", id: res, size: 256, usage: 0x20 | 0x3 });
+		cl.post({ op: "vkAllocateDescriptorSets", sets: [{ id: oset, layout: odsl }] });
+		cl.post({ op: "vkUpdateDescriptorSets", descriptorWrites: [
+			{ dstSet: oset, dstBinding: 0, descriptorType: 7, bufferInfo: [{ buffer: data, offset: 256, range: 16 }] },
+			{ dstSet: oset, dstBinding: 1, descriptorType: 7, bufferInfo: [{ buffer: res, offset: 0, range: -1 }] },
+		] });
+		const fill = new Uint32Array(256).fill(0x11111111);
+		fill.set([1, 2, 3, 4], 64);
+		for (const at of [4, 1000]) {
+			cl.post({ op: "writeBuffer", buffer: data, offset: 0 }, u8(fill));
+			cl.post({ op: "writeBuffer", buffer: res, offset: 0 }, u8(new Uint32Array([0x22222222, 0x22222222, 0x22222222])));
+			cl.post({ op: "vkQueueSubmit", cmds: [
+				{ c: "vkCmdBindPipeline", pipelineBindPoint: 1, pipeline: op },
+				{ c: "vkCmdBindDescriptorSets", pipelineBindPoint: 1, layout: opl, firstSet: 0, descriptorSets: [oset] },
+				{ c: "vkCmdPushConstants", layout: opl, stageFlags: 0x20, offset: 0, size: 4, values: [...u8(new Uint32Array([at]))] },
+				{ c: "vkCmdDispatch", groupCountX: 1, groupCountY: 1, groupCountZ: 1 },
+			] });
+			const r = new Uint32Array((await cl.req({ op: "readBuffer", buffer: res, offset: 0, size: 12 })).bin.slice().buffer);
+			const d = new Uint32Array((await cl.req({ op: "readBuffer", buffer: data, offset: 0, size: 1024 })).bin.slice().buffer);
+			const outside = d.every((v, i) => (i >= 64 && i < 68) || v === 0x11111111);
+			check(`${label} out-of-bounds storage access stays in the binding, index ${at}`, [0, 1, 2, 3, 4].includes(r[0]) && r[1] === 4 && r[2] === at && outside, `read ${r[0]}, length ${r[1]}, index ${r[2]}, binding now ${[...d.slice(64, 68)]}, outside unchanged ${outside}`);
+		}
+	}
+
 	// (o) an input attachment written in subpass 0 and read in subpass 1
 	if (label === "spirv") {
 		const iA = nid(), iAv = nid(), iB = nid(), iBv = nid(), irp = nid(), ifb = nid(), p0 = nid(), fsv = nid(), iaf = nid(), idsl = nid(), ipl = nid(), ip = nid(), iset = nid();

@@ -191,7 +191,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   the translator on `test/kwvk/guest/double.comp` (skipped without
   `kwvk-naga.wasm`).
 - `node test/kwvk/host/check.mjs`: the host renderer alone in headless Chrome
-  with a fake client (207 cases, the failures that must reach the guest
+  with a fake client (209 cases, the failures that must reach the guest
   included: refused and unusable pipelines, lost devices; a pipeline made
   with its read-only buffers kept and dispatched with them in a buffer it
   also writes; a 512-wide shared-memory reduction on 256 invocations;
@@ -200,7 +200,8 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   several submits under a conversion that changes per resolve, and a
   sample that reads 0, never going backwards; descriptor copies
   past a binding's end; storage image arrays indexed dynamically; a draw
-  past a vertex buffer's end; uniform bindings of 252 bytes read by a 256-byte
+  past a vertex buffer's end; storage accesses past a binding's end;
+  uniform bindings of 252 bytes read by a 256-byte
   block; block-compressed copies ending mid-block (BC1, ASTC 6x6) and
   BC1 to and from R32G32_UINT; a 3D image cleared on every slice of
   every level and one slice cleared and drawn through a 2D view as an

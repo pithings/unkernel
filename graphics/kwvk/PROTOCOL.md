@@ -1181,6 +1181,15 @@ sides can (Amendments, "External present").
   block, which the host writes per draw (an indirect draw's from a copy of
   its record made before the render pass); pipelines whose layout has as many
   sets as WebGPU has bind groups read 0 (logged once).
+- Robust buffer access (2026-12-30, ICD, host): robustBufferAccess holds
+  as WebGPU keeps every shader access inside its binding, each binding lies
+  in its VkBuffer's own GPU buffer, and draws past the end of a vertex or
+  index buffer go as "Features for DXVK" says. Not covered, and losing the
+  device: a vkCmdDraw past a vertex buffer's end of more than 2^24 vertices
+  or with a firstVertex over 2^31 - 1, and a buffer binding smaller than
+  WebGPU's minimum binding size for the shader's block. Image atomics on
+  storage texel buffers are not checked against the view: past its end they
+  reach other words of the binding, or none outside it.
 - 16-bit packed formats (2026-12-30, host): R4G4B4A4, B4G4R4A4, R5G6B5,
   B5G6R5, R5G5B5A1, B5G5R5A1 and A1R5G5B5 (2 to 8) are listed as sampled,
   filterable, blendable attachments, kept as RGBA8 like the formats of
