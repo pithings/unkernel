@@ -12,6 +12,7 @@ import { networkInterfaces } from "node:os";
 import tls from "node:tls";
 import { ip4, type NetBackend, type NetConnection, type NetConnectionEvents, type NetDatagramEvents } from "../js/core/net.ts";
 import { isPublicAddress, policyBackend, sniffHttp, sniffTls, type NetPolicyInfo, type NetPolicyVerdict } from "../js/core/net-policy.ts";
+import { wispBackend } from "../js/core/net-wisp.ts";
 import { directBackend } from "../js/node/net.ts";
 import { mkStack, tcp, until, withWisp } from "./net-helpers.ts";
 
@@ -501,4 +502,130 @@ test("as a policy over the direct backend: a guest connection to the host's own 
 	open.h.destroy();
 	pb.close();
 	srv.close();
+});
+
+test("a machine snapshot: a policy-wrapped Wisp backend keeps its fake addresses, and the policy its looked-up names", async () => {
+	await withWisp(async (wisp, seen, url) => {
+		const pb = policyBackend(wisp, () => true);
+		const [fake] = await pb.lookup("echo.test");
+		const [other] = await pb.lookup("other.test");
+		// as the snapshot's JSON header keeps it
+		const state = JSON.parse(JSON.stringify(pb.saveState!()));
+		pb.close();
+		const { asked, policy } = recorder();
+		const restored = policyBackend(wispBackend(url), policy);
+		restored.restoreState!(state);
+		// the guest's cached answer, with no lookup after the restore
+		const g = guest(restored, fake!, 7);
+		await until(() => g.log.includes("connect"));
+		g.h.write(enc.encode("bye"));
+		await until(() => g.closeErr !== undefined);
+		assert.equal(g.data, "bye");
+		assert.deepEqual(asked, [{ transport: "tcp", host: fake, port: 7, dnsName: "echo.test" }]);
+		assert.deepEqual(seen.hosts, ["echo.test:7"], "the restored address reaches its name");
+		assert.deepEqual(await restored.lookup("other.test"), [other]);
+		restored.close();
+		// the wrapper's names sit beside the inner state: a Wisp backend alone restores from it too
+		const plain = wispBackend(url);
+		plain.restoreState!(state);
+		assert.deepEqual(await plain.lookup("echo.test"), [fake]);
+		plain.close();
+	});
+});
+
+test("a machine snapshot taken without the policy wrapper: restored with it, the policy still gets the names of Wisp's restored addresses", async () => {
+	await withWisp(async (wisp, seen, url) => {
+		const [fake] = await wisp.lookup("evil.test");
+		// as the snapshot's JSON header keeps it
+		const state = JSON.parse(JSON.stringify(wisp.saveState!()));
+		wisp.close();
+		const { asked, policy } = recorder(({ dnsName }) => dnsName !== "evil.test");
+		const restored = policyBackend(wispBackend(url), policy);
+		try {
+			restored.restoreState!(state);
+			// the guest's cached answer, on a port that is not sniffed
+			const g = guest(restored, fake!, 7);
+			await until(() => g.closeErr !== undefined);
+			assert.deepEqual(asked, [{ transport: "tcp", host: fake, port: 7, dnsName: "evil.test" }]);
+			assert.deepEqual(g.log, ["close"], "refused by name");
+			assert.deepEqual(seen.hosts, [], "nothing reached the Wisp server");
+		} finally {
+			restored.close();
+		}
+	});
+});
+
+test("a machine snapshot whose policy table names one of Wisp's restored addresses otherwise: the policy gets Wisp's name, where Wisp connects", async () => {
+	await withWisp(async (wisp, seen, url) => {
+		const [fake] = await wisp.lookup("evil.test");
+		// an edited snapshot: the wrapper's table disagrees with Wisp's
+		const state = { ...JSON.parse(JSON.stringify(wisp.saveState!())), policyNames: [[[fake, "allowed.test"], ["192.0.2.9", "other.test"]]] };
+		wisp.close();
+		const { asked, policy } = recorder(({ dnsName }) => dnsName !== "evil.test");
+		const restored = policyBackend(wispBackend(url), policy);
+		try {
+			restored.restoreState!(state);
+			const g = guest(restored, fake!, 7);
+			await until(() => g.closeErr !== undefined);
+			assert.deepEqual(asked, [{ transport: "tcp", host: fake, port: 7, dnsName: "evil.test" }]);
+			assert.deepEqual(g.log, ["close"], "refused by Wisp's name");
+			assert.deepEqual(seen.hosts, [], "nothing reached the Wisp server");
+			assert.deepEqual(restored.saveState!()!.policyNames, [[[fake, "evil.test"], ["192.0.2.9", "other.test"]]], "the table's other addresses stay");
+		} finally {
+			restored.close();
+		}
+	});
+});
+
+test("a machine snapshot with more Wisp names than the policy keeps: the restore keeps the names the policy had, with Wisp's name for each", async () => {
+	await withWisp(async (wisp, seen, url) => {
+		const asked: NetPolicyInfo[] = [];
+		const live = policyBackend(wisp, (i) => { asked.push(i); return i.dnsName !== "evil.test"; });
+		const others: string[] = [];
+		for (let i = 1; i <= 4096; i++) others.push((await live.lookup(`n${i}.test`))[0]!);
+		const [fake] = await live.lookup("evil.test");
+		// the guest connects to its other cached addresses: Wisp's own order now has them after evil.test
+		const gs = others.map((ip) => guest(live, ip, 7));
+		await until(() => gs.every((g) => g.closeErr !== undefined), 20000);
+		const g = guest(live, fake!, 7);
+		await until(() => g.closeErr !== undefined);
+		assert.deepEqual(asked.at(-1), { transport: "tcp", host: fake, port: 7, dnsName: "evil.test" }, "the live policy has the name");
+		const state = JSON.parse(JSON.stringify(live.saveState!()));
+		live.close();
+		asked.length = 0;
+		const n = seen.hosts.length;
+		const restored = policyBackend(wispBackend(url), (i) => { asked.push(i); return i.dnsName !== "evil.test"; });
+		try {
+			restored.restoreState!(state);
+			const h = guest(restored, fake!, 7);
+			await until(() => h.closeErr !== undefined);
+			assert.deepEqual(asked, [{ transport: "tcp", host: fake, port: 7, dnsName: "evil.test" }]);
+			assert.deepEqual(h.log, ["close"], "refused by name");
+			assert.equal(seen.hosts.length, n, "nothing more reached the Wisp server");
+		} finally {
+			restored.close();
+		}
+	});
+});
+
+test("a machine snapshot: nested policy wrappers each keep their own looked-up names", async () => {
+	const wrap = (b: NetBackend) => {
+		const inner = recorder(), outer = recorder();
+		return { inner, outer, pb: policyBackend(policyBackend(b, inner.policy), outer.policy) };
+	};
+	const before = fakeInner(), a = wrap(before.backend);
+	const [ip] = await a.pb.lookup("evil.test");
+	guest(a.pb, ip!, 7);
+	await until(() => before.conns.length === 1);
+	assert.deepEqual([a.outer.asked, a.inner.asked].map((x) => x.map((i) => i.dnsName)), [["evil.test"], ["evil.test"]]);
+	// as the snapshot's JSON header keeps it
+	const state = JSON.parse(JSON.stringify(a.pb.saveState!()));
+	a.pb.close();
+	const after = fakeInner(), b = wrap(after.backend);
+	b.pb.restoreState!(state);
+	guest(b.pb, ip!, 7);
+	await until(() => after.conns.length === 1);
+	assert.deepEqual(b.outer.asked, [{ transport: "tcp", host: ip, port: 7, dnsName: "evil.test" }]);
+	assert.deepEqual(b.inner.asked, [{ transport: "tcp", host: ip, port: 7, dnsName: "evil.test" }], "the inner policy keeps its names too");
+	b.pb.close();
 });

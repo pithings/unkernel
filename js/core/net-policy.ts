@@ -15,7 +15,8 @@
 // at connect time, and a refusal is a refusal. UDP flows reach the policy
 // too, without a name.
 
-import { UDP_QUEUE, type NetBackend, type NetConnection, type NetConnectionEvents, type NetDatagramEvents, type NetDatagramSocket } from "./net.ts";
+import { UDP_QUEUE, type NetBackend, type NetBackendState, type NetConnection, type NetConnectionEvents, type NetDatagramEvents, type NetDatagramSocket } from "./net.ts";
+import { wispStateNames } from "./net-wisp.ts";
 
 /** What the first bytes of a sniffed port are parsed as. */
 export type SniffProtocol = "tls" | "http";
@@ -264,6 +265,13 @@ export function policyBackend(inner: NetBackend, policy: NetPolicy, opts: Policy
 	const innerUdp = inner.udp?.bind(inner);
 	const innerPing = inner.ping?.bind(inner);
 
+	/** `name` (lower case) is the name last looked up for `ip`; the oldest one goes past MAX_NAMES. */
+	const remember = (ip: string, name: string) => {
+		names.delete(ip);
+		names.set(ip, name);
+		if (names.size > MAX_NAMES) names.delete(names.keys().next().value!);
+	};
+
 	const describe = (i: NetPolicyInfo) => `${i.transport} ${i.host}:${i.port}${i.name ? ` (${i.name})` : ""}`;
 
 	/** The policy's verdict; a throw or a rejection refuses. Always asynchronous. */
@@ -465,14 +473,7 @@ export function policyBackend(inner: NetBackend, policy: NetPolicy, opts: Policy
 		lookup(name) {
 			return inner.lookup(name).then((ips) => {
 				const n = normHost(name);
-				if (n) {
-					for (const ip of ips) {
-						if (ip === n) continue;
-						names.delete(ip);
-						names.set(ip, n);
-						if (names.size > MAX_NAMES) names.delete(names.keys().next().value!);
-					}
-				}
+				if (n) for (const ip of ips) if (ip !== n) remember(ip, n);
 				return ips;
 			});
 		},
@@ -480,6 +481,36 @@ export function policyBackend(inner: NetBackend, policy: NetPolicy, opts: Policy
 		close() {
 			for (const abort of [...waiting]) abort();
 			inner.close?.();
+		},
+		// A machine snapshot: the inner backend's state as it is (Wisp's fake addresses), so it restores
+		// with or without this wrapper, and the names looked up through it (`dnsName`) beside it. Nested
+		// wrappers stack their tables in `policyNames`, the innermost first; a restore takes the last.
+		saveState(): NetBackendState | undefined {
+			const s = inner.saveState?.();
+			const below = Array.isArray(s?.policyNames) ? s.policyNames : [];
+			return names.size || below.length ? { ...s, policyNames: [...below, [...names]] } : s;
+		},
+		restoreState(s: NetBackendState) {
+			const { policyNames, ...rest } = s;
+			const tables = Array.isArray(policyNames) ? policyNames as unknown[] : [];
+			const own = tables.at(-1);
+			inner.restoreState?.(tables.length > 1 ? { ...rest, policyNames: tables.slice(0, -1) } : rest);
+			names.clear();
+			// The inner Wisp backend connects its restored fake addresses by name, also without a table of
+			// ours (a snapshot taken without this wrapper): those names, then our table on top, with Wisp's
+			// name for an address Wisp has, as that is the host it connects.
+			const wisp = new Map<string, string>();
+			for (const [ip, name] of wispStateNames(inner.saveState?.())) {
+				wisp.set(ip, name);
+				const n = normHost(name);
+				if (n) remember(ip, n);
+			}
+			if (Array.isArray(own))
+				for (const e of own as unknown[]) {
+					if (!Array.isArray(e) || typeof e[0] !== "string" || typeof e[1] !== "string") continue;
+					const n = normHost(wisp.get(e[0]) ?? e[1]);
+					if (n) remember(e[0], n);
+				}
 		},
 	};
 }
