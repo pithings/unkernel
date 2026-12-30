@@ -1114,6 +1114,71 @@ async function suite(device, adapter, translator, label, shaderBytes) {
 		}
 	}
 
+	// (w) storage image arrays indexed by a dynamically uniform value (shaderStorageImageArrayDynamicIndexing)
+	if (label === "spirv") {
+		const srcs = [nid(), nid()], dsts = [nid(), nid()], views = {}, am = nid(), adsl = nid(), apl = nid(), ap = nid(), aset = nid(), stg = nid(), out = nid();
+		for (const im of [...srcs, ...dsts]) {
+			views[im] = nid();
+			cl.post({ op: "vkCreateImage", id: im, imageType: 1, format: 100, extent: { width: 2, height: 1, depth: 1 }, mipLevels: 1, arrayLayers: 1, samples: 1, usage: 0x8 | 0x1 | 0x2 });
+			cl.post({ op: "vkCreateImageView", id: views[im], image: im, viewType: 1, format: 100, subresourceRange: { aspectMask: 1, levelCount: 1, layerCount: 1 } });
+		}
+		cl.post({ op: "vkCreateShaderModule", id: am }, shaderBytes("imgarr.comp"));
+		cl.post({ op: "vkCreateDescriptorSetLayout", id: adsl, bindings: [{ binding: 0, descriptorType: 3, descriptorCount: 2, stageFlags: 0x20 }, { binding: 1, descriptorType: 3, descriptorCount: 2, stageFlags: 0x20 }] });
+		cl.post({ op: "vkCreatePipelineLayout", id: apl, setLayouts: [adsl] });
+		cl.post({ op: "vkCreateComputePipelines", id: ap, layout: apl, stage: { stage: 0x20, module: am, name: "main" } });
+		cl.post({ op: "vkAllocateDescriptorSets", sets: [{ id: aset, layout: adsl }] });
+		cl.post({ op: "vkUpdateDescriptorSets", descriptorWrites: [0, 1].map((b) => ({ dstSet: aset, dstBinding: b, dstArrayElement: 0, descriptorType: 3, imageInfo: (b ? dsts : srcs).map((im) => ({ sampler: 0, imageView: views[im], imageLayout: 1 })) })) });
+		cl.post({ op: "vkCreateBuffer", id: stg, size: 16, usage: 0x1 });
+		cl.post({ op: "writeBuffer", buffer: stg, offset: 0 }, u8(new Float32Array([10, 11, 20, 21])));
+		cl.post({ op: "vkCreateBuffer", id: out, size: 512, usage: 0x2 });
+		const region = (bufferOffset) => ({ bufferOffset, bufferRowLength: 0, bufferImageHeight: 0, imageSubresource: { aspectMask: 1, layerCount: 1 }, imageOffset: { x: 0, y: 0, z: 0 }, imageExtent: { width: 2, height: 1, depth: 1 } });
+		cl.post({ op: "vkQueueSubmit", cmds: [
+			{ c: "vkCmdCopyBufferToImage", srcBuffer: stg, dstImage: srcs[0], dstImageLayout: 7, regions: [region(0)] },
+			{ c: "vkCmdCopyBufferToImage", srcBuffer: stg, dstImage: srcs[1], dstImageLayout: 7, regions: [region(8)] },
+			{ c: "vkCmdBindPipeline", pipelineBindPoint: 1, pipeline: ap },
+			{ c: "vkCmdBindDescriptorSets", pipelineBindPoint: 1, layout: apl, firstSet: 0, descriptorSets: [aset] },
+			{ c: "vkCmdDispatch", groupCountX: 2, groupCountY: 2, groupCountZ: 1 },
+			{ c: "vkCmdCopyImageToBuffer", srcImage: dsts[0], dstBuffer: out, regions: [region(0)] },
+			{ c: "vkCmdCopyImageToBuffer", srcImage: dsts[1], dstBuffer: out, regions: [region(256)] },
+		] });
+		const ob = (await cl.req({ op: "readBuffer", buffer: out, offset: 0, size: 264 })).bin;
+		const got = [...new Float32Array(ob.slice(0, 8).buffer), ...new Float32Array(ob.slice(256, 264).buffer)];
+		check(`${label} storage image arrays, dynamic index`, got.join(",") === "30,32,31,33", got.join(","));
+	}
+
+	// (y) robust buffer access: a storage binding of 4 words in a larger buffer, read and written just past its end
+	// (into the buffer's other bytes) and far past the buffer's end
+	if (label === "spirv") {
+		const om = nid(), odsl = nid(), opl = nid(), op = nid(), oset = nid(), data = nid(), res = nid();
+		cl.post({ op: "vkCreateShaderModule", id: om }, shaderBytes("oob.comp"));
+		cl.post({ op: "vkCreateDescriptorSetLayout", id: odsl, bindings: [{ binding: 0, descriptorType: 7, descriptorCount: 1, stageFlags: 0x20 }, { binding: 1, descriptorType: 7, descriptorCount: 1, stageFlags: 0x20 }] });
+		cl.post({ op: "vkCreatePipelineLayout", id: opl, setLayouts: [odsl], pushConstantRanges: [{ stageFlags: 0x20, offset: 0, size: 4 }] });
+		cl.post({ op: "vkCreateComputePipelines", id: op, layout: opl, stage: { stage: 0x20, module: om, name: "main" } });
+		cl.post({ op: "vkCreateBuffer", id: data, size: 1024, usage: 0x20 | 0x3 });
+		cl.post({ op: "vkCreateBuffer", id: res, size: 256, usage: 0x20 | 0x3 });
+		cl.post({ op: "vkAllocateDescriptorSets", sets: [{ id: oset, layout: odsl }] });
+		cl.post({ op: "vkUpdateDescriptorSets", descriptorWrites: [
+			{ dstSet: oset, dstBinding: 0, descriptorType: 7, bufferInfo: [{ buffer: data, offset: 256, range: 16 }] },
+			{ dstSet: oset, dstBinding: 1, descriptorType: 7, bufferInfo: [{ buffer: res, offset: 0, range: -1 }] },
+		] });
+		const fill = new Uint32Array(256).fill(0x11111111);
+		fill.set([1, 2, 3, 4], 64);
+		for (const at of [4, 1000]) {
+			cl.post({ op: "writeBuffer", buffer: data, offset: 0 }, u8(fill));
+			cl.post({ op: "writeBuffer", buffer: res, offset: 0 }, u8(new Uint32Array([0x22222222, 0x22222222, 0x22222222])));
+			cl.post({ op: "vkQueueSubmit", cmds: [
+				{ c: "vkCmdBindPipeline", pipelineBindPoint: 1, pipeline: op },
+				{ c: "vkCmdBindDescriptorSets", pipelineBindPoint: 1, layout: opl, firstSet: 0, descriptorSets: [oset] },
+				{ c: "vkCmdPushConstants", layout: opl, stageFlags: 0x20, offset: 0, size: 4, values: [...u8(new Uint32Array([at]))] },
+				{ c: "vkCmdDispatch", groupCountX: 1, groupCountY: 1, groupCountZ: 1 },
+			] });
+			const r = new Uint32Array((await cl.req({ op: "readBuffer", buffer: res, offset: 0, size: 12 })).bin.slice().buffer);
+			const d = new Uint32Array((await cl.req({ op: "readBuffer", buffer: data, offset: 0, size: 1024 })).bin.slice().buffer);
+			const outside = d.every((v, i) => (i >= 64 && i < 68) || v === 0x11111111);
+			check(`${label} out-of-bounds storage access stays in the binding, index ${at}`, [0, 1, 2, 3, 4].includes(r[0]) && r[1] === 4 && r[2] === at && outside, `read ${r[0]}, length ${r[1]}, index ${r[2]}, binding now ${[...d.slice(64, 68)]}, outside unchanged ${outside}`);
+		}
+	}
+
 	// (o) an input attachment written in subpass 0 and read in subpass 1
 	if (label === "spirv") {
 		const iA = nid(), iAv = nid(), iB = nid(), iBv = nid(), irp = nid(), ifb = nid(), p0 = nid(), fsv = nid(), iaf = nid(), idsl = nid(), ipl = nid(), ip = nid(), iset = nid();
@@ -1202,6 +1267,30 @@ async function suite(device, adapter, translator, label, shaderBytes) {
 		const per1k = (best.encode * 1000) / N;
 		perf = `encode ${per1k.toFixed(2)} ms, parse ${((best.parse * 1000) / N).toFixed(2)} ms per 1000 draws (wall incl. client encoding, chunked feed and GPU ${((best.wall * 1000) / N).toFixed(2)} ms)`;
 		check(`${label} perf: ${perf}`, per1k < 50);
+	}
+
+	// (x) a draw of 6 vertices with 3 in the vertex buffer (WebGPU refuses
+	// draw() past a vertex buffer's end; kwvk draws it indexed, whose fetches WebGPU keeps in bounds)
+	if (label === "spirv") {
+		cl.post({ op: "vkQueueSubmit", cmds: [
+			{ c: "vkCmdBeginRenderPass", renderPass: rp, framebuffer: fb, renderArea: { offset: { x: 0, y: 0 }, extent: { width: W, height: H } }, clearValues: [{ color: { float32: [0, 0, 1, 1] } }], contents: 0 },
+			{ c: "vkCmdBindPipeline", pipelineBindPoint: 0, pipeline: pipe },
+			{ c: "vkCmdSetViewport", firstViewport: 0, viewports: [{ x: 0, y: 0, width: W, height: H, minDepth: 0, maxDepth: 1 }] },
+			{ c: "vkCmdSetScissor", firstScissor: 0, scissors: [{ offset: { x: 0, y: 0 }, extent: { width: W, height: H } }] },
+			{ c: "vkCmdBindDescriptorSets", pipelineBindPoint: 0, layout: pl, firstSet: 0, descriptorSets: [set], dynamicOffsets: [256] },
+			{ c: "vkCmdBindVertexBuffers", firstBinding: 0, buffers: [vbo], offsets: [0] },
+			{ c: "vkCmdPushConstants", layout: pl, stageFlags: 0x10, offset: 0, size: 16, values: [...red] },
+			{ c: "vkCmdDraw", vertexCount: 6, instanceCount: 1, firstVertex: 0, firstInstance: 0 },
+			{ c: "vkCmdEndRenderPass" },
+		] });
+		let verr = "";
+		try {
+			await cl.req({ op: "sync" });
+		} catch (e) {
+			verr = e.message;
+		}
+		const pv = verr ? null : (await cl.req({ op: "present", image: img, readback: 1 })).bin;
+		check(`${label} draw past the end of a vertex buffer`, !verr && at(pv, W, 2, 2) === "255,0,0,255" && at(pv, W, 60, 60) === "0,0,255,255", verr || `${at(pv, W, 2, 2)} / ${at(pv, W, 60, 60)}`);
 	}
 
 	cl.post({ op: "destroy", ids: [buf, img, view, out, out2] });

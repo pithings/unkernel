@@ -169,6 +169,8 @@ struct kw_ranges {
 void kw_ranges_add(struct kw_ranges *r, VkDeviceSize lo, VkDeviceSize hi);
 struct kw_buffer {
 	uint32_t id;
+	int refs; /* 1 for the VkBuffer handle + descriptor slots, buffer views, command buffers, in-flight readbacks */
+	int dead; /* 1 once vkDestroyBuffer has unlinked it (under d->mu) */
 	VkDeviceSize size;
 	VkBufferUsageFlags usage;
 	struct kw_memory *mem;
@@ -177,6 +179,7 @@ struct kw_buffer {
 	uint64_t dirty_seq; /* the last submit (kw_device.seq) that marked it */
 	uint64_t read_seq; /* the newest submit (kw_device.seq) a readBuffer or readback of it covered */
 	uint64_t sent_seq; /* kw_device.seq when bytes of it last went to the host */
+	int local; /* bound to device-only memory (no shadow): set at the bind, read without d->mu */
 	int fresh; /* bound while its memory had no last-sent copy */
 	int linear; /* a linear-tiling image's texels (kw_image.lin): flushed at every submit */
 	struct kw_buffer *next, *prev;

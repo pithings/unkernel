@@ -361,8 +361,8 @@ sides can (Amendments, "External present").
   {messages, submits, draws, dispatches, presents, bytesWritten,
   bytesRead, translations, translateMs, pipelines, errors}.
   `VK_FEATURES` includes `clip-distances`.
-- Translator: descriptor arrays of constant size (sampled images,
-  samplers, combined image samplers, uniform and storage buffers) are
+- Translator: descriptor arrays of constant size (sampled and storage
+  images, samplers, combined image samplers, uniform and storage buffers) are
   flattened to one WGSL binding per element, numbered by the host through
   `opts.arrays["set.binding"] = { base, count }`: element i at
   `wgslBinding base + 2*i`, a combined image sampler's sampler half at
@@ -371,10 +371,10 @@ sides can (Amendments, "External present").
   it ("descriptor array at set S binding B (N elements): the host must pass
   it in opts.arrays"). Reflection entries of elements carry `arrayIndex`
   (and the Vulkan `binding`). Constant and dynamic indices both work
-  (dynamic: a switch over the elements, index out of range reads element
-  0), so the ICD may report shader{Sampled,UniformBuffer,StorageBuffer}
-  ArrayDynamicIndexing. Runtime-sized arrays and two dynamic indices in one
-  expression (`sampler2D(tex[i], smp[j])`) are rejected.
+  (dynamic: a switch over the elements, index out of range reads or
+  writes element 0), so the ICD may report shader{SampledImage,StorageImage,UniformBuffer,
+  StorageBuffer}ArrayDynamicIndexing. Runtime-sized arrays and two dynamic indices in one
+  instruction (`texture(sampler2D(tex[i], smp[j]), uv)`) are rejected.
 - Translator: input attachments (`subpassInput`) are `texture_2d` (or
   multisampled) bindings like sampled images (`kind: "texture"`), read with
   textureLoad at the fragment's position: the host binds the attachment's
@@ -443,8 +443,8 @@ sides can (Amendments, "External present").
     its flags guest-side; with WAIT send it after the fence/submit, values
     of queries not yet ended read 0 with available 0).
   - Descriptor arrays: set layout bindings with descriptorCount > 1 work
-    for what the translator flattens (sampled images, samplers, combined
-    image samplers, uniform and storage buffers, constant size). The host
+    for what the translator flattens (sampled and storage images, samplers,
+    combined image samplers, uniform and storage buffers, constant size). The host
     numbers them per set layout: array bindings in binding order get WGSL
     bindings from `2 * (highest binding + 1)` up, `2 * count` each (WebGPU
     allows binding numbers < 1000). vkUpdateDescriptorSets honours
@@ -504,8 +504,8 @@ sides can (Amendments, "External present").
   host lists them, `vkResetQueryPool`, `getQueryPoolResults` formatted
   guest-side per the flags; timestampValidBits 64 and
   timestampComputeAndGraphics when the hello features have
-  `timestamp-query`); shader{SampledImage,UniformBuffer,StorageBuffer}
-  ArrayDynamicIndexing reported; input attachments allowed (4 per stage).
+  `timestamp-query`); shader{SampledImage,StorageImage,UniformBuffer,
+  StorageBuffer}ArrayDynamicIndexing reported; input attachments allowed (4 per stage).
   The ICD sends with MSG_NOSIGNAL; once the stream ends every wait,
   submit, acquire, present and query returns VK_ERROR_DEVICE_LOST.
   Finite fence timeouts are honoured (waits poll the stream in slices of
@@ -1182,6 +1182,15 @@ sides can (Amendments, "External present").
   block, which the host writes per draw (an indirect draw's from a copy of
   its record made before the render pass); pipelines whose layout has as many
   sets as WebGPU has bind groups read 0 (logged once).
+- Robust buffer access (2026-12-30, ICD, host): robustBufferAccess holds
+  as WebGPU keeps every shader access inside its binding, each binding lies
+  in its VkBuffer's own GPU buffer, and draws past the end of a vertex or
+  index buffer go as "Features for DXVK" says. Not covered, and losing the
+  device: a vkCmdDraw past a vertex buffer's end of more than 2^24 vertices
+  or with a firstVertex over 2^31 - 1, and a buffer binding smaller than
+  WebGPU's minimum binding size for the shader's block. Image atomics on
+  storage texel buffers are not checked against the view: past its end they
+  reach other words of the binding, or none outside it.
 - 16-bit packed formats (2026-12-30, host): R4G4B4A4, B4G4R4A4, R5G6B5,
   B5G6R5, R5G5B5A1, B5G5R5A1 and A1R5G5B5 (2 to 8) are listed as sampled,
   filterable, blendable attachments, kept as RGBA8 like the formats of

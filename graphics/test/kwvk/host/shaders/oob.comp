@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: MIT
+#version 450
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0) buffer Data { uint d[]; } data;
+layout(set = 0, binding = 1) buffer Res { uint r[]; } res;
+layout(push_constant) uniform P { uint at; } pc;
+void main() {
+	res.r[0] = data.d[pc.at];
+	res.r[1] = data.d.length();
+	data.d[pc.at] = 0xdeadu;
+	res.r[2] = pc.at;
+}

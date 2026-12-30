@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: MIT
+#version 450
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0, r32f) uniform readonly image2D src[2];
+layout(set = 0, binding = 1, r32f) uniform image2D dst[2];
+void main() {
+	uint i = gl_WorkGroupID.x; // dynamically uniform, not constant
+	ivec2 p = ivec2(gl_WorkGroupID.y, 0);
+	vec4 v = imageLoad(src[1u - i], p);
+	imageStore(dst[i], p, v + vec4(float(i)));
+	// read and written in one expression: two dynamic indices
+	imageStore(dst[i], p, imageLoad(dst[i], p) + imageLoad(src[i], p));
+}

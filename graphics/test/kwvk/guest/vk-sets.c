@@ -11,7 +11,8 @@
 // directly (HOST_COHERENT: no invalidate). Also checked: bytes of a bound
 // range the shader does not write, changed by the CPU while the GPU works,
 // keep the CPU's value; parts of the dynamic buffer outside the bound
-// range keep theirs. Exit 0 on success.
+// range keep theirs. Last, the first set again after the buffer in a binding
+// the shader does not use (5) and its memory are gone. Exit 0 on success.
 #include "vk-common.h"
 
 #include "sets_comp.h"
@@ -52,25 +53,27 @@ int main(void)
 	VkDeviceSize align = props.limits.minStorageBufferOffsetAlignment;
 	VkDeviceSize stride = (N * 4 + align - 1) / align * align; /* one dynamic region per run */
 
-	struct buf src, a0, a1, o3, dyn;
+	struct buf src, a0, a1, o3, dyn, gone;
 	mkbuf(&c, &src, N * 4);
 	mkbuf(&c, &a0, (N + EXTRA) * 4);
 	mkbuf(&c, &a1, (N + EXTRA) * 4);
 	mkbuf(&c, &o3, (LEAD + N + EXTRA) * 4);
 	mkbuf(&c, &dyn, 3 * stride);
+	mkbuf(&c, &gone, N * 4);
 	for (uint32_t i = 0; i < N; i++)
 		src.p[i] = i + 1;
 	for (uint32_t i = 0; i < LEAD; i++)
 		o3.p[i] = 0xa0000000u + i;
 
-	VkDescriptorSetLayoutBinding lb[5] = {
+	VkDescriptorSetLayoutBinding lb[6] = {
 		{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
 		{1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
 		{2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
 		{3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
 		{4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+		{5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, /* not in the shader */
 	};
-	VkDescriptorSetLayoutCreateInfo lci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 5, .pBindings = lb};
+	VkDescriptorSetLayoutCreateInfo lci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 6, .pBindings = lb};
 	VkDescriptorSetLayout dsl;
 	CHECK(vkCreateDescriptorSetLayout(c.dev, &lci, NULL, &dsl));
 	VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
@@ -85,7 +88,7 @@ int main(void)
 	VkPipeline pipe;
 	CHECK(vkCreateComputePipelines(c.dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe));
 
-	VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 3}};
+	VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 15}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 3}};
 	VkDescriptorPoolCreateInfo dpci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 3, .poolSizeCount = 2, .pPoolSizes = ps};
 	VkDescriptorPool dp;
 	CHECK(vkCreateDescriptorPool(c.dev, &dpci, NULL, &dp));
@@ -97,20 +100,23 @@ int main(void)
 
 	/* run 0: one write from binding 0 over 4 descriptors: src -> 0, (1 has
 	 * none), a0 -> 2[0], a1 -> 2[1], o3 -> 3; the dynamic one on its own */
-	VkDescriptorBufferInfo bi[5] = {
+	VkDescriptorBufferInfo bi[6] = {
 		{src.b, 0, VK_WHOLE_SIZE},
 		{a0.b, 0, VK_WHOLE_SIZE},
 		{a1.b, 0, VK_WHOLE_SIZE},
 		{o3.b, LEAD * 4, VK_WHOLE_SIZE},
 		{dyn.b, 0, N * 4},
+		{gone.b, 0, VK_WHOLE_SIZE},
 	};
-	VkWriteDescriptorSet w[2] = {
+	VkWriteDescriptorSet w[3] = {
 		{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = sets[0], .dstBinding = 0, .descriptorCount = 4,
 			.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = bi},
 		{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = sets[0], .dstBinding = 4, .descriptorCount = 1,
 			.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, .pBufferInfo = &bi[4]},
+		{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = sets[0], .dstBinding = 5, .descriptorCount = 1,
+			.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[5]},
 	};
-	vkUpdateDescriptorSets(c.dev, 2, w, 0, NULL);
+	vkUpdateDescriptorSets(c.dev, 3, w, 0, NULL);
 	/* run 1: copied from set 0, the same spill-over on both sides */
 	VkCopyDescriptorSet cp[2] = {
 		{.sType = VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, .srcSet = sets[0], .srcBinding = 0, .dstSet = sets[1], .dstBinding = 0, .descriptorCount = 4},
@@ -147,13 +153,18 @@ int main(void)
 	VkFence fence;
 	CHECK(vkCreateFence(c.dev, &fci, NULL, &fence));
 
-	static const char *how[3] = {"write", "copy", "template"};
-	for (uint32_t run = 0; run < 3; run++) {
-		uint32_t k = 2 + 3 * run, pc[2] = {k, N}, doff = (uint32_t)(run * stride);
+	static const char *how[4] = {"write", "copy", "template", "destroyed unused buffer"};
+	for (uint32_t run = 0; run < 4; run++) {
+		uint32_t k = 2 + 3 * run, pc[2] = {k, N}, doff = (uint32_t)(run % 3 * stride);
+		if (run == 3) {
+			vkUnmapMemory(c.dev, gone.m);
+			vkDestroyBuffer(c.dev, gone.b, NULL);
+			vkFreeMemory(c.dev, gone.m, NULL);
+		}
 		VkCommandBufferBeginInfo bgi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
 		CHECK(vkBeginCommandBuffer(cb, &bgi));
 		vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
-		vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &sets[run], 1, &doff);
+		vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &sets[run % 3], 1, &doff);
 		vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, pc);
 		vkCmdDispatch(cb, N / 64, 1, 1);
 		CHECK(vkEndCommandBuffer(cb));

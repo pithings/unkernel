@@ -262,6 +262,9 @@ try {
 	check("arrays.frag: without opts.arrays throws", /opts\.arrays/.test((e as Error).message), (e as Error).message);
 }
 
+const ia = run("imgarrays.comp", "imgarrays.comp.spv", { stage: "compute", entryPoint: "main", arrays: arraysAll });
+check("imgarrays.comp: dynamic indices in one expression, a switch each", (ia?.wgsl.match(/switch/g) ?? []).length === 5 && has(ia, /case 1: \{\s*textureStore\(dst_1_/), ia?.wgsl);
+
 const gv = run("gtkish.vert", "gtkish.vert.spv", { stage: "vertex", entryPoint: "main", flipY: true, spec: { 0: 1 } });
 check("gtkish.vert: array varyings flattened to consecutive locations", [1, 2, 3, 4].every((l) => has(gv, new RegExp(`@location\\(${l}\\) @interpolate\\(flat\\) \\w+: vec4<f32>,`))));
 const gf = run("gtkish.frag", "gtkish.frag.spv", { stage: "fragment", entryPoint: "main", spec: { 1: 2 }, arrays: { "0.0": { base: 0, count: 3 } } });
