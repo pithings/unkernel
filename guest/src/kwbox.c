@@ -26,6 +26,8 @@
  *                         already fills DEV. The base's /init runs it on
  *                         /data, whose disk the host may have made larger
  *                         (the page's Disk size setting)
+ *   kwbox image-user USER[:GROUP] COMMAND [ARG...]
+ *                         run a Docker image's command as its configured user
  *   any other name        kwcmd's host command of that name: the links
  *                         /run/kw/bin/NAME -> /usr/bin/kwbox that
  *                         `kwbox cmd sync` makes (kwcmd.c)
@@ -36,8 +38,11 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <linux/fs.h>
@@ -104,6 +109,61 @@ static int growfs_main(int argc, char **argv)
 	return 0;
 }
 
+/* Docker's USER may be a name or a numeric uid, with an optional group.
+ * An unmapped uid defaults to gid 0. An explicit group sets only that gid. */
+static int image_id(const char *text, uint32_t *id)
+{
+	if (!*text || text[strspn(text, "0123456789")])
+		return 0;
+	errno = 0;
+	unsigned long n = strtoul(text, NULL, 10);
+	if (errno || n >= UINT32_MAX)
+		return -1;
+	*id = n;
+	return 1;
+}
+
+static int image_user_main(int argc, char **argv)
+{
+	if (argc < 3) {
+		fprintf(stderr, "usage: kwbox image-user USER[:GROUP] COMMAND [ARG...]\n");
+		return 2;
+	}
+	char *user = argv[1], *group = strchr(user, ':');
+	if (group)
+		*group++ = '\0';
+	uint32_t uid, gid;
+	int numeric = image_id(user, &uid);
+	struct passwd *pw = numeric > 0 ? getpwuid(uid) : getpwnam(user);
+	if (numeric < 0 || (!numeric && !pw)) {
+		fprintf(stderr, "unkernel image: unknown user %s\n", user);
+		return 1;
+	}
+	if (pw)
+		uid = pw->pw_uid;
+	gid = pw ? pw->pw_gid : 0;
+	if (group && *group) {
+		numeric = image_id(group, &gid);
+		struct group *gr = numeric > 0 ? NULL : getgrnam(group);
+		if (numeric < 0 || (!numeric && !gr)) {
+			fprintf(stderr, "unkernel image: unknown group %s\n", group);
+			return 1;
+		}
+		if (gr)
+			gid = gr->gr_gid;
+	}
+	if (setenv("HOME", pw && *pw->pw_dir ? pw->pw_dir : "/", 0) ||
+	    (pw && (!group || !*group) ? initgroups(pw->pw_name, gid) : setgroups(0, NULL)) ||
+	    setgid(gid) || setuid(uid)) {
+		perror("unkernel image: set command credentials");
+		return 1;
+	}
+	execvp(argv[2], argv + 2);
+	int err = errno;
+	fprintf(stderr, "unkernel image: %s: %s\n", argv[2], strerror(err));
+	return err == ENOENT ? 127 : 126;
+}
+
 int main(int argc, char **argv)
 {
 	const char *base = argc ? strrchr(argv[0], '/') : NULL;
@@ -123,6 +183,8 @@ int main(int argc, char **argv)
 	}
 	if (argc >= 2 && !strcmp(argv[1], "growfs"))
 		return growfs_main(argc - 1, argv + 1);
-	fprintf(stderr, "usage: kwbox TOOL [ARG...], TOOL one of tty 9p vsock shm wasi cmd vtest growfs\n");
+	if (argc >= 2 && !strcmp(argv[1], "image-user"))
+		return image_user_main(argc - 1, argv + 1);
+	fprintf(stderr, "usage: kwbox TOOL [ARG...], TOOL one of tty 9p vsock shm wasi cmd vtest growfs image-user\n");
 	return 2;
 }
