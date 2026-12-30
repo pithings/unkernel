@@ -180,6 +180,7 @@ struct kw_buffer {
 	uint64_t read_seq; /* the newest submit (kw_device.seq) a readBuffer or readback of it covered */
 	uint64_t sent_seq; /* kw_device.seq when bytes of it last went to the host */
 	int local; /* bound to device-only memory (no shadow): set at the bind, read without d->mu */
+	uint32_t sends; /* counts the writeBuffer spans, for a readBuffer to tell that its bytes are older */
 	int fresh; /* bound while its memory had no last-sent copy */
 	int linear; /* a linear-tiling image's texels (kw_image.lin): flushed at every submit */
 	struct kw_buffer *next, *prev;

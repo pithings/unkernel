@@ -1120,18 +1120,21 @@ static void send_diff_range(struct kw_device *d, struct kw_buffer *b, uint64_t l
 			i += step;
 		}
 		size_t end = last + 4;
+		/* copied first, and sent from the copy: a word another thread
+		 * changes meanwhile then differs from it, and is sent next time */
+		memcpy(t + start, s + start, end - start);
 		/* frames stay well under the host's 256 MiB cap */
 		for (size_t o = start; o < end; o += 16u << 20) {
 			size_t len = end - o < (16u << 20) ? end - o : (16u << 20);
 			struct jb j = {0};
 			jb_printf(&j, "{\"op\":\"writeBuffer\",\"buffer\":%u,\"offset\":%zu}", b->id, o);
-			link_send(d->link, &j, s + o, len, 0);
+			link_send(d->link, &j, t + o, len, 0);
 			jb_free(&j);
 			kw_stats.write_bytes += len;
 			kw_stats.writes++;
 		}
-		memcpy(t + start, s + start, end - start);
 		b->sent_seq = d->seq;
+		b->sends++;
 		i = end;
 	}
 }
@@ -1216,7 +1219,10 @@ void kw_ranges_add(struct kw_ranges *r, VkDeviceSize lo, VkDeviceSize hi)
  * last flush (the shadow differs from the last-sent copy) keeps the CPU's
  * value, as the GPU cannot have written it too (that would be a data race
  * the app may not have); the next flush sends it. Unmapped memory (no
- * last-sent copy) has no CPU writes.
+ * last-sent copy) has no CPU writes. Only words the GPU changed (the bytes
+ * differ from the last-sent copy) are stored to: another thread may be
+ * writing any other word right now, and a store of its old value would
+ * revert that.
  */
 static void merge_read(uint8_t *shadow, uint8_t *sent, const uint8_t *bin, size_t n)
 {
@@ -1225,23 +1231,40 @@ static void merge_read(uint8_t *shadow, uint8_t *sent, const uint8_t *bin, size_
 		return;
 	}
 	size_t i = 0;
-	/* blocks the CPU left alone (the usual case) at memcmp/memcpy speed */
-	for (; i + 4 <= n;) {
+	while (i + 4 <= n) {
+		/* blocks the GPU left alone, at memcmp speed */
 		size_t blk = n - i >= 4096 ? 4096 : (n - i) & ~(size_t)3;
-		if (blk >= 64 && !memcmp(shadow + i, sent + i, blk)) {
-			memcpy(shadow + i, bin + i, blk);
-			memcpy(sent + i, bin + i, blk);
+		if (!memcmp(sent + i, bin + i, blk)) {
 			i += blk;
 			continue;
 		}
-		size_t e = i + (blk < 64 ? blk : 64);
-		for (; i < e; i += 4) {
-			if (!memcmp(shadow + i, sent + i, 4))
-				memcpy(shadow + i, bin + i, 4);
-			memcpy(sent + i, bin + i, 4);
+		for (size_t e = i + blk; i < e;) {
+			if (e - i >= 64) {
+				/* 16 words, all changed by the GPU and none by the CPU: at memcpy speed */
+				uint32_t a[16], b[16], same = 0;
+				memcpy(a, sent + i, 64);
+				memcpy(b, bin + i, 64);
+				for (int k = 0; k < 16; k++)
+					same |= a[k] == b[k];
+				if (!same && !memcmp(shadow + i, a, 64)) {
+					memcpy(shadow + i, b, 64);
+					memcpy(sent + i, b, 64);
+					i += 64;
+					continue;
+				}
+			}
+			for (size_t w = i + (e - i < 64 ? e - i : 64); i < w; i += 4) {
+				if (!memcmp(sent + i, bin + i, 4))
+					continue;
+				if (!memcmp(shadow + i, sent + i, 4))
+					memcpy(shadow + i, bin + i, 4);
+				memcpy(sent + i, bin + i, 4);
+			}
 		}
 	}
 	for (; i < n; i++) {
+		if (sent[i] == bin[i])
+			continue;
 		if (shadow[i] == sent[i])
 			shadow[i] = bin[i];
 		sent[i] = bin[i];
@@ -1265,7 +1288,7 @@ void kw_readback(struct kw_device *d, struct kw_memory *only)
 {
 	enum { MAXR = 64 };
 	struct kw_buffer *bs[MAXR];
-	uint32_t rs[MAXR];
+	uint32_t rs[MAXR], sends[MAXR];
 	uint64_t offs[MAXR];
 	int64_t t0 = kw_now();
 	/* one readback at a time: a thread that finds nothing marked must not
@@ -1303,6 +1326,7 @@ void kw_readback(struct kw_device *d, struct kw_memory *only)
 					  (unsigned long long)(hi - lo));
 				bs[n] = buf_ref(b);
 				offs[n] = lo;
+				sends[n] = b->sends;
 				rs[n++] = link_send(d->link, &j, NULL, 0, 1);
 				jb_free(&j);
 			}
@@ -1325,7 +1349,14 @@ void kw_readback(struct kw_device *d, struct kw_memory *only)
 			if (!b->dead && b->mem && rep->bin && b->offset + offs[i] < round4(b->mem->size)) {
 				uint64_t at = b->offset + offs[i], room = round4(b->mem->size) - at;
 				size_t n2 = rep->binlen < room ? rep->binlen : room;
-				merge_read(b->mem->shadow + at, b->mem->sent ? b->mem->sent + at : NULL, rep->bin, n2);
+				if (b->sends == sends[i]) {
+					merge_read(b->mem->shadow + at, b->mem->sent ? b->mem->sent + at : NULL, rep->bin, n2);
+				} else {
+					/* another thread's flush sent bytes of it after the
+					 * request: these are older, and would revert them */
+					kw_ranges_add(&b->dirty, offs[i], offs[i] + rep->binlen);
+					more = 1;
+				}
 			}
 			pthread_mutex_unlock(&d->mu);
 			buf_unref(b);
