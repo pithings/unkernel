@@ -81,7 +81,8 @@ install_x86_ld "$stage" x86_64:/lib/ld-musl-x86_64.so.1 x86_64:/lib64/ld-linux-x
 # with the image's keys) in a boot of the tree as it is (an uncompressed
 # erofs image of it, on the base bundle), and what that changed in the
 # root overlay's upper layer (ctime after a stamp: the files, the
-# directories they are in, apk's database; deletions as whiteouts) comes
+# directories they are in, apk's database; deletions as whiteouts; not
+# /var/log, empty upstream, where apk.log has the time of the run) comes
 # out as a tar and goes into the tree. apk records a package added from a
 # file as pinned to it in /etc/apk/world ("doas><Q1..."): the names stay,
 # so that apk upgrade upgrades them. busybox's find has no -cnewer, hence
@@ -109,7 +110,7 @@ if [ -n "$have_base" ]; then
 		cd $u
 		: > /tmp/kw-list
 		: > /tmp/kw-gone
-		find . -mindepth 1 ! -path './kw-apks*' | sort | while IFS= read -r p; do
+		find . -mindepth 1 ! -path './kw-apks*' ! -path './var/log/*' | sort | while IFS= read -r p; do
 			[ \$(stat -c %Z \"\$p\") -ge \$t ] || continue
 			if [ -c \"\$p\" ]; then echo \"\$p\" >> /tmp/kw-gone; else echo \"\$p\" >> /tmp/kw-list; fi
 		done
