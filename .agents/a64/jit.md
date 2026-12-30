@@ -505,11 +505,13 @@ is an exact cancellation). With FZ set, the result in range also needs
 operands that are not subnormal, and an exact zero calls the interpreter:
 checking its operands as well cost about 70 module bytes per op, enough
 that a region of glibc `sin` no longer grew within the 32 KiB emit
-buffer (np.sin on float64 5-7% slower, 2026-12-05). Other cases use the
-interpreter; with IXC clear it is a call as before (2026-12-01, i7-10700K,
-a loop of 32 FMADDs: double 103 to 529 MIPS, single 226 to 442 with IXC
-set; IXC clear 27.1 against 27.5 and 30.9 against 31.0; kbench `fp` 309 to
-562). FCVTZS/FCVTZU and the other FCVT*[SU] do all of toFixed inline (NaN
+buffer (np.sin on float64 5-7% slower, 2026-12-05). With IXC and FZ clear a
+non-zero result in range is written when it is exact: the product's error (a
+second FMA) and the sum's (TwoSum) are both zero, the product and the addend
+zeros or with biased exponents in 60..2043 (single 30..251). Other cases use
+the interpreter (2026-12-01, i7-10700K, a loop of 32 FMADDs: double 103 to
+529 MIPS, single 226 to 442 with IXC set; kbench `fp` 309 to 562).
+FCVTZS/FCVTZU and the other FCVT*[SU] do all of toFixed inline (NaN
 to 0, saturation, IOC) under any RMode, rounding in binary64 first; they
 call the interpreter for subnormal inputs with FZ set. FRINT* round in
 binary64 (FRINTA: the truncation, one more away from zero when the cut

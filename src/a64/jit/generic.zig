@@ -725,7 +725,8 @@ pub fn emit(e: *Emit, f: Fast, at: At) void {
 // TwoSum over bounded exponents unless the error is near half an ulp or the
 // result a power of two; and with any FPSR for an exact zero result (a
 // zero sum in f64; double: from non-zero operands, r and both errors
-// zero). Conversions to an integer take the path while the rounded value
+// zero); `fmaFused` also takes an exact result in range with IXC clear.
+// Conversions to an integer take the path while the rounded value
 // is in range (no IOC), under any RMode (their rounding is fixed, done in
 // binary64: roundF64), from an integer always (the result
 // is a normal number or zero), double to single for a result in range or a
@@ -1749,12 +1750,13 @@ fn fpFast(e: *Emit, f: Fast, at: At) void {
 /// flag), with any FPSR and FPCR.FZ clear (one mask test: checking the
 /// operands for denormals under FZ here cost about 70 module bytes per op,
 /// and module bytes decide how far a region grows within the emit buffer).
-/// Anything else calls the interpreter: with FPSR.IXC
-/// clear inexactness would need the FMA's error (ErrFma, about 20 more
-/// ops), and the state is brief (IXC is sticky). The operands are looked
-/// at only for a zero result (extracting them for every cold pass cost
-/// the IXC-clear case about 3%). Locals: t0 the result, l_q the double hot-path
-/// v128 result, t1 "an exact zero", t4..t6 the operands on the cold path.
+/// And with FPSR.IXC clear and FPCR.FZ clear, an exact result in range: the
+/// product's error (a second FMA) and the sum's (TwoSum) are both zero, with
+/// the product and the addend zeros or in `fmaExactRange`. Anything else
+/// calls the interpreter, an inexact result with IXC clear too (it sets IXC,
+/// which is sticky). Locals: t0 the result, l_q the double hot-path v128
+/// result, l_q + 1 the product, t1 "exact, no flag", t3 and l_u + 0..4
+/// TwoProd's and TwoSum's, t4..t6 the operands on the cold path.
 fn fmaFused(e: *Emit, f: Fast, at: At) void {
     const dbl = f.h == 1;
     const t0 = cm.l_t;
