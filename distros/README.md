@@ -31,20 +31,17 @@ the repository's `tools/`.
 | `tools/` | host tools: `mktree.py` (an image's tar stream and id), `erofs-utils.sh` (pinned mkfs.erofs, with `erofs-utils-patches/`), `erofs-trace.py` (the files a traced boot read), `distros-json.mjs` (the index), `vm-run.ts` (run a command in an image at build time); `pins.sh` (erofs-utils, lz4, zstd) |
 | `NAME/` | `build.sh`, `pins.sh`, `rootfs/` (files added to the image); Debian: `tools/` (apt-lz4) |
 
-`distros.json` (written by `distros/build.sh distro` and `index`, and
-refreshed by `kernel/build.sh base`, `kernel`, `smp`, `lower` and
-`datadisk`) indexes the images of the output directory for the base bundle
-(the one of `KW_BASE_OUT`, else `vendor/build/bundle/unkernel.wasm`); a
-release publishes it with the images and the bundle:
+`distros.json` (written by `distros/build.sh distro` and `index`) indexes
+the images of the output directory; a release publishes it with them:
 
 ```json
-{ "abi": 8, "base": "base-<hash>",
-  "distros": [{ "name": "alpine", "file": "alpine.erofs", "size": 4317184, "sha256": "<hex>", "image": "alpine-3.24.4-<hash>" }] }
+{ "distros": [{ "name": "alpine", "file": "alpine.erofs", "size": 4317184, "sha256": "<hex>", "image": "alpine-3.24.4-<hash>" }] }
 ```
 
 One entry per distro: `NAME.erofs`, or `NAME.ext4` without one; Alpine
-first, then by name. `abi` is the bundle's `KW_ABI_VERSION`, `base` its
-base id (`/kw/layer/usr/lib/kw-base`), `image` the image id from `NAME.id`.
+first, then by name. `image` is the image id from `NAME.id`. It names no
+base bundle, since an image also runs on a newer one (Conventions); an
+older release's has the fields `abi` and `base`, which readers ignore.
 
 ## Conventions
 

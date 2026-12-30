@@ -21,8 +21,8 @@
 //                      the mirror sends files as they are, and gzip is the
 //                      one format every browser's DecompressionStream has
 //   page.json          what a page build needs without downloading any of
-//                      them: the tag, the kwemu ABI, the base id, the Linux
-//                      release (the bundle's banner), the files (kernel,
+//                      them: the tag, the bundle's kwemu ABI, base id and
+//                      Linux release (its banner), the files (kernel,
 //                      kernelSmp, gl, vk; null where there is none), each
 //                      with its name, size and sha256 and those of its .gz
 //                      (`gz`, where there is one), and distros.json's entries
@@ -71,10 +71,9 @@ async function gzipAll(): Promise<void> {
 
 const bundlePath = path.join(dir, "unkernel.wasm");
 const bundle = new Uint8Array(await readFile(bundlePath));
-const index = JSON.parse(await readFile(path.join(dir, "distros.json"), "utf8")) as { abi: number | null; base: string | null; distros: unknown[] };
+const index = JSON.parse(await readFile(path.join(dir, "distros.json"), "utf8")) as { distros: unknown[] };
 const info = await bundleInfo(bundle);
-if (info.abi === null || info.abi !== index.abi) die(`unkernel.wasm has kwemu ABI ${info.abi ?? "unknown"}, distros.json says ${index.abi ?? "none"}`);
-if (index.base && info.base !== index.base) die(`unkernel.wasm is base ${info.base ?? "unknown"}, distros.json was made for ${index.base}`);
+if (info.abi === null || !info.base) die(`unkernel.wasm is no base bundle: kwemu ABI ${info.abi ?? "unknown"}, base ${info.base ?? "unknown"}`);
 const linux = banner(bundle);
 if (!linux) die("unkernel.wasm has no Linux banner");
 
@@ -96,7 +95,7 @@ for (const a of GX_ARTIFACTS) {
 
 const page = { tag: tag ?? null, abi: info.abi, base: info.base, linux, kernel, kernelSmp, ...gx, distros: index.distros };
 await writeFile(path.join(dir, "page.json"), `${JSON.stringify(page, null, "\t")}\n`);
-console.log(`page-assets: ${tag ?? "(no tag)"}, Linux ${linux}, ABI ${info.abi}, base ${info.base ?? "?"}: ` +
+console.log(`page-assets: ${tag ?? "(no tag)"}, Linux ${linux}, ABI ${info.abi}, base ${info.base}: ` +
 	`${kernel.file} ${kernel.size} bytes, ${kernelSmp ? `${kernelSmp.file} ${kernelSmp.size} bytes` : "no SMP kernel"}, ` +
 	`${GX_ARTIFACTS.map((a) => `${a.what}: ${gx[a.key] ? "yes" : "none"}`).join(", ")}; ` +
 	`gzipped: ${[...gzipped].map(([f, g]) => `${f} ${g.size} bytes`).join(", ")}`);

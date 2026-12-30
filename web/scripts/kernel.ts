@@ -215,7 +215,8 @@ export interface PageArtifactFiles {
 
 /** One entry of distros.json (distros/tools/distros-json.mjs). */
 interface IndexEntry { name: string; file: string; size: number; sha256: string; image?: string | null }
-interface DistrosIndex { abi: number | null; base: string | null; distros: IndexEntry[] }
+/** distros.json (one from an older release has more fields, which nothing reads). */
+interface DistrosIndex { distros: IndexEntry[] }
 const UA = { "user-agent": "unkernel-web-build" };
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const log = (msg: string) => console.log(`[kernel] ${msg}`);
@@ -252,9 +253,9 @@ async function wantAbi(): Promise<number> {
 	return want;
 }
 
-/** A base bundle's kwemu ABI and base id (kernel/tools/bundle.mjs, distros/tools/distros-json.mjs). */
+/** A base bundle's kwemu ABI and base id (kernel/tools/bundle.mjs). */
 export async function bundleInfo(bytes: Uint8Array): Promise<{ abi: number | null; base: string | null }> {
-	const { bundleInfo } = (await import(new URL("../../distros/tools/distros-json.mjs", import.meta.url).href)) as {
+	const { bundleInfo } = (await import(new URL("../../kernel/tools/bundle.mjs", import.meta.url).href)) as {
 		bundleInfo(wasm: Uint8Array): { abi: number | null; base: string | null };
 	};
 	return bundleInfo(bytes);
@@ -401,18 +402,18 @@ async function download(r: Resolved, name: string, why: string): Promise<Uint8Ar
 	return bytes;
 }
 
-/** distros.json's content, checked: this checkout's ABI, well-formed entries, at least one image. */
-function checkIndex(j: DistrosIndex, tag: string, want: number): IndexEntry[] {
+/** page.json's ABI, which is its bundle's (page-assets.ts), and its images, checked: this checkout's ABI, well-formed entries, at least one image. */
+function checkPage(j: PageJson, tag: string, want: number): IndexEntry[] {
 	if (j.abi !== want) {
-		throw new Error(`release ${tag}: distros.json says kwemu ABI ${j.abi ?? "unknown"}, this checkout's include/kw_emu.h has ${want}: ` +
+		throw new Error(`release ${tag}: ${PAGE_ASSET} says kwemu ABI ${j.abi ?? "unknown"}, this checkout's include/kw_emu.h has ${want}: ` +
 			`the release was built for another guest CPU or kernel contract. Cut a release from this checkout first (.github/workflows/release.yml), ` +
 			`build from a local build (KW_LOCAL=1, or KW_KERNEL and KW_DISTROS) or pick a matching release (KW_KERNEL_RELEASE=<tag>)`);
 	}
-	if (!Array.isArray(j.distros) || !j.distros.length) throw new Error(`release ${tag}: distros.json lists no images`);
+	if (!Array.isArray(j.distros) || !j.distros.length) throw new Error(`release ${tag}: ${PAGE_ASSET} lists no images`);
 	for (const d of j.distros) {
 		const m = IMAGE_RE.exec(String(d.file));
 		if (!m || m[1] !== d.name || !Number.isSafeInteger(d.size) || d.size <= 0 || !/^[0-9a-f]{64}$/.test(String(d.sha256)))
-			throw new Error(`release ${tag}: distros.json: a bad entry ${JSON.stringify(d)}`);
+			throw new Error(`release ${tag}: ${PAGE_ASSET}: a bad entry ${JSON.stringify(d)}`);
 	}
 	return j.distros;
 }
@@ -449,8 +450,7 @@ async function releaseSource(why: string): Promise<PageSource> {
 	let j: PageJson & PageArtifacts;
 	try { j = JSON.parse(Buffer.from(bytes).toString("utf8")) as PageJson & PageArtifacts; }
 	catch { throw new Error(`release ${r.tag}: ${PAGE_ASSET} is not JSON`); }
-	const abi = await wantAbi();
-	const entries = checkIndex({ abi: j.abi, base: j.base, distros: j.distros }, r.tag, abi);
+	const entries = checkPage(j, r.tag, await wantAbi());
 	const okFile = (f: PageFile | null | undefined) => !!f && /^[a-z0-9.-]+$/.test(f.file) && Number.isSafeInteger(f.size) && /^[0-9a-f]{64}$/.test(f.sha256);
 	const okArtifact = (a: GxArtifact, e: PageFile | PageFile[] | null | undefined) =>
 		!e || (a.files.length === 1 ? !Array.isArray(e) && okFile(e) : Array.isArray(e) && e.length === a.files.length && e.every(okFile));

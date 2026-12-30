@@ -7,8 +7,7 @@
 #                                       NAME.ext4 (NAME/build.sh),
 #                                       default: every distro; then index
 #   distros/build.sh index              distros.json next to the images: the
-#                                       index of every image there, with the
-#                                       base bundle's ABI and base id
+#                                       index of every image there
 #                                       (tools/distros-json.mjs)
 #   distros/build.sh list               the distros and their pinned versions
 #
@@ -40,15 +39,14 @@ run_distro() {
 }
 
 # index: distros.json in the distro output directory (KW_DISTRO_OUT, else
-# $KW_BUILD/distro), for the base bundle of KW_BASE_OUT (else
-# $KW_BUILD/bundle/unkernel.wasm).
+# $KW_BUILD/distro).
 index() {
 	(
-		. "$here/lib/env.sh"   # build, base_bundle
+		. "$here/lib/env.sh"   # build
 		local out
 		out="$(realpath -m "${KW_DISTRO_OUT:-$build/distro}")"
 		mkdir -p "$out"
-		node "$here/tools/distros-json.mjs" "$out" --bundle "$base_bundle"
+		node "$here/tools/distros-json.mjs" "$out"
 	)
 }
 

@@ -24,7 +24,7 @@
 # `kernel` builds the UP kernel only (the quick loop for kernel work), `smp`
 # the SMP kernel only (vendor/build/kernel-smp, with kwemu built with atomics
 # in vendor/build/kwemu-smp); each refreshes the bundle (when the base
-# initramfs exists) and distros.json. The bundle carries the patch to the
+# initramfs exists). The bundle carries the patch to the
 # SMP kernel when that kernel was built from the same tree as the UP one
 # (the kernels' banners, kernel/tools/bundle.mjs --smp), and otherwise
 # leaves it out with a warning (run `smp` after `kernel`).
@@ -128,9 +128,8 @@ BINARYEN_SHA256_aarch64=9dee1c7735f4aaff2a18bd62b6087147f49dff66e709de436ffa7560
 
 ksrc="${KSRC:-$vendor/src/linux-wasm-kernel}"
 kout="${KOUT:-$build/kernel}"
-# The base initramfs and its bundle (base/build.sh, distros/lib/env.sh), the distro images.
+# The base initramfs and its bundle (base/build.sh, distros/lib/env.sh).
 base_out="$(realpath -m "${KW_BASE_OUT:-$build/initramfs}")"
-distro_out="$(realpath -m "${KW_DISTRO_OUT:-$build/distro}")"
 kout_smp="${KOUT_SMP:-$build/kernel-smp}"
 toolchain="$vendor/toolchain/bin"
 
@@ -560,23 +559,10 @@ build_datadisk() {
 	rm -f "$img" "$conf"
 }
 # After a kernel rebuild: keep the bundle (the default of the CLI, the SDK
-# and the page) in step when the base initramfs exists, and with it the
-# ABI and base id in distros.json when there are distro images.
+# and the page) in step when the base initramfs exists.
 refresh_bundle() {
 	[ -f "$base_out/base.cpio" ] && [ -f "$kout/vmlinux32.wasm" ] || return 0
 	bundle_base
-	refresh_index
-}
-
-# distros.json (distros/build.sh index), when there are distro images and the
-# bundle and the images are both the main outputs or both elsewhere
-# (KW_BASE_OUT and KW_DISTRO_OUT), so a build beside the main outputs does
-# not rewrite the main index.
-refresh_index() {
-	[ -z "${KW_BASE_OUT:-}" ] && [ -z "${KW_DISTRO_OUT:-}" ] ||
-		{ [ -n "${KW_BASE_OUT:-}" ] && [ -n "${KW_DISTRO_OUT:-}" ]; } || return 0
-	compgen -G "$distro_out/*.id" >/dev/null || return 0
-	"$root/distros/build.sh" index || echo "warning: distros.json in $distro_out not updated" >&2
 }
 
 case "$what" in
@@ -591,7 +577,7 @@ lower)
 	refresh_bundle
 	;;
 datadisk) build_datadisk; refresh_bundle ;;
-base) "$root/base/build.sh"; bundle_base; refresh_index ;;
+base) "$root/base/build.sh"; bundle_base ;;
 distro) shift; "$root/distros/build.sh" distro "$@" ;;   # <name>.{erofs,ext4,id}, distros.json
 stats)
 	KWEMU_STATS=1

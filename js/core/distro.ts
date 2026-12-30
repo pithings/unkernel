@@ -49,15 +49,11 @@ import { DEVICE_SPEC_VERSION, buildDisks, closeDisk, isDiskSpec, type DeviceCont
 import { BootError } from "./load.ts";
 
 /**
- * distros.json: the index of the distro images that go with a base bundle
- * (unkernel.wasm), next to them in a release and in a build's
- * vendor/build/distro/ (distros/tools/distros-json.mjs writes it).
+ * distros.json: the index of distro images, next to them in a release and in
+ * a build's vendor/build/distro/ (distros/tools/distros-json.mjs writes it).
+ * An older release's has more fields, which nothing reads.
  */
 export interface DistroIndex {
-	/** KW_ABI_VERSION of the bundle's kwemu (null if unknown). */
-	abi: number | null;
-	/** The base id of the bundle's initramfs (`base-<hash>`, /kw/layer/usr/lib/kw-base; null if unknown). */
-	base: string | null;
 	/** Alpine first, then by name. */
 	distros: DistroIndexEntry[];
 }

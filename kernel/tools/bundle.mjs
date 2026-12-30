@@ -33,7 +33,7 @@
 // given. Existing unkernel.* sections are replaced, so re-bundling works.
 import { readFileSync, writeFileSync, renameSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { makePatch } from "./kwdiff.mjs";
 import { kernelPatchInfo } from "../../js/core/kpatch.ts";
 
@@ -152,6 +152,49 @@ export function kernelInfo(wasm) {
 	const uts = banner.lastIndexOf(") #");
 	const smp = uts >= 0 && banner.slice(uts + 2).split(" ")[1] === "SMP";
 	return { banner, smp, abi, cpuStart, memory64 };
+}
+
+/** The file `name` in newc cpio archives (concatenated ones too), or undefined. */
+function cpioFile(cpio, name) {
+	let p = 0;
+	while (p + 110 <= cpio.length) {
+		const magic = cpio.toString("latin1", p, p + 6);
+		if (magic !== "070701" && magic !== "070702") {
+			// Padding between concatenated archives.
+			if (cpio[p] === 0) { p += 4; continue; }
+			throw new Error(`bad cpio header at ${p}`);
+		}
+		const hex = (i) => parseInt(cpio.toString("latin1", p + 6 + i * 8, p + 14 + i * 8), 16);
+		const size = hex(6), nsize = hex(11);
+		const n = cpio.toString("latin1", p + 110, p + 110 + nsize - 1);
+		const data = (p + 110 + nsize + 3) & ~3;
+		if (n.replace(/^\.?\//, "") === name) return cpio.subarray(data, data + size);
+		p = (data + size + 3) & ~3;
+	}
+	return undefined;
+}
+
+/**
+ * { abi, base } of a base bundle: its kwemu's KW_ABI_VERSION (kernelInfo())
+ * and its base id, /kw/layer/usr/lib/kw-base in its initramfs; null for what
+ * it does not have.
+ */
+export function bundleInfo(wasm) {
+	const { abi } = kernelInfo(wasm);
+	const s = sections(wasm).find((x) => x.id === 0 && x.name === INITRD_SECTION);
+	let base = null;
+	if (s) {
+		// The payload starts after the section's size and name.
+		let p = s.start + 1;
+		const uleb = () => { let v = 0, m = 1, c; do { c = wasm[p++]; v += (c & 0x7f) * m; m *= 128; } while (c & 0x80); return v; };
+		uleb();
+		const n = uleb();
+		p += n;
+		let cpio = Buffer.from(wasm.buffer, wasm.byteOffset + p, s.end - p);
+		if (cpio[0] === 0x1f && cpio[1] === 0x8b) cpio = gunzipSync(cpio);
+		base = cpioFile(cpio, "kw/layer/usr/lib/kw-base")?.toString("utf8").trim() || null;
+	}
+	return { abi, base };
 }
 
 /** Why `smp` is not the SMP build of the tree `up` was built from, or undefined if it is. */

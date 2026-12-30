@@ -34,8 +34,7 @@ build` and `kernel/build.sh all`. Steps, each on its own:
 | `stats` | `vendor/build/bundle/unkernel-stats.wasm`, kwemu with exit counters (`--stats`; not in `all`) |
 
 `kernel`, `smp`, `lower` and `datadisk` refresh the bundle when
-`base.cpio` exists, and `distros.json` (its ABI and base id) when there are
-images. `KSRC`, `KOUT`, `KOUT_SMP` and `KW_BUILD` build another tree or into
+`base.cpio` exists. `KSRC`, `KOUT`, `KOUT_SMP` and `KW_BUILD` build another tree or into
 another output root; the header of `build.sh` lists every variable.
 Downloads are pinned (`build.sh`, the repository's `tools/env.sh`,
 `base/pins.sh`, `distros/**/pins.sh`, `graphics/**/pins.sh`).
