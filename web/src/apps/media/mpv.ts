@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // mpv: the media player as a window on the page's Wayland desktop, set up
-// for guest VA-API (.agents/va.md): the host decodes with WebCodecs and
+// for guest VA-API (gx/.agents/va.md): the host decodes with WebCodecs and
 // draws each picture into the surface the page's compositor shows, so no
 // video pixels pass through guest memory (Debian). mpv.sh plays the files
 // or URLs it is given, or a sample it fetches once. mpv.conf is what makes

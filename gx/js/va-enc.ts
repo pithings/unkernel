@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API encode (gx/va/PROTOCOL.md "enc"; .agents/va.md, Encode): the
+// Guest VA-API encode (gx/va/PROTOCOL.md "enc"; gx/.agents/va.md, Encode): the
 // host side of VAEntrypointEncSlice. Each VA encode context gets one
 // WebCodecs VideoEncoder (latencyMode "realtime": one chunk per frame, in
 // order), configured at its first picture. A picture's input is the input

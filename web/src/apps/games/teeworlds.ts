@@ -3,7 +3,7 @@
 // Teeworlds: the 2D platform shooter, as a window on the page's Wayland
 // desktop (wayland.ts; Debian). SDL2 on Wayland (the session's
 // SDL_VIDEODRIVER, kw-wayland.sh) with OpenGL through EGL, inside the GL
-// 2.1 compatibility profile that guest GL offers (.agents/gl.md). Its
+// 2.1 compatibility profile that guest GL offers (gx/.agents/gl.md). Its
 // servers speak UDP, which the page's network does not carry, and it has no
 // bots: play.sh runs a server on the guest's loopback and joins it, to play
 // the maps alone (a second client in another window can join too). Started

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // kwvk: what a VkSampler can do and a GPUSampler cannot, done in the WGSL
-// that samples with it (.agents/vk.md): border colours, unnormalized
+// that samples with it (gx/.agents/vk.md): border colours, unnormalized
 // coordinates and a level of detail bias. A pipeline whose bound samplers
 // have any is drawn with a variant whose stages went through patchSamplers
 // (vk-host.ts, Conn.samplerVariant).

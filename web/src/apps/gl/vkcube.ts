@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // vkcube: Vulkan's spinning cube (vulkan-tools) as a window on the page's
 // Wayland desktop (wayland.ts). With guest Vulkan on, the Vulkan loader finds
-// the base's ICD (/usr/lib/kw/libvulkan_kw.so, .agents/vk.md), which renders
+// the base's ICD (/usr/lib/kw/libvulkan_kw.so, gx/.agents/vk.md), which renders
 // on the page's WebGPU; each frame is read back into a wl_shm buffer, so the
 // window is an ordinary shared-memory window (Debian).
 import type { TerminalApp } from "../types.ts";

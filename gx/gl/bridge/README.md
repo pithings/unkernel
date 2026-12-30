@@ -180,7 +180,7 @@ reply bytes (`kw_virgl_reply_ptr`, `kw_virgl_reply_len`,
 `kw_virgl_consume`). A waiting `RESOURCE_BUSY_WAIT` is answered at once
 right after a readback of its resource, or ahead of its fences when the
 client's previous answer ahead has retired or been followed by a readback
-(`.agents/gl.md`, Busy waits); otherwise it parks its client
+(`gx/.agents/gl.md`, Busy waits); otherwise it parks its client
 (`KW_VIRGL_PARKED`): a WebGL fence only signals between tasks, so the
 renderer calls `kw_virgl_poll` from later tasks (a message for the first 16
 rounds, then 1 ms timeouts) and passes the reply on once the fences it

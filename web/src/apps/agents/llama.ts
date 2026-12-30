@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // llama.cpp: a language model on the guest's Vulkan, which here is this
-// browser's WebGPU (guest Vulkan: the base's ICD, .agents/vk.md). ggml's
+// browser's WebGPU (guest Vulkan: the base's ICD, gx/.agents/vk.md). ggml's
 // Vulkan backend runs every layer on the GPU (-ngl 99); the guest's CPU
 // only samples. Debian only (the ICD links glibc).
 //

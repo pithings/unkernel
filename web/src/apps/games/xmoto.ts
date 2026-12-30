@@ -3,7 +3,7 @@
 // X-Moto: 2D motocross with real physics, as a window on the page's Wayland
 // desktop (wayland.ts; Debian). SDL2 on Wayland (the session's
 // SDL_VIDEODRIVER, kw-wayland.sh) with OpenGL through EGL, inside the GL 2.1
-// compatibility profile that guest GL offers (.agents/gl.md). Started
+// compatibility profile that guest GL offers (gx/.agents/gl.md). Started
 // windowed at 1280x800 (--windowed, -res; it saves them in its settings).
 // About 305 MiB installed, 90 MiB to download, Mesa and LLVM about 188 MiB
 // of that (the image's package lists, 2026-11-22). Its sound plays where

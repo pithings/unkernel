@@ -19,7 +19,9 @@ programs). Guest graphics (GL, Vulkan, VA-API, virtio-gpu) is in `gx/`:
 the base carries of it, `test/`, and `artifacts.ts`, the files its builds give
 the package and the page. `tools/` has the build scripts' shared helpers.
 
-`.agents/` has one file per area. Read the one for the area you change:
+`.agents/` has one file per area (the graphics layer's are in `gx/.agents/`,
+where paths are relative to `gx/`; gx/AGENTS.md). Read the one for the area
+you change:
 
 | File | Covers |
 | --- | --- |
@@ -31,9 +33,9 @@ the package and the page. `tools/` has the build scripts' shared helpers.
 | [.agents/data-disk.md](.agents/data-disk.md) | the persistent data disk, overlay root, safe mode, image updates |
 | [.agents/toolchain.md](.agents/toolchain.md) | patched wasm-ld, Binaryen, Zig 0.16, host tools, pinned downloads |
 | [.agents/testing.md](.agents/testing.md) | quick checks per area, CLI exit codes, the full matrix, release CI |
-| [.agents/gl.md](.agents/gl.md) | guest GL through virgl on WebGL2 (`gx/gl`; branch `webgl`): plan, measurements, headless tests |
-| [.agents/vk.md](.agents/vk.md) | guest Vulkan on WebGPU (kwvk, `gx/vk`): the ICD, the host renderer, the SPIR-V translator, the relay and headless tests |
-| [.agents/va.md](.agents/va.md) | guest VA-API on WebCodecs (kwva, `gx/va`): the libva driver, the host decoder and its codecs (VP9, H.264, AV1, HEVC), decoders other than the modelled one, zero-copy output (dmabuf export into virtio-gpu resources), the relay and headless tests |
+| [gx/.agents/gl.md](gx/.agents/gl.md) | guest GL through virgl on WebGL2 (`gx/gl`; branch `webgl`): plan, measurements, headless tests |
+| [gx/.agents/vk.md](gx/.agents/vk.md) | guest Vulkan on WebGPU (kwvk, `gx/vk`): the ICD, the host renderer, the SPIR-V translator, the relay and headless tests |
+| [gx/.agents/va.md](gx/.agents/va.md) | guest VA-API on WebCodecs (kwva, `gx/va`): the libva driver, the host decoder and its codecs (VP9, H.264, AV1, HEVC), decoders other than the modelled one, zero-copy output (dmabuf export into virtio-gpu resources), the relay and headless tests |
 | [.agents/x64.md](.agents/x64.md) | x86-64 and i386 guest binaries: the native x86 front end (src/x64) and the kernel's x86-64 and i386 tasks, the images' x86 libraries on first use, what runs, measurements, references |
 | [.agents/wine.md](.agents/wine.md) | Wine and Proton in the Debian guest: flavours and setup, Direct3D through wined3d, DXVK and vkd3d, headless tests, what works per flavour, the numbered gaps |
 | [.agents/status.md](.agents/status.md) | roadmap and open issues; read only for planning, or when asked |

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 //
-// Layered rendering without geometry shaders (.agents/vk.md, "Layered
+// Layered rendering without geometry shaders (gx/.agents/vk.md, "Layered
 // rendering"). WebGPU has no geometry stage and no gl_Layer, but the one
 // geometry shader engines need most is a pass-through that only routes
 // each triangle to a layer of a layered framebuffer (Unreal Engine's

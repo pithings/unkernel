@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Guest VA-API's H.264 (the CodecAdapter of va.ts for the VA
-// profiles "h264.cb", "h264.main" and "h264.high"; .agents/va.md, H.264).
+// profiles "h264.cb", "h264.main" and "h264.high"; gx/.agents/va.md, H.264).
 //
 // VA-API hands the driver parsed parameters (VAPictureParameterBufferH264,
 // VAIQMatrixBufferH264, VASliceParameterBufferH264) and the raw slice NAL

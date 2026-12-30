@@ -329,7 +329,7 @@ sides can (Amendments, "External present").
     `renderPass` 0 carries `rendering:{viewMask, colorAttachmentFormats,
     depthAttachmentFormat, stencilAttachmentFormat}` (VkFormats, 0 =
     none). layerCount > 1 renders every layer as a layered render pass
-    does (.agents/vk.md, Layered rendering); viewMask is logged, layer 0
+    does (gx/.agents/vk.md, Layered rendering); viewMask is logged, layer 0
     only.
   - `vkCreateRenderPass2` is read like vkCreateRenderPass (pNext resolve
     info ignored); `vkCmdBeginRenderPass2`,

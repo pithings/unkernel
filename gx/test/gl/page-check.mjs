@@ -49,7 +49,7 @@
 //      GL was on by default) is resumed by a load of the default URL,
 //      with GL off for that resume
 //   L  with --lose (and the device, after step 3): the renderer's WebGL2
-//      context lost while kmscube runs (WEBGL_lose_context; .agents/gl.md,
+//      context lost while kmscube runs (WEBGL_lose_context; gx/.agents/gl.md,
 //      Context loss): the Guest GL row warns "WebGL context lost"; restored,
 //      the kmscube ends; a new kmscube renders, and the row is back, counting
 //      the loss and the new renderer

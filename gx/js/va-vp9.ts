@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Guest VA-API's VP9 (the CodecAdapter of va.ts for the VA profile
-// "vp9.0"; .agents/va.md, VP9). VA's VP9 slice data is the whole frame (a
+// "vp9.0"; gx/.agents/va.md, VP9). VA's VP9 slice data is the whole frame (a
 // superframe too), so the chunk is the slice data as is; the host reads each
 // frame header itself (frame_marker, sync code, show_frame, refresh flags).
 

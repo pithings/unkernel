@@ -439,7 +439,7 @@ parts that are easy to get wrong.
   the NV12 frames given to the guest (its own copies, the 16 newest) and
   the newest one's VideoFrame from `lastFrame()` (optional on a source:
   the VideoFrame whose planes the last `read()` wrote exactly), so the
-  encoder takes a camera buffer's frame without its pixels (va.md, Camera
+  encoder takes a camera buffer's frame without its pixels (gx/.agents/va.md, Camera
   to encoder); a stream's start or stop forgets them. No va option, YUYV or
   I420, or a camera that is `true`: no ids, nothing kept. The CLI's `--camera` (`patternSource()`: scrolling bars and the
   frame number; `--camera=h264` also H.264, below) is the test hook; `test/api.test.ts` streams it with kwcap
@@ -545,7 +545,7 @@ parts that are easy to get wrong.
   `currentFrame()` is the newest VideoFrame (the camera's: clone it to
   keep it). `lastFrame()` is the VideoFrame the last `read()`'s pixels
   were copied from plane for plane (a 4:2:0 frame of the stream's size),
-  for the VA-API encoder's camera path (va.md); the camera keeps a clone of
+  for the VA-API encoder's camera path (gx/.agents/va.md); the camera keeps a clone of
   each converted frame for it only once it was asked for. `node test/camera-check.mjs` streams Chromium's
   fake camera on the page.
 - `createAudioOut()` (`js/web/audio.ts`, described at its top; exported by
@@ -1593,7 +1593,7 @@ parts that are easy to get wrong.
 
 ## Guest GL (`gx/js/gl.ts`, `gl-stream.ts`)
 
-- `createKernel({ gl })` (gl.md has the whole path): `prepareGl()`, before
+- `createKernel({ gl })` (gx/.agents/gl.md has the whole path): `prepareGl()`, before
   the boot, makes the renderer's `GlLoader` (the platform's `virgl.mjs`,
   web entry: `Platform.gx`'s `gl`, `bundledGlUrl` with `bundledGlWasmUrl`;
   or `gl.module`, with `gl.wasm`) and, with
@@ -1605,7 +1605,7 @@ parts that are easy to get wrong.
   renderer (the module, a WebGL2 context on a 1x1 OffscreenCanvas, the
   module's `virgl.Renderer`) is loaded on the guest's first GL use: the
   first vtest client (`LazyVtestRenderer`) or virtio-gpu's first capset or
-  3D command, not a 2D client's context (held until the load; gl.md,
+  3D command, not a 2D client's context (held until the load; gx/.agents/gl.md,
   Loading on first use); before the boot only
   `probeWebGl2()` makes a WebGL2 context and drops it, and without one the
   loader is failed from the start (the device is 2D). `gl.eager` loads it
@@ -1629,13 +1629,13 @@ parts that are easy to get wrong.
   time, the next a second after a failure. `LazyVtestRenderer` closes
   every vtest client at the loss (the guest's Mesa sees its socket end)
   and makes a new `virgl.Renderer` for the next client; virtio-gpu:
-  `GpuRenderer`, below (gl.md, Context loss).
+  `GpuRenderer`, below (gx/.agents/gl.md, Context loss).
 - `vm.gl.stats` is `StreamHost.stats`, with the renderer's counters once
   it is loaded (`VtestRenderer.totals()`, `VirglTotals`: the wasm module's
-  `KW_VIRGL_STAT_*`, which count virtio-gpu's commands too; gl.md, Stats)
+  `KW_VIRGL_STAT_*`, which count virtio-gpu's commands too; gx/.agents/gl.md, Stats)
   as `renderer`, and with `gpu` virtio-gpu's (`gpu`, `GpuRendererStats`).
   `gl.strictWaits` makes the wasm renderer answer busy waits as vtest does
-  and virtio-gpu's fences as QEMU does (gl.md, Busy waits). With `gpu`,
+  and virtio-gpu's fences as QEMU does (gx/.agents/gl.md, Busy waits). With `gpu`,
   GlHost also serves virtio-gpu 3D (`vm.gl.gpu`; virtio-gpu 3D, below).
 - Where there is no OffscreenCanvas (Node) or no module (an entry without
   one; the page's `web/src/sdk.ts` passes its `glUrl`, web.md, Guest GL),
@@ -1655,7 +1655,7 @@ parts that are easy to get wrong.
   render node (with `gpu` Mesa finds `/dev/dri` itself; the page adds
   `kw.gl=1` with its GL option); `gl` alone does not add it.
 
-## Guest Vulkan (`gx/js/vk.ts`; vk.md)
+## Guest Vulkan (`gx/js/vk.ts`; gx/.agents/vk.md)
 
 - `createKernel({ vk })`: `prepareVk()` before the boot (ignored with a
   `[host]` log line without vsock, without `navigator.gpu` (Node) unless
@@ -1684,7 +1684,7 @@ parts that are easy to get wrong.
   XRGB8888/XBGR8888), synchronous, on the owner's thread in both modes (the
   renderer is there, so nothing crosses to the worker). Null for no
   renderer (it never starts the load), a lost device, or an id no live
-  program made (gx/vk/PROTOCOL.md, Amendments, "External present"; vk.md,
+  program made (gx/vk/PROTOCOL.md, Amendments, "External present"; gx/.agents/vk.md,
   Presentation). The ICD uses external buffers only where wland offers
   the global, so a page routes wland's resolveExternal here. Before the
   renderer is made, `probeCanvas()` tries that canvas path on a device of
@@ -2350,13 +2350,13 @@ parts that are easy to get wrong.
   `renderer` (a vtest renderer), or no WebGL2 (Node, or no WebGL2 context
   when `probeWebGl2()` tries one before the boot): the 2D device, with a
   `[host] gpu: 2D only: ...` line. The device offers VIRTIO_GPU_F_VIRGL
-  (not CONTEXT_INIT; gl.md, The DRM path) and the two capsets of
+  (not CONTEXT_INIT; gx/.agents/gl.md, The DRM path) and the two capsets of
   `VIRGL_CAPSETS` (VIRGL, VIRGL2: ids, versions and sizes are
   virglrenderer's constants, so GET_CAPSET_INFO at probe needs no
   renderer); their contents are answered once the renderer is up, which
-  the first GET_CAPSET or 3D command starts (`GpuLink.start()`; gl.md,
+  the first GET_CAPSET or 3D command starts (`GpuLink.start()`; gx/.agents/gl.md,
   Loading on first use), read from the real WebGL2 context, without
-  VIRGL_CAP_TRANSFER and COPY_TRANSFER (gl.md, The DRM path). If it cannot
+  VIRGL_CAP_TRANSFER and COPY_TRANSFER (gx/.agents/gl.md, The DRM path). If it cannot
   load, every 3D command is answered ERR_UNSPEC.
 - Two halves: `VirglGpuBackend` (the device side, where the kernel runs:
   this thread inline, the kernel's worker in worker mode) and `GpuRenderer`
@@ -2400,7 +2400,7 @@ parts that are easy to get wrong.
   and scanout change; `stats` (also `vm.gl.stats.gpu`) counts commands,
   fenced answers, parks and time parked, presents, readbacks, errors and
   `glErrors` (WebGL errors of guests' commands: calls WebGL dropped, the
-  context going on; gl.md, Patches, 19),
+  context going on; gx/.agents/gl.md, Patches, 19),
   with `lastError` (the latest failed command, its context and resource,
   the answer and why; failures are logged at most once a second) and
   `contextLost`, `losses`, `renewals`. A lost WebGL2 context
@@ -2417,7 +2417,7 @@ parts that are easy to get wrong.
   change fails the renewal; other bytes are logged: the guest's kernel
   keeps the capsets it cached). Commands naming a stale context or
   resource then fail (or are dropped as above), so the programs running
-  at the loss fail until restarted, and new ones work (gl.md, Context
+  at the loss fail until restarted, and new ones work (gx/.agents/gl.md, Context
   loss). A renewal that fails answers what queued as while lost; the next
   new context tries again after a second. Without `renew` a loss is
   final.
@@ -2433,7 +2433,7 @@ parts that are easy to get wrong.
 - `image(resourceId, { x, y, width, height, opaque, flipY })`: the
   resource's picture (a rectangle, default all, clamped) as an
   ImageBitmap of the caller's (close() it), for a compositor on the page
-  (wland's `gpu.resolve()`; gl.md, Window images): row 0 at the top
+  (wland's `gpu.resolve()`; gx/.agents/gl.md, Window images): row 0 at the top
   (`flipY`: at the bottom, for y_invert), alpha premultiplied as the
   client rendered it, or opaque (`opaque`; default for a format without
   alpha). A blit in the module and `transferToImageBitmap()`, no readback;
@@ -2453,17 +2453,17 @@ parts that are easy to get wrong.
   management, no premultiply; a Y_0_TOP texture flipped), pixel store,
   unpack buffer and 2D binding restored, its GL error cleared; null when
   done, else why not. `read(resourceId, box)`: a texture's texels back in
-  the guest's layout. Guest VA-API's video processing uses both (va.md,
+  the guest's layout. Guest VA-API's video processing uses both (gx/.agents/va.md,
   Zero-copy output).
 - Snapshots (`blocker()`): refused while any 3D resource exists or a
   context submitted commands; a context that only had buffers attached
   (a Wayland relay's) passes, and after a restore the device side makes a
   context it did not see made again before the first command naming it
-  (gl.md, The DRM path, Snapshots).
+  (gx/.agents/gl.md, The DRM path, Snapshots).
 - Not shared with kwfb: dumb buffers stay 2D (the 2D model's host copies),
   so a 3D context cannot use one (CTX_ATTACH_RESOURCE of a dumb buffer is
   answered without the renderer, which has no such resource). Blobs, UUIDs and host-visible memory are not offered.
-- Test: `node gx/test/gl/unkernel-check.mjs --drm` (gl.md, The DRM path;
+- Test: `node gx/test/gl/unkernel-check.mjs --drm` (gx/.agents/gl.md, The DRM path;
   `--snapshot` for the idle context across a restore), `pnpm test:gl-gpu`.
 
 ## Disks (`js/core/block.ts`)

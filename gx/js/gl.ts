@@ -3,7 +3,7 @@
 // Guest GL: createKernel({ gl: true }). The guest's Mesa (virgl driver over
 // vtest, GALLIUM_DRIVER=virpipe) renders through virglrenderer compiled to
 // wasm (gx/gl/wasm) on one WebGL2 context of this thread, by readback: no
-// window system. The pieces (.agents/gl.md):
+// window system. The pieces (gx/.agents/gl.md):
 //
 //   guest: GL program -> Mesa virpipe -> /tmp/.virgl_test
 //          -> kwbox vtest (the forwarder, in the base's kw layer)

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Zed: the code editor as a window on the page's Wayland desktop, its GPU
 // renderer (wgpu) on guest Vulkan, which here is this browser's WebGPU (the
-// base's ICD, .agents/vk.md) (Debian).
+// base's ICD, gx/.agents/vk.md) (Debian).
 //
 // Nothing of Zed is in the page or in Debian. zed.sh installs Zed's own
 // aarch64 Linux build on its first run, the way zed.dev/install.sh does: the

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 //
-// Layered rendering (.agents/vk.md, "Layered rendering"). WebGPU renders
+// Layered rendering (gx/.agents/vk.md, "Layered rendering"). WebGPU renders
 // to one layer per render pass and has no gl_Layer, so the host draws a
 // layered pass once per layer, each with the pipeline constant
 // `kwvk_layer` (a WGSL override) set to that layer:

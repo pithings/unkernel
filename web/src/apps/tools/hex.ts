@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Hex: local voice dictation (anomalyco/hex, Rust), its window on the page's
 // Wayland desktop and its speech model on this browser's WebGPU through guest
-// Vulkan (the base's ICD, .agents/vk.md) or on the guest's CPU (Debian).
+// Vulkan (the base's ICD, gx/.agents/vk.md) or on the guest's CPU (Debian).
 //
 // Nothing of Hex is in the page or in Debian. hex.sh installs Hex's own arm64
 // Debian package on its first run (the version and SHA-256 below are this

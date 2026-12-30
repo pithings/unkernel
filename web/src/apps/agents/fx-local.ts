@@ -3,7 +3,7 @@
 // fx (local model): the fx coding agent (fx.ts) talking to a model that
 // this browser tab's GPU runs: Ollama's server on guest Vulkan, as in the
 // Ollama app (ollama.ts: Ollama -> llama.cpp's llama-server -> Vulkan, the
-// base's ICD kwvk -> WebGPU; .agents/vk.md). Debian only, as Ollama.
+// base's ICD kwvk -> WebGPU; gx/.agents/vk.md). Debian only, as Ollama.
 //
 // Nothing of Ollama is repeated here: the app writes the Ollama app's own
 // files (ollama.sh, its README) and downloads into that app's directory,

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# Builds guest Vulkan's pieces (.agents/vk.md), as gx/gl/wasm/build.sh builds
+# Builds guest Vulkan's pieces (gx/.agents/vk.md), as gx/gl/wasm/build.sh builds
 # guest GL's renderer:
 #
 #   gx/vk/build.sh [all|naga|icd]   (default: all)

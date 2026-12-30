@@ -3,7 +3,7 @@
 // Unreal Engine games from itch.io on guest Vulkan (Debian), what the game
 // apps (games/islandscene.ts, games/chronoleap.ts) share: two scripts and
 // the packages they start with. Unreal Engine on Linux has no OpenGL
-// renderer, so guest Vulkan (kwvk, .agents/vk.md) is its only GPU; its
+// renderer, so guest Vulkan (kwvk, gx/.agents/vk.md) is its only GPU; its
 // window is SDL 2's (static in the game), on the page's Wayland desktop or
 // on X through xwl.sh (xwl.ts).
 //

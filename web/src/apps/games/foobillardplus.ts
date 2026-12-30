@@ -5,7 +5,7 @@
 // which Debian runs on SDL2 (sdl12-compat), so it takes the session's
 // SDL_VIDEODRIVER (kw-wayland.sh) like an SDL2 one; fixed-function OpenGL
 // and GLU through EGL, inside the GL 2.1 compatibility profile that guest
-// GL offers (.agents/gl.md). Started windowed at 1280x800. About 284 MiB
+// GL offers (gx/.agents/gl.md). Started windowed at 1280x800. About 284 MiB
 // installed, 84 MiB to download, Mesa and LLVM about 188 MiB of that (the
 // image's package lists, 2026-11-22). Its sound plays where the page has a
 // sound card.

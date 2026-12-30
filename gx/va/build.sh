@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# Builds kwva, the guest's VA-API driver (kw_drv_video.so, .agents/va.md),
+# Builds kwva, the guest's VA-API driver (kw_drv_video.so, gx/.agents/va.md),
 # and its test programs va-decode and va-encode (gx/va/test/: the driver
 # through its vtable, without libva).
 #

@@ -1192,7 +1192,7 @@ addEventListener("scroll",T);addEventListener("resize",T);addEventListener("keyd
 				`in ${((b.t - a.t) / 1000).toFixed(1)} s: ${b.reads - a.reads} shm reads (${b.views - a.views} views in place), ${b.gpuCommits - a.gpuCommits} GPU commits; foot ${pf?.colours} colours, simple-egl ${pe?.colours}`);
 			await cleanupApps();
 
-			// The renderer's WebGL2 context lost and restored (WEBGL_lose_context; .agents/gl.md,
+			// The renderer's WebGL2 context lost and restored (WEBGL_lose_context; gx/.agents/gl.md,
 			// Context loss) under a GL window: its client is stale and ended; the relay's context
 			// (it never submitted) is made again in the new renderer, and a GL app started after the
 			// loss shows by resource with no renderer error.

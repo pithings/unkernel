@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest Vulkan without a browser (gx/vk/PROTOCOL.md, .agents/vk.md): VkHost
+// Guest Vulkan without a browser (gx/vk/PROTOCOL.md, gx/.agents/vk.md): VkHost
 // (gx/js/vk.ts) on a fake vsock with a fake renderer module and device:
 // nothing loads before the first connection, each connection gets its own
 // renderer connection, bytes go both ways, a close reaches the renderer; and

@@ -439,7 +439,7 @@ programs, which it fetches: below).
   `vm.updateDisplaySize()` 300 ms after the last change: the window
   resized or maximized, the page resized, full screen, rotation), a
   hotplug with the new preferred mode; the canvas follows the mode the
-  guest then sets (gl.md, Display size). While the Display window has the
+  guest then sets (gx/.agents/gl.md, Display size). While the Display window has the
   focus and a program has the evdev keyboard open, keys go to it; other
   windows keep theirs. With the tablet open the pointer goes there as
   absolute positions and nothing locks; this wins when both mice are open.
@@ -1130,14 +1130,14 @@ The Guest GL option (`?gl=`, the `#opt-gl` box in Settings' Display and
 sound; on by default on Debian where the display is: `?gl=0` turns it off, `?display=0` too
 unless `?gl=1`; config.ts `glDefault()`, saved only where it differs)
 boots with the SDK's `createKernel({ gl: true, gpu: true })` (js.md, Guest
-GL, virtio-gpu 3D; gl.md, The DRM path): the guest's Mesa renders through
+GL, virtio-gpu 3D; gx/.agents/gl.md, The DRM path): the guest's Mesa renders through
 virglrenderer compiled to wasm on a WebGL2 context of the page's thread (in
 worker mode too: vsock and the renderer are served there), through the
 virtio-gpu device's `/dev/dri` (stock Mesa, no variables; a KMS client's
 frames go to the display from the renderer's texture, `drawFrame()` in
 Display.tsx) or the vtest link (frames come back to the guest by readback).
 The renderer (`virgl.mjs`, `virgl.wasm`) is fetched and started only on
-the guest's first GL use (gl.md, Loading on first use), so a visitor who
+the guest's first GL use (gx/.agents/gl.md, Loading on first use), so a visitor who
 never runs a GL program fetches nothing of it; before the boot the SDK
 only tries a WebGL2 context (a few ms). `?glload=eager` (this load's URL
 only) loads it before the boot (`gl: { eager: true }`). `?gpu=0` (this
@@ -1174,7 +1174,7 @@ out, so the guest has the vtest link alone, for comparison.
   (`vm.gl.stats.renderer`) where a frame's time went in the renderer over
   the last 2 s with readbacks (`glFrameTimes()`: per readback, time parked
   in busy waits, reading back, issuing GL, uploading; how busy waits were
-  answered; gl.md, Stats), and with the device its counters
+  answered; gx/.agents/gl.md, Stats), and with the device its counters
   (`vm.gl.stats.gpu`, `gpuFrames()`: presents a second and parks over the
   last 2 s, then in all presents, commands, fenced commands parked and the
   time parked, readbacks, errors). `?glwait=strict` passes `gl: { strictWaits:
@@ -1190,7 +1190,7 @@ out, so the guest has the vtest link alone, for comparison.
   toast, not fatal. A lost WebGL2 context (status "lost", or
   `stats.gpu.contextLost`) is a warning row "WebGL context lost": the GL
   programs that were running fail and must be restarted, the next one
-  gets a new renderer, no reload (gl.md, Context loss); "loading" while
+  gets a new renderer, no reload (gx/.agents/gl.md, Context loss); "loading" while
   that renderer is made, then the ready row again, whose note counts the
   losses and new renderers.
 - A suspended session records GL with the device options (`gl` and `gpu`
@@ -1204,18 +1204,18 @@ out, so the guest has the vtest link alone, for comparison.
   boots fresh with this load's own (`dropSessionGl()`). So a session saved
   before GL was on by default resumes as it was, and a fresh boot uses the
   options. The renderer being loaded or not changes nothing in a session
-  (gl.md, Loading on first use). The SDK refuses a snapshot while the
+  (gx/.agents/gl.md, Loading on first use). The SDK refuses a snapshot while the
   device holds resources or 3D contexts that submitted commands (a running
-  GL program or KMS client; gl.md, The DRM path), before the guest parks, and Suspend then says that a program is
+  GL program or KMS client; gx/.agents/gl.md, The DRM path), before the guest parks, and Suspend then says that a program is
   using the GPU and to quit it (`refusal()`, boot.ts; the same text in
   the auto-suspend and Pause notes). The renderer's state is not saved: a
   resume ends the guest's GL clients, and the forwarder relinks by itself
-  (gl.md, unkernel).
+  (gx/.agents/gl.md, unkernel).
 - Trying it: `sudo apt-get install mesa-utils libegl-mesa0 libgles2` and
   `eglinfo -B -p gbm` (with the device; `-p surfaceless` either way: the
   GLES renderer must be `virgl (<the WebGL2 renderer>)`); KMS clients on
   the display: `sudo apt-get install kmscube glmark2-es2-drm`, each with a
-  stdin that stays open (gl.md, The DRM path: `mkfifo /tmp/h; exec
+  stdin that stays open (gx/.agents/gl.md, The DRM path: `mkfifo /tmp/h; exec
   3<>/tmp/h; kmscube <&3`, `glmark2-es2-drm --visual-config
   red=8:green=8:blue=8:alpha=0 <&3`); X with glamor on the device: `sudo
   apt-get install xserver-xorg-core xserver-xorg-input-evdev
@@ -1224,7 +1224,7 @@ out, so the guest has the vtest link alone, for comparison.
   Xorg :0 -config kw-kms.conf -nolisten tcp &`, then `DISPLAY=:0
   glxgears`; after the page resized, `xrandr; xrandr --output Virtual-1
   --auto` (x11-xserver-utils; X hears no hotplug without udev; the X +
-  glamor app's start.sh, `apps/xkms.ts`, follows by itself: gl.md, Display size). Without the device (`?gpu=0`) X runs on kwfb (kernel/guest.md,
+  glamor app's start.sh, `apps/xkms.ts`, follows by itself: gx/.agents/gl.md, Display size). Without the device (`?gpu=0`) X runs on kwfb (kernel/guest.md,
   X.Org on the framebuffer: `xserver-xorg-video-fbdev`, `sudo Xorg :0
   -nolisten tcp &`) and GL clients on it go through the vtest link,
   reading each frame back; for frame rates without the display,
@@ -1236,7 +1236,7 @@ out, so the guest has the vtest link alone, for comparison.
   default URL (GL on by default, no request for the renderer until the
   first GL program; suspend and resume before GL use; Suspend refused
   while kmscube runs; a session saved with `?gl=0` resumed with GL off),
-  worker mode, one CPU, `?data=0`, the device (gl.md, The page); and with
+  worker mode, one CPU, `?data=0`, the device (gx/.agents/gl.md, The page); and with
   the default CPU count (`--cpus 0`: 4 CPUs here), eglinfo and kmscube on
   the device. Not checked: X on
   kwfb with virgl (`?gpu=0`; a picture on the page's display, its frame
@@ -1248,7 +1248,7 @@ out, so the guest has the vtest link alone, for comparison.
 
 The Guest Vulkan option (`?vk=`, the `#opt-vk` box in Settings' Display
 and sound, under Guest GL; on by default, saved only as `vk=0`) boots with
-the SDK's `createKernel({ vk: true })` (vk.md): the base's ICD
+the SDK's `createKernel({ vk: true })` (gx/.agents/vk.md): the base's ICD
 (`/usr/lib/kw/libvulkan_kw.so`) talks over vsock port 1018 to a renderer on
 the page thread's WebGPU, in worker mode too. Nothing of it (the
 renderer's chunks and `kwvk-naga.wasm`) is fetched before the guest's
@@ -1303,7 +1303,7 @@ external buffer), else as wl_shm windows (frames read back).
   download, 880 KiB installed) and the Xwayland packages (`xwl.ts`): the
   demos are xcb only, so each window is a window of the page through
   xwayland-satellite, its frames read back and put with XPutImage
-  (vk.md, Presentation). vkd3d makes four pipelines at start-up that WebGPU cannot
+  (gx/.agents/vk.md, Presentation). vkd3d makes four pipelines at start-up that WebGPU cannot
   run (texel buffers, 1D-array storage images) and the demos never bind:
   kwvk prints a "cannot run on WebGPU" line for each, and the row counts
   them as renderer errors; the README they print first says these are
@@ -1342,12 +1342,12 @@ external buffer), else as wl_shm windows (frames read back).
   model has no chat template), `TURNS=1` a story the user continues a
   turn at a time, and a model with a template chats.
   `MODEL=stories15M|PATH|URL` picks another GGUF; quantized ones run too
-  (2026-11-24; mixture-of-experts models abort: vk.md, Unsupported). Only
+  (2026-11-24; mixture-of-experts models abort: gx/.agents/vk.md, Unsupported). Only
   llama's errors and timings reach the terminal (the rest is in
   `llama.log`), and a refused shader or a lost device gets a one-line
   hint. Nothing to deploy for it: both downloads come from their
   upstreams, but the release build's shaders need the translator's
-  member-decoration rule (vk.md, Translator), so a page whose
+  member-decoration rule (gx/.agents/vk.md, Translator), so a page whose
   `kwvk-naga.wasm` predates it loses the device at llama's first submit.
   Driven by a scratch harness on 2026-11-24 (the tile clicked on the dev
   server, headless Chromium on SwiftShader, one CPU, the prepared disk):
@@ -1543,10 +1543,10 @@ external buffer), else as wl_shm windows (frames read back).
   the SPIR-V its package lacks, taken from DDNet's x86-64 release (42 MiB,
   the guest's curl) on its first start, on a loopback server as Teeworlds.
   None of the three has been run on the page (2026-12-15).
-- The page needs a base bundle with the ICD (vk.md). `gx/test/vk/page-check.mjs`:
+- The page needs a base bundle with the ICD (gx/.agents/vk.md). `gx/test/vk/page-check.mjs`:
   the dev server on a free port with `KW_KERNEL=$KW_BUILD/vk/base/unkernel.wasm`
   where it exists (`--kernel FILE`; `--built`: web/.output, whose kernel
-  the build took), the Playwright Chromium with the WebGPU flags (vk.md,
+  the build took), the Playwright Chromium with the WebGPU flags (gx/.agents/vk.md,
   Testing), the prepared disk `$KW_BUILD/vk/debian-vk.img` imported (as the
   `.kwsparse.gz` next to it, made once; `--fresh`: apt instead), the
   default URL; checks the option on by default with the renderer idle and
@@ -1792,7 +1792,7 @@ answered at the kernel's next yield.
   relay started at boot resumes as it was (its relay, started by `wland`,
   dials at once and the page loads wland).
 - **GL apps by GPU resource** (`gpuSource()`): with guest GL's virtio-gpu
-  device (gl.md, The DRM path) the relay starts with
+  device (gx/.agents/gl.md, The DRM path) the relay starts with
   `--dmabuf virtgpu:/dev/dri/renderD128` where that node exists and the
   relay has the mode (`dmabuf:virtgpu` in `--version`, else its `--help`;
   0.1.0 has not), with `--no-fence-wait` where it has that, and the page gives
@@ -1808,7 +1808,7 @@ answered at the kernel's next yield.
   `release` closes. After a lost WebGL2 context `image()` gives null for
   the buffers of the GL clients that ran then (restart them); the relay's
   own context never submitted, so the new renderer makes it again, and GL
-  clients started after the loss show (gl.md, Context loss). Without the source wland leaves linux-dmabuf out, also
+  clients started after the loss show (gx/.agents/gl.md, Context loss). Without the source wland leaves linux-dmabuf out, also
   in front of a relay with `--dmabuf`, and GL apps render in software
   (llvmpipe) into wl_shm buffers like any app: GL off (no render node, no
   flag), `?gpu=0` (the vtest link: with `GALLIUM_DRIVER=virpipe
@@ -1836,7 +1836,7 @@ answered at the kernel's next yield.
   `external-buffers` (the pinned release's relay does not: Vulkan windows
   then come by readback), and wland then offers
   `wland_external_buffer_manager_v1`; the kw ICD names each swapchain image
-  by an id instead of sending its pixels (vk.md, Presentation), and
+  by an id instead of sending its pixels (gx/.agents/vk.md, Presentation), and
   `resolveExternal()` is `vm.vk.externalImage(ref)`: an ImageBitmap copied
   from the image's GPUTexture on the Vulkan renderer's device, synchronous
   (a promise would stall every window of the link), null for an id no
@@ -1851,8 +1851,8 @@ answered at the kernel's next yield.
   B8G8R8X8 only (no R8G8B8A8 one), so ARGB8888 with alpha and XRGB8888
   without, always with the LINEAR modifier (0), never y_invert, plane
   offset 0, stride width x 4. GTK 4.18 draws with GskGLRenderer (its default;
-  `GSK_RENDERER=vulkan` uses guest Vulkan, vk.md), which needed renderer
-  patch 14 (gl.md, Patches).
+  `GSK_RENDERER=vulkan` uses guest Vulkan, gx/.agents/vk.md), which needed renderer
+  patch 14 (gx/.agents/gl.md, Patches).
 - One wland release on both sides: the npm version in `web/package.json`
   and the relay's `WLANDR_VERSION` (guest/distro/debian/pins.sh) change
   together (the link protocol is theirs). The relay comes with the Debian
@@ -2026,7 +2026,7 @@ answered at the kernel's next yield.
   worker mode on 4 CPUs, `debian-disk.mjs --firefox`): WebRender on
   virgl, its window by GPU resource (ARGB8888, one buffer reused, as wland
   releases it after the image), renders a page since renderer patch 15
-  (gl.md, Patches; before, the window stayed fully transparent and the
+  (gx/.agents/gl.md, Patches; before, the window stayed fully transparent and the
   guest's kernel flooded with failed transfers). 512
   MiB is too little: the guest thrashes (about 20 MiB left, half the CPU
   time in I/O wait) and the first page takes minutes; with 2 GiB (the
@@ -2060,7 +2060,7 @@ answered at the kernel's next yield.
   as `libEGL.so.1` (without them the GPU process cannot start;
   `/etc/chromium.d/kw-wayland` then prints the apt-get line where the
   render node is; `libgles2` is not needed). And the renderer needs
-  multisampling (gl.md, patch 17): Chromium's ANGLE (its GL backend on
+  multisampling (gx/.agents/gl.md, patch 17): Chromium's ANGLE (its GL backend on
   the native EGL, `gl=egl-angle,angle=opengl`) offers OpenGL ES 3.0 only
   where each required colour and depth format takes 4 samples, and
   Chromium 156 asks for ES 3.0 and nothing less. Before the patch the

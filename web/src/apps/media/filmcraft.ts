@@ -3,7 +3,7 @@
 // FilmCraft: the video editor (pure Rust, wgpu and egui) as a window on the
 // page's Wayland desktop, its renderer and its effects (wgpu compute
 // shaders) on guest Vulkan, which here is this browser's WebGPU (the base's
-// ICD, .agents/vk.md) (Debian).
+// ICD, gx/.agents/vk.md) (Debian).
 //
 // Nothing of FilmCraft is in the page or in Debian. The page fetches its
 // aarch64 AppImage (98 MiB, the version and SHA-256 below are this app's

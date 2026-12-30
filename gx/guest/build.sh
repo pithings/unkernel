@@ -11,14 +11,14 @@
 #     /etc/profile.d/kw-gl.sh, /etc/X11/kw-kms.conf   rootfs/ here (a mirror
 #                           tree, guest/README.md, Conventions)
 #     /usr/lib/kw/libvulkan_kw.so, /usr/share/vulkan/icd.d/kw_icd.json
-#                           guest Vulkan's ICD (gx/vk/icd, .agents/vk.md):
+#                           guest Vulkan's ICD (gx/vk/icd, gx/.agents/vk.md):
 #                           the Vulkan loader's driver for the SDK's `vk`
 #                           option. Its manifest is in the loader's default
 #                           search path, so a distro's loader (Debian:
 #                           libvulkan1) finds it with no environment
 #                           variables
 #     /usr/lib/aarch64-linux-gnu/dri/kw_drv_video.so
-#                           guest VA-API's driver (gx/va, .agents/va.md):
+#                           guest VA-API's driver (gx/va, gx/.agents/va.md):
 #                           libva's driver for the SDK's `va` option. libva
 #                           names the driver after the DRM device's kernel
 #                           driver (virtio_gpu), so virtio_gpu_drv_video.so

@@ -4,7 +4,7 @@
 // desktop (wayland.ts; Debian). SDL2 on Wayland (the session's
 // SDL_VIDEODRIVER, kw-wayland.sh) with fixed-function OpenGL through EGL,
 // inside the GL 2.1 compatibility profile that guest GL offers
-// (.agents/gl.md). About 224 MiB installed, 55 MiB to download, Mesa and
+// (gx/.agents/gl.md). About 224 MiB installed, 55 MiB to download, Mesa and
 // LLVM about 188 MiB of that (the image's package lists, 2026-11-22). Its
 // sound plays where the page has a sound card.
 // The SDL prefix and packages: sdlwl.ts (the page's window frame; libdecor

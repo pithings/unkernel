@@ -1,8 +1,8 @@
 # Wine and Direct3D in the guest
 
 Wine runs Windows programs in the Debian guest, in six flavours. Direct3D
-goes through wined3d on guest GL (gl.md), or DXVK, vkd3d and vkd3d-proton on
-guest Vulkan (vk.md). State as of 2026-12-30. Everything here was run unless
+goes through wined3d on guest GL (gx/.agents/gl.md), or DXVK, vkd3d and vkd3d-proton on
+guest Vulkan (gx/.agents/vk.md). State as of 2026-12-30. Everything here was run unless
 it says "inferred". Not tried: SMP, Wine on Alpine, SwiftShader.
 
 ## Setup
@@ -308,7 +308,7 @@ again.
 32-bit programs in the new WoW64 (`wow64`, `proton-arm64`) run in 64-bit
 Unix processes, where win32u must map Vulkan memory below 4 GiB. It does so
 with `VK_EXT_map_memory_placed` and `VK_KHR_map_memory2`, which the ICD has
-(vk.md, Device memory); without them it asks for
+(gx/.agents/vk.md, Device memory); without them it asks for
 `VK_EXT_external_memory_host`, then for a plain `vkMapMemory`, whose pointer
 above 4 GiB it refuses with `VK_ERROR_OUT_OF_HOST_MEMORY`.
 
@@ -319,7 +319,7 @@ above 4 GiB it refuses with `VK_ERROR_OUT_OF_HOST_MEMORY`.
    cube11 0.00% of pixels off, imgui-dx10 and imgui-dx11 run; probe11 57 of
    68 tests pass, 6 are skipped).
    The ICD reports features WebGPU has no equivalent of to DXVK only
-   (vk.md); a program that uses one gets a refused pipeline, named on the
+   (gx/.agents/vk.md); a program that uses one gets a refused pipeline, named on the
    guest's stderr and in the host's log, and those draws are missing. The
    five tests that fail:
    - `geometry_shader`, `geometry_layers`: `geometry shaders are
@@ -347,7 +347,7 @@ above 4 GiB it refuses with `VK_ERROR_OUT_OF_HOST_MEMORY`.
    `geometry_shader`, `geometry_layers` and `stream_output` (no geometry
    shaders), `query_pipeline_statistics`, and `sample_mask`, which also
    fails on this machine's Wine. Cube maps, views of single layers and the
-   samplers' border colour are emulated (gl.md, patches 29 and 30).
+   samplers' border colour are emulated (gx/.agents/gl.md, patches 29 and 30).
    The cubes all draw right there: 600 frames, `proton-arm64` (arm64) and
    `wow64` (32-bit), frames/s with the machine's load at 45 to 60: cube8 100
    and 67, cube9 102 and 78, cube10 68 and 66, cube11 69 and 61, cubegl 99

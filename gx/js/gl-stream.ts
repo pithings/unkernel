@@ -39,7 +39,7 @@ export interface VtestRenderer {
 
 /**
  * The wasm renderer's counters since init (gx/gl/wasm/kw_virgl.h,
- * KW_VIRGL_STAT_*; .agents/gl.md, Stats). Times are in ms, each command's
+ * KW_VIRGL_STAT_*; gx/.agents/gl.md, Stats). Times are in ms, each command's
  * GL calls included: WebGL runs most of them asynchronously, but a read
  * that returns data waits for the GPU work it reads.
  */

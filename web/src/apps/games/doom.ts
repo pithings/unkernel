@@ -5,7 +5,7 @@
 // desktop (wayland.ts; Debian). SDL2 on Wayland (the session's
 // SDL_VIDEODRIVER, kw-wayland.sh) with its OpenGL renderer (-vidmode gl)
 // through EGL: fixed-function GL, inside the GL 2.1 compatibility profile
-// that guest GL offers (.agents/gl.md); with guest GL off Mesa draws it in
+// that guest GL offers (gx/.agents/gl.md); with guest GL off Mesa draws it in
 // software (llvmpipe). Started windowed at 640x480 (-geom, not saved in its
 // configuration, ~/.dsda-doom). About 310 MiB installed, 79 MiB to
 // download, Mesa and LLVM about 188 MiB of that, Freedoom 57 (the image's

@@ -207,11 +207,11 @@ The driver ignores notices for a picture that is not its surface's now.
   after 100 ms. In conservative mode a fire gets fillers first: chunks that
   change no decoder state and make it give the picture it holds longest
   (their outputs dropped); then a flush, after which the next delta chunk
-  makes the decoder again with the history replayed (.agents/va.md, Modes
+  makes the decoder again with the history replayed (gx/.agents/va.md, Modes
   and stalls).
 - H.264: each picture is one access unit (Annex B, or avcC for a decoder
   that wants a description), an SPS and a PPS made from VA's parameters
-  before its slices (.agents/va.md). Key chunks are IDRs. The SPS's
+  before its slices (gx/.agents/va.md). Key chunks are IDRs. The SPS's
   `max_num_reorder_frames` starts at 0 and is raised, with the decoder made
   again and the stream since the IDR replayed, just before a picture would
   come out of order (model) or late (conservative: the stream's own depth).
@@ -219,14 +219,14 @@ The driver ignores notices for a picture that is not its surface's now.
   a frame header and tile groups, all written from VA's parameters; the
   host keeps the decoder's reference slots itself (VA has no
   refresh_frame_flags) and may decode a picture once more, hidden, when the
-  next picture's map shows the app kept it (.agents/va.md). Hidden frames
+  next picture's map shows the app kept it (gx/.agents/va.md). Hidden frames
   are written shown, so every picture has its output.
 - HEVC: each picture is one Annex B access unit, a VPS, an SPS and a PPS
   made from VA's parameters, the slice headers written again with their
-  reference picture sets inline (.agents/va.md); always conservative.
+  reference picture sets inline (gx/.agents/va.md); always conservative.
 - VP9 hidden frames (`show_frame` 0) give WebCodecs no output: right after
   one the host decodes a one-byte `show_existing_frame` of a slot it
-  refreshed, whose output is its picture (.agents/va.md); one that refreshes
+  refreshed, whose output is its picture (gx/.agents/va.md); one that refreshes
   no slot is black.
 
 ## Encoding
@@ -241,7 +241,7 @@ The driver ignores notices for a picture that is not its surface's now.
   rate or frame rate reconfigures (no key frame); of the size, with a key
   frame. Key frames where the picture asks (VP9: `frame_type` 0 or
   `force_kf`); the rest of the reference structure is the encoder's own
-  (.agents/va.md, Encode).
+  (gx/.agents/va.md, Encode).
 - An encoder that fails or is reclaimed is made again and the pictures it
   had not given encoded again, the first a key frame; a stall (no chunk
   for 8 encode latencies with nothing queued) flushes it. After two

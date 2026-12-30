@@ -37,7 +37,7 @@ export interface GxOptions {
 	 */
 	gpu?: boolean;
 	/**
-	 * Guest GL (gl.ts, .agents/gl.md): the guest's Mesa renders through
+	 * Guest GL (gl.ts, gx/.agents/gl.md): the guest's Mesa renders through
 	 * virglrenderer compiled to wasm on one WebGL2 context of this thread
 	 * (an OffscreenCanvas; frames come back to the guest by readback). The
 	 * module (virgl.mjs and virgl.wasm next to the web entry) is fetched only

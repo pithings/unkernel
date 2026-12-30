@@ -58,7 +58,7 @@
 // page's network, which needs the internet; step 2 then runs after the
 // tile). The browser: the Playwright Chromium (BIN or $CHROME), the only one
 // with a WebGPU adapter here (SwiftShader, the host's GPU with --gpu or
-// KW_GPU=1; .agents/vk.md, Testing). Exit 0
+// KW_GPU=1; gx/.agents/vk.md, Testing). Exit 0
 // when every check run passed, 1 on a failure, 2 when it could not run.
 import { spawn, spawnSync } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";

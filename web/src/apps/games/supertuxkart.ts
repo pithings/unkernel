@@ -5,7 +5,7 @@
 // SDL_VIDEODRIVER, kw-wayland.sh) with OpenGL ES through EGL: on aarch64
 // STK 1.4 builds its GLES renderer (USE_GLES2, on by default there; Debian
 // keeps it), which asks for GLES 3.0, the GLES that guest GL offers
-// (.agents/gl.md), and gets its shader renderer; with guest GL off Mesa draws
+// (gx/.agents/gl.md), and gets its shader renderer; with guest GL off Mesa draws
 // it in software (llvmpipe), far too slowly to play. It loads GL through
 // SDL, which opens libGLESv2.so.2 for a GLES context and makes no window
 // without it ("Could not initialize display!"), so libgles2 is listed: the

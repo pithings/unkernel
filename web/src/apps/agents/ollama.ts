@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Ollama: its server and `ollama run` with every layer on the guest's Vulkan,
 // which here is this browser's WebGPU (guest Vulkan: the base's ICD,
-// .agents/vk.md). Ollama 0.40 runs models in llama.cpp's llama-server, so
+// gx/.agents/vk.md). Ollama 0.40 runs models in llama.cpp's llama-server, so
 // the GPU path is ggml's Vulkan backend, as in the llama.cpp app
 // (llama.ts). Debian only (the ICD links glibc).
 //

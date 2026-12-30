@@ -345,7 +345,7 @@ enum { WAIT_RUN, WAIT_ANSWERED, WAIT_PARKED };
 // A waiting VCMD_RESOURCE_BUSY_WAIT. vtest loops in it until no client has
 // a fence in flight (the implicit fence of every VCMD_SUBMIT_CMD), and a
 // WebGL fence only signals between tasks, so it cannot loop here. What
-// Mesa needs of the wait (.agents/gl.md, Busy waits): after a
+// Mesa needs of the wait (gx/.agents/gl.md, Busy waits): after a
 // TRANSFER_GET2 it reads the data from its memfd, and before mapping a
 // resource or at glFinish (fences) it wants the GPU done with the work
 // submitted. Here the guest shares no memory with the GPU: every byte it
