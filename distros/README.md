@@ -13,6 +13,7 @@ distros/build.sh distro [NAME...]    # vendor/build/distro/NAME.{erofs,ext4,id};
 distros/build.sh index               # vendor/build/distro/distros.json for the images there
 distros/build.sh list                # the distros and their versions
 kernel/build.sh distro [NAME...]     # the same as distros/build.sh distro
+distros/release.sh --build           # both images on the pinned release, checked and packed; then --test, --reproduce, --publish
 ```
 
 The builds boot the images, on a base bundle and with an SDK. Both are
@@ -40,11 +41,12 @@ error.
 | Path | What |
 | --- | --- |
 | `build.sh` | the driver; it finds the distros as `*/build.sh` |
+| `release.sh` | builds the images on the pinned release whatever is built locally, boots them, compares a second build, and publishes them as the GitHub release `distros-v<version>` (nothing downloads it yet); `.github/workflows/distros.yml` runs it, for pull requests without the publishing |
 | `base.pin` | the unkernel release to build on without a local bundle: its tag and the checksums of its `unkernel.wasm` and `unkernel.tgz` |
 | `lib/` | bash, sourced only: `env.sh` (the paths, the base bundle and the SDK: `need_base`, `vm_run`; sources the repository's `tools/env.sh`: `cc_guest`, `need_zig`), `stage.sh` (`distro_unpack`, `install_common`, `install_x86_ld`, `install_user`, `install_readme`; sources `tools/install-tree.sh`: `install_tree`), `image.sh` (`distro_images`: the erofs and ext4 images) |
 | `common/` | what every distro image has from a source of its own: `README` (the user's `/home/user/README`, rendered per distro by `install_readme`: `@KEY@` values, `@if DISTRO` ... `@end` blocks) |
 | `src/` | programs compiled into the images (`lib/stage.sh`): `glimmer` (`install_common`), which every image gets, and `kw-x86-ld`, the stand-in x86 loaders (`install_x86_ld`) |
-| `tools/` | host tools: `mktree.py` (an image's tar stream and id), `erofs-utils.sh` (pinned mkfs.erofs, with `erofs-utils-patches/`), `erofs-trace.py` (the files a traced boot read), `distros-json.mjs` (the index), `vm-run.ts` (run a command in an image at build time); `pins.sh` (erofs-utils, lz4, zstd) |
+| `tools/` | host tools: `mktree.py` (an image's tar stream and id), `erofs-utils.sh` (pinned mkfs.erofs, with `erofs-utils-patches/`), `erofs-trace.py` (the files a traced boot read), `distros-json.mjs` (the index), `distros-check.mjs` (checks the index and the images before a release), `vm-run.ts` (run a command in an image at build time); `pins.sh` (erofs-utils, lz4, zstd) |
 | `NAME/` | `build.sh`, `pins.sh`, `rootfs/` (files added to the image); Debian: `tools/` (apt-lz4) |
 
 `distros.json` (written by `distros/build.sh distro` and `index`) indexes
@@ -149,6 +151,7 @@ UNKERNEL_TEST_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d pnpm t
    interactive non-login shells source `/usr/lib/kw/shrc`. The image must
    not carry the kw layer's files.
 4. `distros/build.sh distro NAME`, then boot it with `node js/cli.ts --distro
-   NAME`; `test/distro.test.ts` lists the distros it runs. Once a release
+   NAME`; `test/distro.test.ts` lists the distros it runs, and
+   `tools/distros-check.mjs` those a release must carry. Once a release
    carries it (distros.json lists every image built), `fetchDistro("NAME")`
    and `npx unkernel --distro NAME` find it.

@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# Distros: build the distro images alpine.erofs and debian.erofs with their
+# index distros.json on the unkernel release pinned in distros/base.pin (its
+# unkernel.wasm and the SDK of its npm tarball), so with no kernel build:
+# check the index, boot each image on that release, and build a second time
+# to check that the images are reproducible. For a release, publish them as a
+# GitHub release of their own, tagged distros-v<version>. distros/release.sh
+# does each step; this file gives it a runner and its tools.
+#
+# Nothing reads such a release yet: the SDK's fetchDistro(), the CLI and the
+# page download the images of the kernel's release v<version>, which
+# release.yml builds on that release's own bundle. So it is not marked
+# latest, and its tag does not match release.yml's v*. Its build.json (and
+# the notes) name the commit and the pinned release.
+#
+# Runs:
+#   - on a pull request that changes distros/, tools/ or this file: build,
+#     check and test only
+#   - by hand from main (Actions > Distros > Run workflow): the same, a dry
+#     run, unless "release" is checked. The version is <package.json
+#     version>-<YYMMDD>-<commit> (the commit's UTC date and short hash), as
+#     release.yml's. Any other ref is refused before anything is built.
+# Both leave the packed files as the run's artifact "distros".
+#
+# Cache: the pinned downloads (Alpine's and Debian's root file systems and
+# packages, the sources of erofs-utils, lz4 and zstd, the pinned release),
+# under a key of their own, saved only by runs from main: a cache that a pull
+# request saves serves that pull request alone, and takes room from
+# release.yml's, which are slow to make again. A pull request without one
+# starts from release.yml's downloads, which hold nearly all of it. zig cc's
+# outputs (erofs-utils, apt-lz4, the guest programs) are in setup-zig's cache.
+name: Distros
+
+on:
+  pull_request:
+    paths:
+      - "distros/**"
+      - "tools/**"
+      - ".github/workflows/distros.yml"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Tag this commit distros-v<version>-<YYMMDD>-<commit> and publish a GitHub release (unchecked = dry run)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distros-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  guard:
+    name: Check the ref
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Refuse a run by hand that is not on main; pick its version
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_INPUT: ${{ inputs.release }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "ok: $GITHUB_SHA, a pull request's build"   # distros/release.sh picks a version
+            exit 0
+          fi
+          [ "$GITHUB_REF" = refs/heads/main ] ||
+            { echo "::error::distros releases run only from main, not $GITHUB_REF"; exit 1; }
+          base="$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$GITHUB_SHA" \
+            -H "Accept: application/vnd.github.raw" | jq -r .version)"
+          date="$(date -u -d "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq .commit.committer.date)" +%y%m%d)"
+          version="$base-$date-${GITHUB_SHA::7}"
+          if [ "$RELEASE_INPUT" = true ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/distros-v$version" --silent 2>/dev/null; then
+            echo "::error::tag distros-v$version exists already: this commit's images have been released"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ok: $GITHUB_SHA, $([ "$RELEASE_INPUT" = true ] && echo "release" || echo "dry run") of distros-v$version"
+
+  build:
+    name: Build, check and test
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends e2fsprogs patch xz-utils zstd
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      # Debian's packages follow the list in its build.sh.
+      - name: Restore downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: distros-downloads-${{ hashFiles('tools/env.sh', 'distros/**/pins.sh', 'distros/base.pin', 'distros/debian/build.sh') }}
+          restore-keys: |
+            distros-downloads-
+            downloads-
+
+      - name: Build and pack the images
+        env:
+          DISTROS_VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          distros/release.sh --build out
+          [ "$(jq -r .commit out/build.json)" = "$GITHUB_SHA" ]
+
+      - name: Save downloads
+        if: github.event_name != 'pull_request' && steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+      # A few checks in each booted image, on the pinned release. Not `pnpm
+      # test:distro`: it needs a bundle of this commit (distros/release.sh).
+      - name: Smoke-test the images
+        run: distros/release.sh --test out
+
+      - name: Build again and compare
+        run: distros/release.sh --reproduce out
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distros
+          path: out/
+          if-no-files-found: error
+
+  # Never for a pull request. distros/release.sh --publish refuses a tag that
+  # has a release, and checks the images against distros.json before it uploads.
+  release:
+    name: Publish on GitHub
+    needs: [guard, build]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # the tag and the GitHub release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distros
+          path: out
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: distros/release.sh --publish out

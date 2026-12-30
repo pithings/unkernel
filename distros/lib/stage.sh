@@ -50,6 +50,7 @@ distro_unpack() {
 
 # install_common DEST
 install_common() {
+	need_zig
 	"${cc_guest[@]}" -o "$1/usr/bin/glimmer" "$distros/src/glimmer.c"
 	chmod 755 "$1/usr/bin/glimmer"
 }
@@ -61,6 +62,7 @@ install_common() {
 # (nothing processes them for a PT_INTERP), which this checks.
 install_x86_ld() {
 	local dest=$1 t f arg
+	need_zig
 	shift
 	mkdir -p "$dest/usr/lib/kw/x86"
 	for t in x86_64:x86_64 x86:i386; do

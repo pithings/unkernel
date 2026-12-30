@@ -22,6 +22,10 @@
 # page takes the GL renderer for its GL option and the translator for its
 # Vulkan option).
 #
+# The distro images users get are built here, on this run's bundle.
+# distros.yml builds them without a kernel build, on a pinned release, for
+# pull requests and for releases of their own, which nothing downloads yet.
+#
 # Runs:
 #   - by hand from main (Actions > Release > Run workflow): a release with
 #     a generated version <package.json version>-<YYMMDD>-<commit>, e.g.
@@ -313,22 +317,7 @@ jobs:
         run: |
           kernel/build.sh distro
           cat vendor/build/distro/distros.json
-          # shellcheck disable=SC2016 # JavaScript, not shell
-          node -e '
-            const fs = require("node:fs"), crypto = require("node:crypto");
-            const j = JSON.parse(fs.readFileSync("vendor/build/distro/distros.json", "utf8"));
-            const fail = (m) => { console.log(`::error::distros.json: ${m}`); process.exit(1); };
-            const names = j.distros.map((d) => d.name).sort().join(",");
-            if (names !== "alpine,debian") fail(`distros ${names}, expected alpine,debian`);
-            for (const d of j.distros) {
-              if (!/^[a-z0-9]+\.erofs$/.test(d.file)) fail(`${d.name}: ${d.file} is not an erofs image`);
-              const b = fs.readFileSync(`vendor/build/distro/${d.file}`);
-              const sum = crypto.createHash("sha256").update(b).digest("hex");
-              if (b.length !== d.size || sum !== d.sha256) fail(`${d.file}: ${b.length} bytes, ${sum}`);
-              if (!d.image) fail(`${d.name}: no image id`);
-            }
-            console.log(`ok: ${j.distros.map((d) => `${d.file} ${d.image}`).join(", ")}`);
-          '
+          node distros/tools/distros-check.mjs vendor/build/distro
 
       # The guest GL renderer the package carries (dist/virgl.mjs and
       # virgl.wasm): emscripten and virglrenderer, both pinned (graphics/virgl/wasm/pins.sh;

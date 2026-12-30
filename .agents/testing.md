@@ -169,8 +169,8 @@ base-test.cpio brings them): the patched wasm-ld, both kernels, the data
 disk template, the base bundle `unkernel.wasm` (`KW_SMP=1`: it must carry
 the SMP patch; its ABI must be `include/kw_emu.h`'s), then the distro images (`kernel/build.sh distro`: the
 images boot on that bundle to install packages and make apt's cache, and
-with `KW_RELEASE=1` the build fails if it cannot) and `distros.json`, which it checks against
-the images (sha256, size, ids; exactly
+with `KW_RELEASE=1` the build fails if it cannot) and `distros.json`, which
+`distros/tools/distros-check.mjs` checks against the images (sha256, size, ids; exactly
 alpine and debian, erofs), and the guest GL renderer the package carries
 (`graphics/virgl/wasm/build.sh`: emscripten and virglrenderer, pinned). Network is
 needed only for the pinned downloads. Then it runs kwtest with and without the JIT and on 2 CPUs,
@@ -211,3 +211,14 @@ which builds every artifact of `graphics/artifacts.ts` and the guest side
 commit, each file's size and sha256), then `graphics/release.sh --publish`: a
 GitHub release tagged `graphics-v<version>`, not marked latest. It runs no
 tests. `graphics/release.sh [OUT]` packs a local build the same way.
+
+`.github/workflows/distros.yml` builds the distro images with no kernel
+build, on the release pinned in `distros/base.pin`: on every pull request
+that changes `distros/`, `tools/` or the workflow, and by hand from main,
+where its `release` input (off by default) also publishes them as a GitHub
+release tagged `distros-v<version>`, not marked latest, which nothing
+downloads yet. It runs `distros/release.sh`: `--build` (with the check of
+`distros.json`), `--test` (boots each image on the pinned release: its id,
+the user, sudo), `--reproduce` (a second build must give the same images)
+and `--publish`. It does not run `pnpm test:distro`, which needs a bundle of
+the same commit; release.yml does.
