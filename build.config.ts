@@ -13,15 +13,16 @@
 //                                 download them: js/node/distro-fetch.ts, which
 //                                 finds package.json with
 //                                 new URL("..", String(import.meta.url)))
+//   the graphics layer's artifacts (gx/artifacts.ts), next to the entries under their own names:
 //   vendor/build/gl-wasm/virgl.{mjs,wasm} -> dist/virgl.{mjs,wasm}
-//                                 the guest GL renderer (gl/wasm/build.sh; UNKERNEL_GL=dir
+//                                 the guest GL renderer (gx/gl/wasm/build.sh; UNKERNEL_GL=dir
 //                                 takes another build): the web entry finds it with
 //                                 new URL("./virgl.mjs", import.meta.url) and imports it
 //                                 only for createKernel({ gl }), and names virgl.wasm the
 //                                 same way (so bundlers emit it) for virgl.mjs's locateFile;
 //                                 virgl.mjs alone (gl.module) finds virgl.wasm next to itself
 //   vendor/build/vk/kwvk-naga.wasm -> dist/kwvk-naga.wasm
-//                                 the guest Vulkan renderer's SPIR-V translator (vk/naga;
+//                                 the guest Vulkan renderer's SPIR-V translator (gx/vk/naga;
 //                                 UNKERNEL_VK=file takes another): the web entry finds it
 //                                 with new URL("./kwvk-naga.wasm", import.meta.url); optional
 //                                 (a warning without it, and createKernel({ vk }) fails at the
@@ -51,11 +52,15 @@ import { builtinModules, createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { defineBuildConfig } from "obuild/config";
+import { GX_ARTIFACTS, GX_OWNER_MODULES, gxFileProblem } from "./gx/artifacts.ts";
 
 const WASM = process.env.UNKERNEL_BUNDLE || "vendor/build/bundle/unkernel.wasm";
-const GL_DIR = process.env.UNKERNEL_GL || "vendor/build/gl-wasm";
-const GL_FILES = ["virgl.mjs", "virgl.wasm"];
-const VK_WASM = process.env.UNKERNEL_VK || "vendor/build/vk/kwvk-naga.wasm";
+/** The graphics layer's artifacts, each file with where it is copied from (`packageEnv` names a single-file artifact's file). */
+const GX = GX_ARTIFACTS.map((a) => {
+	const given = process.env[a.packageEnv];
+	return { ...a, from: a.files.map((name) => ({ name, src: given && a.files.length === 1 ? given : `${given || a.dir}/${name}` })) };
+});
+const GX_FILES = GX.flatMap((a) => [...a.files]);
 
 /**
  * Worker entries and the module that starts each one with
@@ -119,6 +124,8 @@ async function loadRolldown(pkgDir: string): Promise<Rolldown> {
 	const mod = await import(pathToFileURL(createRequire(obuild).resolve("rolldown")).href) as { rolldown: Rolldown };
 	return mod.rolldown;
 }
+
+const isFile = async (f: string) => (await stat(f).catch(() => null))?.isFile() ?? false;
 
 /** `code` without the string literals that hold an inlined worker. */
 function withoutWorkerStrings(code: string): string {
@@ -187,8 +194,8 @@ async function bundleWorker(pkgDir: string, w: WorkerSpec, codes: Map<string, st
 	if (output.length !== 1 || chunk.type !== "chunk" || chunk.code === undefined)
 		throw new Error(`${entry}: expected one chunk, got ${output.map((o) => o.fileName).join(", ")}`);
 	if (w.name === "node" || w.name === "web") {
-		const ownerModules = new Set(["create-kernel.ts", "worker-host.ts", "gl.ts", "vk.ts", "va.ts"]
-			.map((f) => path.join(pkgDir, "js", "core", f)));
+		const ownerModules = new Set(["js/core/create-kernel.ts", "js/core/worker-host.ts", ...GX_OWNER_MODULES].map((f) => path.join(pkgDir, f)));
+		for (const f of ownerModules) if (!(await isFile(f))) throw new Error(`${path.relative(pkgDir, f)}: no such owner module (build.config.ts, gx/artifacts.ts GX_OWNER_MODULES)`);
 		const carried = chunk.moduleIds.filter((id) => ownerModules.has(path.normalize(id)));
 		if (carried.length) throw new Error(`${entry}: the kernel worker contains owner modules: ${carried.map((id) => path.relative(pkgDir, id)).join(", ")}`);
 	}
@@ -209,13 +216,10 @@ export default defineBuildConfig({
 	hooks: {
 		async start(ctx) {
 			const wasm = path.resolve(ctx.pkgDir, WASM);
-			const st = await stat(wasm).catch(() => null);
-			if (!st?.isFile())
+			if (!(await isFile(wasm)))
 				throw new Error(`${WASM} is missing: build it first (kernel/build.sh all, or kernel/build.sh base once vmlinux32.wasm exists)`);
-			for (const f of GL_FILES) {
-				const gl = await stat(path.resolve(ctx.pkgDir, GL_DIR, f)).catch(() => null);
-				if (!gl?.isFile()) throw new Error(`${GL_DIR}/${f} is missing: build the guest GL renderer first (gl/wasm/build.sh)`);
-			}
+			for (const a of GX) for (const { src } of a.optional ? [] : a.from)
+				if (!(await isFile(path.resolve(ctx.pkgDir, src)))) throw new Error(`${src} is missing: build the guest ${a.what} first (${a.build})`);
 		},
 		async rolldownConfig(config, ctx) {
 			// dist/node.mjs, not dist/js/node.mjs.
@@ -228,22 +232,36 @@ export default defineBuildConfig({
 			const plugins = Array.isArray(config.plugins) ? config.plugins : config.plugins ? [config.plugins] : [];
 			config.plugins = [inlinePlugin(ctx.pkgDir, WORKERS, codes, true), ...plugins];
 		},
-		rolldownOutput(output) {
+		rolldownOutput(output, _config, ctx) {
 			// Name the shared chunks after what they hold: dist/_chunks/core.mjs
-			// (universal) and node.mjs (Node-only code shared by node.mjs and cli.mjs).
-			const split = output.codeSplitting as { groups?: Array<{ name: string; test: RegExp }> } | undefined;
+			// (universal, with the graphics layer's host side) and node.mjs (Node-only code
+			// shared by node.mjs and cli.mjs).
+			// Relative to the package: a checkout may itself be a directory named gx.
+			const sourceIn = (id: string, ...dirs: string[]) =>
+				dirs.includes(path.relative(ctx.pkgDir, path.dirname(id)).replaceAll("\\", "/")) && /^[\w-]+\.ts$/.test(path.basename(id));
+			const split = output.codeSplitting as { groups?: Array<{ name: string; test: (id: string) => boolean }> } | undefined;
 			split?.groups?.unshift(
 				// Sources only: rolldown-plugin-dts runs .d.ts modules through the same graph.
-				{ name: "core", test: /[\\/]js[\\/]core[\\/][\w-]+\.ts$/ },
-				{ name: "node", test: /[\\/]js[\\/]node[\\/][\w-]+\.ts$/ },
+				{ name: "core", test: (id) => sourceIn(id, "js/core", "gx/js") },
+				{ name: "node", test: (id) => sourceIn(id, "js/node") },
 			);
 		},
 		async end(ctx) {
 			const dist = path.join(ctx.pkgDir, "dist");
 			await copyFile(path.resolve(ctx.pkgDir, WASM), path.join(dist, "unkernel.wasm"));
-			for (const f of GL_FILES) await copyFile(path.resolve(ctx.pkgDir, GL_DIR, f), path.join(dist, f));
-			if ((await stat(path.resolve(ctx.pkgDir, VK_WASM)).catch(() => null))?.isFile()) await copyFile(path.resolve(ctx.pkgDir, VK_WASM), path.join(dist, "kwvk-naga.wasm"));
-			else console.warn(`unkernel: ${VK_WASM} is missing (vk/naga): dist/ has no Vulkan translator, createKernel({ vk }) fails at the guest's first Vulkan instance`);
+			for (const a of GX) {
+				const missing: string[] = [];
+				for (const { src } of a.from) if (!(await isFile(path.resolve(ctx.pkgDir, src)))) missing.push(src);
+				if (missing.length) {
+					console.warn(`unkernel: ${missing.join(", ")} is missing (${a.build}): dist/ has no ${a.what}, ${a.optional}`);
+					continue;
+				}
+				for (const { name, src } of a.from) {
+					await copyFile(path.resolve(ctx.pkgDir, src), path.join(dist, name));
+					const problem = gxFileProblem(a, name, await readFile(path.join(dist, name)));
+					if (problem) throw new Error(`dist/${name}: ${problem}`);
+				}
+			}
 			// The files an entry loads (itself and its chunks) and its bare imports.
 			const reach = async (entry: string) => {
 				const files = new Map<string, string>(), bare: Array<[string, string]> = [];
@@ -296,8 +314,9 @@ export default defineBuildConfig({
 				codes.set(f, await readFile(path.join(dist, f), "utf8"));
 			for (const c of chunks.filter((f) => f.endsWith(".mjs"))) {
 				const code = await readFile(path.join(dist, "_chunks", c), "utf8");
-				if (code.includes(`new URL("./unkernel.wasm"`) || code.includes(`new URL("./virgl.mjs"`) || code.includes(`new URL("./virgl.wasm"`) || code.includes(`new URL("..",`))
-					throw new Error(`dist/_chunks/${c} resolves unkernel.wasm, virgl.mjs, virgl.wasm or the package root itself (would resolve inside _chunks/)`);
+				for (const f of ["unkernel.wasm", ...GX_FILES])
+					if (code.includes(`new URL("./${f}"`)) throw new Error(`dist/_chunks/${c} resolves ${f} itself (would resolve inside _chunks/)`);
+				if (code.includes(`new URL("..",`)) throw new Error(`dist/_chunks/${c} resolves the package root itself (would resolve inside _chunks/)`);
 			}
 			// The Tailscale client loads only for net.tailscale: no entry, no chunk an entry imports
 			// statically and no inlined worker holds it, and the chunk that does is imported dynamically.
@@ -323,25 +342,22 @@ export default defineBuildConfig({
 					if (tsChunks.includes(f)) throw new Error(`dist/${entry} reaches the Tailscale client (dist/${f}) statically, or one of its kernel workers holds it; it must load only for net.tailscale (a dynamic import)`);
 			if (!tsChunks.every((f) => f.startsWith("_chunks/")) || ![...codes.values()].some((c) => tsChunks.some((f) => c.includes(`import("./${path.basename(f)}")`))))
 				throw new Error(`the Tailscale client (${tsChunks.join(", ")}) is not a chunk loaded by a dynamic import`);
-			// The GL renderer: located by the web entry itself, never loaded by an entry
-			// until createKernel({ gl }) asks for it (a dynamic import of that URL). The
-			// web entry names virgl.wasm too, so that a bundler that copies virgl.mjs as an
-			// asset emits virgl.wasm as well; virgl.mjs alone (gl.module) finds it next to itself.
-			if (!web.files.get("web.mjs")!.includes(`new URL("./virgl.mjs", import.meta.url)`))
-				throw new Error("dist/web.mjs does not locate virgl.mjs next to itself");
-			if (!web.files.get("web.mjs")!.includes(`new URL("./virgl.wasm", import.meta.url)`))
-				throw new Error("dist/web.mjs does not locate virgl.wasm next to itself (bundlers would not emit it)");
+			// The graphics layer's artifacts: located by the web entry itself, never loaded by
+			// an entry until a kernel asks for one (a dynamic import or a fetch of that URL).
+			// The web entry names every file, so that a bundler that copies an artifact's
+			// module as an asset emits the files the module loads next to itself as well.
+			for (const f of GX_FILES)
+				if (!web.files.get("web.mjs")!.includes(`new URL("./${f}", import.meta.url)`))
+					throw new Error(`dist/web.mjs does not locate ${f} next to itself (bundlers would not emit it)`);
 			for (const entry of ["node.mjs", "web.mjs", "cli.mjs"])
 				for (const [file] of (await reach(entry)).files)
-					if (GL_FILES.includes(path.basename(file))) throw new Error(`dist/${entry} imports ${file} statically; the GL renderer must load only for createKernel({ gl })`);
-			if (!(await readFile(path.join(dist, "virgl.mjs"), "utf8")).includes(`new URL("virgl.wasm",import.meta.url)`))
-				throw new Error("dist/virgl.mjs does not locate virgl.wasm next to itself (gl/wasm/build.sh: an ES module build)");
+					if (GX_FILES.includes(path.basename(file))) throw new Error(`dist/${entry} imports ${file} statically; a graphics artifact must load only when a kernel asks for it`);
 			// Every entry links (a broken chunk split shows up as a missing export).
 			for (const entry of ["node.mjs", "web.mjs"]) {
 				const mod = await import(`${pathToFileURL(path.join(dist, entry)).href}?check=${Date.now()}`);
 				if (typeof mod.createKernel !== "function") throw new Error(`dist/${entry} has no createKernel export`);
 			}
-			console.log(`unkernel: dist/unkernel.wasm and the GL renderer (virgl.mjs, virgl.wasm) copied; web entry is free of Node imports; kernel, CPU and WASI program workers inlined; the Tailscale client only in its dynamic chunk; entries link; ${chunks.length} shared chunk(s)`);
+			console.log(`unkernel: dist/unkernel.wasm and the graphics artifacts copied; web entry is free of Node imports; kernel, CPU and WASI program workers inlined; the Tailscale client only in its dynamic chunk; entries link; ${chunks.length} shared chunk(s)`);
 		},
 	},
 });

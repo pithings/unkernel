@@ -34,19 +34,18 @@
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import path from "node:path";
 import type { Plugin } from "vite";
 import { distroReply } from "../server/range.ts";
-import { GL_FILES, VK_FILE, WINE_PROGRAMS_FILE, baseSplit, pageSource, programsFile, rescanImages, splitBase, type PageImage } from "./kernel.ts";
+import { GX_ARTIFACTS, type GxKey } from "../../gx/artifacts.ts";
+import { WINE_PROGRAMS_FILE, baseSplit, pageSource, programsFile, rescanImages, splitBase, type PageImage } from "./kernel.ts";
 
-export interface KernelPluginOptions {
+/** The options `gl` and `vk`: false leaves that graphics artifact out (its export is null; default true). */
+export interface KernelPluginOptions extends Partial<Record<GxKey, boolean>> {
 	/** The virtual module's id (default "virtual:unkernel-kernel"). */
 	id?: string;
 	/** The SMP kernel (kernelSmpUrl; default true). */
 	smp?: boolean;
-	/** The guest GL renderer (glUrl; default true). */
-	gl?: boolean;
-	/** The guest Vulkan translator (vkShaderUrl; default true). */
-	vk?: boolean;
 	/** A build lists the local images (the app copies them into its output; default true). */
 	buildImages?: boolean;
 }
@@ -58,7 +57,7 @@ let devImages: Promise<PageImage[]> | undefined;
 export function kernelPlugin(options: KernelPluginOptions = {}): Plugin {
 	const id = options.id ?? "virtual:unkernel-kernel";
 	const resolved = `\0${id}`;
-	const { smp: wantSmp = true, gl: wantGl = true, vk: wantVk = true, buildImages = true } = options;
+	const { smp: wantSmp = true, buildImages = true } = options;
 	return {
 		name: "unkernel:kernel",
 		configureServer(server) {
@@ -108,25 +107,23 @@ export function kernelPlugin(options: KernelPluginOptions = {}): Plugin {
 				up = asset("unkernel.wasm", split.up);
 				if (wantSmp && split.smp) smp = asset("unkernel-smp.wasm", split.smp);
 			}
-			let gl = "null";
-			// Against the location, not import.meta.url, which Vite would turn into an /@fs/ path.
-			if (!wantGl) { /* left out */ }
-			else if (!s.gl && s.remote?.gl) gl = abs(s.remote.gl);
-			else if (s.gl && dev) gl = `new URL("/_gl/${GL_FILES[0]}", globalThis.location.href)`;
-			else if (s.gl) {
-				// Fixed names in a directory named by their content: virgl.mjs loads ./virgl.wasm.
-				const dir = `assets/virgl-${s.gl.sha256.slice(0, 16)}`;
-				const ref = this.emitFile({ type: "asset", fileName: `${dir}/${GL_FILES[0]}`, source: await readFile(s.gl.mjs) });
-				this.emitFile({ type: "asset", fileName: `${dir}/${GL_FILES[1]}`, source: await readFile(s.gl.wasm) });
-				gl = `new URL(import.meta.ROLLUP_FILE_URL_${ref}, import.meta.url)`;
-			}
-			let vk = "null";
-			if (!wantVk) { /* left out */ }
-			else if (!s.vk && s.remote?.vk) vk = abs(s.remote.vk);
-			else if (s.vk && dev) vk = `new URL("/_vk/${VK_FILE}", globalThis.location.href)`;
-			else if (s.vk) {
-				const ref = this.emitFile({ type: "asset", fileName: `assets/kwvk-naga-${s.vk.sha256.slice(0, 16)}.wasm`, source: await readFile(s.vk.wasm) });
-				vk = `new URL(import.meta.ROLLUP_FILE_URL_${ref}, import.meta.url)`;
+			const gx: string[] = [];
+			for (const a of GX_ARTIFACTS) {
+				const local = s.gx[a.key].local, remote = s.remote?.gx[a.key];
+				let url = "null";
+				if (options[a.key] === false) { /* left out */ }
+				else if (!local && remote) url = abs(remote);
+				// Against the location, not import.meta.url, which Vite would turn into an /@fs/ path.
+				else if (local && dev) url = `new URL("/_${a.key}/${a.files[0]}", globalThis.location.href)`;
+				else if (local) {
+					// Named by content: a single file, or a directory of fixed names (its first file loads the others next to itself).
+					const name = `assets/${a.assetName}-${local.sha256.slice(0, 16)}`;
+					const refs: string[] = [];
+					for (const [i, f] of a.files.entries())
+						refs.push(this.emitFile({ type: "asset", fileName: a.files.length > 1 ? `${name}/${f}` : `${name}${path.extname(f)}`, source: await readFile(local.paths[i]!) }));
+					url = `new URL(import.meta.ROLLUP_FILE_URL_${refs[0]}, import.meta.url)`;
+				}
+				gx.push(`export const ${a.pageExport} = ${url};`);
 			}
 			const images = dev ? await (devImages ??= rescanImages(s)) : buildImages || s.remote ? s.distros : [];
 			const distros = images.map(({ name, url, size, imageId }) => ({ name, url, size, ...(imageId ? { imageId } : {}) }));
@@ -140,8 +137,7 @@ export function kernelPlugin(options: KernelPluginOptions = {}): Plugin {
 			return [
 				`export const kernelUrl = ${up};`,
 				`export const kernelSmpUrl = ${smp};`,
-				`export const glUrl = ${gl};`,
-				`export const vkShaderUrl = ${vk};`,
+				...gx,
 				`export const winePrograms = ${wp ? `{ url: ${wpUrl}, size: ${wp.size}, sha256: ${JSON.stringify(wp.sha256)} }` : "null"};`,
 				`export const distros = ${JSON.stringify(distros)};`,
 				`export const kernelFrom = ${JSON.stringify(s.why)};`,
@@ -152,25 +148,24 @@ export function kernelPlugin(options: KernelPluginOptions = {}): Plugin {
 
 /**
  * The dev server's /_gl/virgl.mjs and /_gl/virgl.wasm: the page's GL
- * renderer files (kernel.ts), as they are on disk (gl/wasm/build.sh
+ * renderer files (kernel.ts), as they are on disk (gx/gl/wasm/build.sh
  * rewrites them in place, so revalidated: no-cache), with the isolation
  * headers. 404 without a GL renderer. Likewise /_vk/kwvk-naga.wasm, the
- * Vulkan renderer's translator (vk/naga/build.sh), and
+ * Vulkan renderer's translator (gx/vk/naga/build.sh), and
  * /_wine/wine-programs.bin, the Wine apps' programs (guest/wine/programs.sh).
  */
 function serveFiles(req: IncomingMessage, res: ServerResponse, next: () => void): void {
 	const url = (req.url ?? "").split("?")[0]!;
-	const vk = url.startsWith("/_vk/");
+	const a = GX_ARTIFACTS.find((x) => url.startsWith(`/_${x.key}/`));
 	const wine = url.startsWith("/_wine/");
-	if (!vk && !wine && !url.startsWith("/_gl/")) return next();
+	if (!a && !wine) return next();
 	const name = url.slice(url.indexOf("/", 1) + 1);
 	void pageSource(true).then(async (s) => {
-		const file = wine ? (name === WINE_PROGRAMS_FILE && s.winePrograms?.file) || null : vk ? (s.vk && name === VK_FILE ? s.vk.wasm : null)
-			: !s.gl ? null : name === GL_FILES[0] ? s.gl.mjs : name === GL_FILES[1] ? s.gl.wasm : null;
+		const file = (a ? s.gx[a.key].local?.paths[a.files.indexOf(name)] : name === WINE_PROGRAMS_FILE && s.winePrograms?.file) || null;
 		const isolation = { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp", "cross-origin-resource-policy": "same-origin" };
 		if (!file) {
 			res.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...isolation });
-			return void res.end(`no ${name} on this dev server (${wine ? s.wineProgramsWhy : vk ? s.vkWhy : s.glWhy})\n`);
+			return void res.end(`no ${name} on this dev server (${a ? s.gx[a.key].why : s.wineProgramsWhy})\n`);
 		}
 		const st = await stat(file);
 		const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;

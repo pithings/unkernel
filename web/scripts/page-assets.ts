@@ -6,8 +6,9 @@
 //   node web/scripts/page-assets.ts <dir> [--tag <tag>]
 //
 // <dir> holds the release's assets (the release workflow's out/):
-// unkernel.wasm and distros.json, optionally virgl.mjs and virgl.wasm (the
-// GL renderer) and kwvk-naga.wasm (the Vulkan translator). It adds:
+// unkernel.wasm and distros.json, optionally the graphics layer's artifacts
+// (gx/artifacts.ts: virgl.mjs and virgl.wasm, the GL renderer, and
+// kwvk-naga.wasm, the Vulkan translator). It adds:
 //   unkernel-up.wasm   the UP kernel the page boots: the base bundle without
 //                      its SMP patch section (byte for byte the bundle when
 //                      it has none)
@@ -33,7 +34,8 @@ import { createHash } from "node:crypto";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { constants, gunzipSync, gzipSync } from "node:zlib";
-import { GL_FILES, VK_FILE, banner, baseSplit, bundleInfo } from "./kernel.ts";
+import { GX_ARTIFACTS } from "../../gx/artifacts.ts";
+import { banner, baseSplit, bundleInfo } from "./kernel.ts";
 
 interface FileEntry { file: string; size: number; sha256: string; gz?: { file: string; size: number; sha256: string } }
 
@@ -83,14 +85,18 @@ await gzipAll();
 const kernel = await entry("unkernel-up.wasm", up);
 const kernelSmp = smp ? await entry("unkernel-smp.wasm", smp) : null;
 
-const haveGl = await Promise.all(GL_FILES.map((f) => exists(path.join(dir, f))));
-if (haveGl.some(Boolean) && !haveGl.every(Boolean)) die(`only some of ${GL_FILES.join(", ")} (virgl.mjs loads virgl.wasm next to itself)`);
-const gl = haveGl.every(Boolean) ? await Promise.all(GL_FILES.map((f) => entry(f))) : null;
-const vk = (await exists(path.join(dir, VK_FILE))) ? await entry(VK_FILE) : null;
+// The graphics layer's artifacts, by their keys: a list of files, or the one file.
+const gx: Record<string, FileEntry | FileEntry[] | null> = {};
+for (const a of GX_ARTIFACTS) {
+	const have = await Promise.all(a.files.map((f) => exists(path.join(dir, f))));
+	if (have.some(Boolean) && !have.every(Boolean)) die(`only some of ${a.files.join(", ")} (${a.files[0]} loads the others next to itself)`);
+	const files = have.every(Boolean) ? await Promise.all(a.files.map((f) => entry(f))) : null;
+	gx[a.key] = files && files.length === 1 ? files[0]! : files;
+}
 
-const page = { tag: tag ?? null, abi: info.abi, base: info.base, linux, kernel, kernelSmp, gl, vk, distros: index.distros };
+const page = { tag: tag ?? null, abi: info.abi, base: info.base, linux, kernel, kernelSmp, ...gx, distros: index.distros };
 await writeFile(path.join(dir, "page.json"), `${JSON.stringify(page, null, "\t")}\n`);
 console.log(`page-assets: ${tag ?? "(no tag)"}, Linux ${linux}, ABI ${info.abi}, base ${info.base ?? "?"}: ` +
 	`${kernel.file} ${kernel.size} bytes, ${kernelSmp ? `${kernelSmp.file} ${kernelSmp.size} bytes` : "no SMP kernel"}, ` +
-	`GL renderer: ${gl ? "yes" : "none"}, Vulkan translator: ${vk ? "yes" : "none"}; ` +
+	`${GX_ARTIFACTS.map((a) => `${a.what}: ${gx[a.key] ? "yes" : "none"}`).join(", ")}; ` +
 	`gzipped: ${[...gzipped].map(([f, g]) => `${f} ${g.size} bytes`).join(", ")}`);
