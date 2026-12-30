@@ -11,12 +11,13 @@
 // First, probes() runs two fixed orders that the random phase reaches only rarely. Then up to SLOTS submits are in
 // flight; waits are random: right after the submit, deferred, all pending fences at once, a timeout-0 poll first,
 // or two threads waiting on the same fence. A second lane (thread) runs the same loop on its own memory through the
-// same queue (vkQueueSubmit under a mutex). A VK_TIMEOUT from a wait without timeout also fails it.
+// same queue (vkQueueSubmit under a mutex); each lane now and then flushes either memory (vkFlushMappedMemoryRanges). A VK_TIMEOUT from a wait without timeout also fails it.
 //
 //   vk-readback-stress [ITERATIONS] [SEED]
 #include "vk-common.h"
 #include "double_comp.h"
 #include <pthread.h>
+#include <unistd.h>
 #define SLOTS 4
 #define WORDS 128 /* per slot: 0..63 GPU-doubled, 64..127 CPU-only */
 #define GPU_WORDS 64
@@ -28,6 +29,7 @@ struct lane {
 	const char *name;
 	struct ctx *c;
 	VkDeviceMemory mem;
+	VkDeviceMemory other; /* the other lane's memory, flushed at random too */
 	volatile uint32_t *p; /* the whole mapping */
 	VkBuffer buf[SLOTS];
 	VkCommandBuffer cb[SLOTS];
@@ -134,6 +136,12 @@ static void cpu_poke(struct lane *l)
 	uint32_t v = rnd(l) | 1;
 	slot_words(l, k)[GPU_WORDS + w] = v;
 	l->cpu_last[k][w] = v;
+	/* a flush of either memory now and then: it sends the word while the other thread may be reading the same
+	 * buffer back, or while the other lane is writing */
+	if (l->other && rnd(l) % 4 == 0) {
+		VkMappedMemoryRange mr = {.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = rnd(l) % 2 ? l->mem : l->other, .offset = 0, .size = VK_WHOLE_SIZE};
+		CHECK(vkFlushMappedMemoryRanges(l->c->dev, 1, &mr));
+	}
 }
 
 static void check_slot_shift(struct lane *l, int k, int shift)
@@ -230,8 +238,11 @@ static void lane_run(struct lane *l)
 		CHECK(vkQueueSubmit(l->c->queue, 1, &si, l->fence[k]));
 		pthread_mutex_unlock(&queue_mu);
 		l->pending[k] = 1;
-		for (unsigned n = rnd(l) % 3; n; n--)
+		for (unsigned n = rnd(l) % 3; n; n--) {
+			if (rnd(l) % 2)
+				usleep(rnd(l) % 200); /* into the other lane's readback */
 			cpu_poke(l); /* CPU writes while the submit is in flight, possibly into its own slot's CPU words */
+		}
 		if (rnd(l) % 3 == 0) {
 			wait_slot(l, k); /* right away: the fence's submit reply carries the readback */
 			l->immediate++;
@@ -326,6 +337,7 @@ int main(int argc, char **argv)
 	lane_init(&bl, &c, "lane B", seed * 7919u + 1, pipe, pl, dsl);
 	probes(&a, 100);
 	long probe_bad = a.bad;
+	a.other = bl.mem, bl.other = a.mem;
 	pthread_t t;
 	int e = pthread_create(&t, NULL, lane_thread, &bl);
 	if (e) {
