@@ -68,7 +68,8 @@ processes requests strictly in order.
  "subgroupSize":S,
  "vertexLayer":1,   (Amendments, "Layer from the vertex stage")
  "texelBuffers":{"formats":{ "<VkFormat number>": bits, ... },"maxElements":N},   (Amendments, "Texel buffers")
- "external":{"token":T}}   (only where the host offers external present: Amendments, "External present")
+ "external":{"token":T},   (only where the host offers external present: Amendments, "External present")
+ "submitReadback":1}   (Amendments, "Readback at submit")
 ```
 `subgroupSize`: the subgroup size the ICD reports, which the host
 translates compute shaders for (Amendments, "Subgroup size").
@@ -1191,3 +1192,23 @@ sides can (Amendments, "External present").
   VK_EXT_custom_border_color and maxSamplerLodBias 15). The host takes
   border colours, unnormalizedCoordinates and mipLodBias into the shaders
   that sample; an older host clamps to the edge and ignores the others.
+- Readback at submit (2026-12-27, ICD, host): the hello reply has
+  `submitReadback: 1`. A vkQueueSubmit whose fence signals at its reply
+  ("Fences at submit") then carries `readback`, when there is any:
+  `[{buffer, offset, size}]`, 4-aligned and within the buffer's size
+  rounded up to 4, the ranges a wait would read back now (every marked
+  range of buffers whose memory is mapped; none past 64 ranges or 16
+  MiB, or while another submit's is not merged yet). The host checks
+  them before anything of the submit runs (a bad one, more than 64 or 16
+  MiB, or one on a submit without a reply fails the submit: the device
+  is lost), copies them after its work into one staging buffer, and
+  replies once that is mapped, with their bytes back to back as the
+  reply's binary. A `sync` sent after the submit is answered after it, as
+  WebGPU settles a queue's mapAsync before a later onSubmittedWorkDone, so
+  a fence is signaled once a wait-idle returns. The ICD merges the bytes
+  into the shadows when it takes the reply, so a fence wait is one round
+  trip instead of two (the reply, then readBuffer). The ranges stay marked
+  until then: a wait that comes first reads them with readBuffer as
+  before. A buffer that a newer read covered keeps that read's bytes; one
+  the ICD has sent bytes of since the submit skips the reply's bytes and
+  is read back by readBuffer.

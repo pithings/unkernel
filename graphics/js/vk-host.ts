@@ -2104,6 +2104,7 @@ const handlers: Record<string, Handler> = {
 				subgroupSize: c.subgroupSize,
 				// vertex stages may write gl_Layer (graphics/kwvk/PROTOCOL.md, Amendments, "Layer from the vertex stage")
 				vertexLayer: 1,
+				submitReadback: 1,
 				...(c.token ? { external: { token: c.token } } : {}),
 			},
 		};
@@ -2663,10 +2664,13 @@ const handlers: Record<string, Handler> = {
 		// a command the host cannot encode throws VkDeviceLost (nothing of the
 		// submit runs); a WebGPU validation error drops the whole submit: both
 		// lose the device rather than leave the guest with missing results
+		const ranges = msg.readback === undefined ? undefined : readbackRanges(c, msg);
 		c.dev.pushErrorScope("validation");
 		let done: Promise<void>;
+		let stage: any;
 		try {
 			done = runSubmit(c, msg.cmds || []);
+			if (ranges) stage = readbackCopy(c, ranges);
 		} finally {
 			const scope = c.dev.popErrorScope();
 			c.checked = scope.then(
@@ -2680,7 +2684,43 @@ const handlers: Record<string, Handler> = {
 			);
 		}
 		const check = c.checked;
-		return { defer: Promise.all([done, check]).then(() => undefined) };
+		if (!stage) return { defer: Promise.all([done, check]).then(() => undefined) };
+		// the reply carries the readback, framed from the mapped staging buffer; in Chromium a pending
+		// mapAsync also makes onSubmittedWorkDone resolve sooner than it does alone
+		return {
+			defer: Promise.all([done, check, stage.mapAsync(MAP_READ)]).then(
+				() => {
+					// a submit WebGPU refused has lost the device and closed the connection (c.checked)
+					if (c.closed) {
+						stage.destroy();
+						return undefined;
+					}
+					let bin: Uint8Array;
+					try {
+						bin = new Uint8Array(stage.getMappedRange());
+					} catch (e) {
+						stage.destroy();
+						throw new VkDeviceLost(`readback: ${(e as Error)?.message ?? e}`);
+					}
+					c.stats.bytesRead += stage.size;
+					return {
+						bin,
+						after: () => {
+							stage.unmap();
+							stage.destroy();
+						},
+					};
+				},
+				// after the submit's validation, whose failure is the better reason to report
+				(e) =>
+					check.then(() => {
+						stage.destroy();
+						if (c.closed) return undefined;
+						// as any failed submit: the device is lost
+						throw e instanceof VkDeviceLost ? e : new VkDeviceLost(`readback: ${e?.message ?? e}`);
+					}),
+			),
+		};
 	},
 
 	present(c, msg) {
@@ -2718,6 +2758,44 @@ const handlers: Record<string, Handler> = {
 		};
 	},
 };
+
+/**
+ * vkQueueSubmit's `readback` (graphics/kwvk/PROTOCOL.md, Amendments, "Readback at
+ * submit"): at most 64 buffer ranges and 16 MiB, 4-aligned, within the
+ * buffers' Vulkan sizes rounded up to 4, on a submit with a reply; checked
+ * before anything of the submit runs, a bad one fails the submit.
+ */
+function readbackRanges(c: Conn, msg: any): { buf: any; offset: number; size: number }[] {
+	const fail = (why: string) => new VkDeviceLost(`readback ${why}`);
+	const list = msg.readback;
+	if (!Array.isArray(list) || !list.length || list.length > 64) throw fail("is not a list of 1 to 64 ranges");
+	if (!msg.r) throw fail("on a submit without a reply");
+	let total = 0;
+	const ranges = list.map((r: any) => {
+		const b = c.objs.get(r?.buffer);
+		if (b?.t !== "buffer") throw fail(`of ${r?.buffer}: ${b?.t === "failed" ? b.why : "not a buffer"}`);
+		const { offset, size } = r;
+		if (!(Number.isInteger(offset) && Number.isInteger(size) && offset >= 0 && size > 0 && !(offset % 4) && !(size % 4) && offset + size <= Math.min(alignUp(b.size, 4), b.buf.size)))
+			throw fail(`of buffer ${r.buffer} at ${offset}, ${size} bytes: not 4-aligned or past its end`);
+		total += size;
+		return { buf: b.buf, offset, size };
+	});
+	if (total > 16 << 20) throw fail(`of ${total} bytes: over 16 MiB`);
+	return ranges;
+}
+
+/** The readback ranges copied after the submit's work, back to back into one staging buffer. */
+function readbackCopy(c: Conn, ranges: { buf: any; offset: number; size: number }[]): any {
+	const stage = c.dev.createBuffer({ size: ranges.reduce((n, r) => n + r.size, 0), usage: BU.MAP_READ | BU.COPY_DST });
+	const e = c.dev.createCommandEncoder();
+	let at = 0;
+	for (const r of ranges) {
+		e.copyBufferToBuffer(r.buf, r.offset, stage, at, r.size);
+		at += r.size;
+	}
+	c.dev.queue.submit([e.finish()]);
+	return stage;
+}
 
 /** vkCreateGraphicsPipelines: the stages translated, the layout, and the variant of the render pass it names (so its errors show at creation). */
 function graphicsPipeline(c: Conn, msg: any): any {

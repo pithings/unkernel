@@ -326,6 +326,38 @@ async function suite(device, adapter, translator, label, shaderBytes) {
 	const cr = new Uint32Array((await cl.req({ op: "readBuffer", buffer: sbo, offset: 0, size: 256 })).bin.buffer);
 	check(`${label} compute doubles`, cr.every((v, i) => v === (i + 1) * 2), `${cr.slice(0, 4).join(",")}`);
 
+	// (d0) readback at submit: the reply carries the ranges as the submit's work left them; a range
+	// that is not 4-aligned fails the submit before any of it runs
+	{
+		const dispatch = [
+			{ c: "vkCmdBindPipeline", pipelineBindPoint: 1, pipeline: cpipe },
+			{ c: "vkCmdBindDescriptorSets", pipelineBindPoint: 1, layout: cpl, firstSet: 0, descriptorSets: [cset], dynamicOffsets: [] },
+			{ c: "vkCmdDispatch", groupCountX: 1, groupCountY: 1, groupCountZ: 1 },
+		];
+		const rr = await cl.req({ op: "vkQueueSubmit", cmds: dispatch, readback: [{ buffer: sbo, offset: 0, size: 16 }, { buffer: sbo, offset: 248, size: 8 }] });
+		// a sync sent after it is answered after it (a fence is signaled after a wait-idle)
+		const order = [];
+		await Promise.all([cl.req({ op: "vkQueueSubmit", cmds: [], readback: [{ buffer: sbo, offset: 0, size: 256 }] }).then(() => order.push("submit")), cl.req({ op: "sync" }).then(() => order.push("sync"))]);
+		const rw = new Uint32Array(rr.bin.slice().buffer);
+		const after = new Uint32Array((await cl.req({ op: "readBuffer", buffer: sbo, offset: 0, size: 4 })).bin.slice().buffer);
+		// a bad range loses the device, as a submit that fails does, and none of the submit reaches the queue
+		const bad = new Client(renderer);
+		bad.post({ op: "vkCreateBuffer", id: 1, size: 64, usage: 0x20 | 0x2 });
+		await bad.req({ op: "sync" });
+		const queue = renderer.device.queue;
+		let queued = 0;
+		queue.submit = (...a) => (queued++, GPUQueue.prototype.submit.apply(queue, a));
+		let rerr = "";
+		try {
+			await bad.req({ op: "vkQueueSubmit", cmds: [{ c: "vkCmdFillBuffer", dstBuffer: 1, dstOffset: 0, size: 64, data: 7 }], readback: [{ buffer: 1, offset: 2, size: 4 }] });
+		} catch (e) {
+			rerr = e.message;
+		}
+		delete queue.submit;
+		bad.conn.close();
+		check(`${label} readback at submit`, h.submitReadback === 1 && rw.join(",") === "4,8,12,16,252,256" && order.join() === "submit,sync" && after[0] === 4 && /not 4-aligned/.test(rerr) && /readback/.test(bad.lost) && !queued, `${rw.join(",")} | ${after[0]} | ${rerr} | lost ${bad.lost} | queued ${queued} | ${order}`);
+	}
+
 	// (d1) consecutive binding updates: a write spilling from binding 0 into 1,
 	// then a copy from (0, element 1), which is binding 1's buffer, into the
 	// compute set's binding 0: the dispatch doubles that buffer, not the other
