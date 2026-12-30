@@ -278,10 +278,12 @@ static int cpu_count(const char *s)
  * kw.smp): ask it to bring them up now via kw_smp_bringup and serve once they
  * are online and active, so that a program the host starts right after boot
  * sees every CPU (nproc). Falls back to polling every 25 ms on older kernels
- * without the parameter. At most 10 s; the host retries its connection
- * meanwhile. Not with nosmp, kw.smp=boot or a maxcpus= other than NR_CPUS
- * (which the kernel takes as none): the kernel brought up what it will before
- * init then, and the CPUs above maxcpus= stay offline.
+ * without the parameter. Polls at most 10 s, but the write returns only once
+ * the kernel has tried every CPU (up to 30 s for one that does not come up);
+ * the host retries its connection meanwhile. Not with nosmp, kw.smp=boot or
+ * a maxcpus= other than NR_CPUS (which the kernel takes as none): the kernel
+ * brought up what it will before init then, and the CPUs above maxcpus= stay
+ * offline.
  */
 static void wait_cpus(void)
 {
