@@ -15,30 +15,20 @@
 # latest, and its tag does not match release.yml's v*. Its build.json (and
 # the notes) name the commit and the pinned release.
 #
-# Runs:
-#   - on a pull request that changes distros/, tools/ or this file: build,
-#     check and test only
-#   - by hand from main (Actions > Distros > Run workflow): the same, a dry
-#     run, unless "release" is checked. The version is <package.json
-#     version>-<YYMMDD>-<commit> (the commit's UTC date and short hash), as
-#     release.yml's. Any other ref is refused before anything is built.
-# Both leave the packed files as the run's artifact "distros".
+# Runs by hand from main (Actions > Distros > Run workflow): build, check
+# and test, a dry run, unless "release" is checked. The version is
+# <package.json version>-<YYMMDD>-<commit> (the commit's UTC date and short
+# hash), as release.yml's. Any other ref is refused before anything is built.
+# A run leaves the packed files as its artifact "distros".
 #
 # Cache: the pinned downloads (Alpine's and Debian's root file systems and
 # packages, the sources of erofs-utils, lz4 and zstd, the pinned release),
-# under a key of their own, saved only by runs from main: a cache that a pull
-# request saves serves that pull request alone, and takes room from
-# release.yml's, which are slow to make again. A pull request without one
-# starts from release.yml's downloads, which hold nearly all of it. zig cc's
-# outputs (erofs-utils, apt-lz4, the guest programs) are in setup-zig's cache.
+# under a key of their own; a run without one starts from release.yml's
+# downloads, which hold nearly all of it. zig cc's outputs (erofs-utils,
+# apt-lz4, the guest programs) are in setup-zig's cache.
 name: Distros
 
 on:
-  pull_request:
-    paths:
-      - "distros/**"
-      - "tools/**"
-      - ".github/workflows/distros.yml"
   workflow_dispatch:
     inputs:
       release:
@@ -51,7 +41,7 @@ permissions:
 
 concurrency:
   group: distros-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -65,16 +55,12 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
-      - name: Refuse a run by hand that is not on main; pick its version
+      - name: Refuse a ref that is not main; pick the version
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_INPUT: ${{ inputs.release }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            echo "ok: $GITHUB_SHA, a pull request's build"   # distros/release.sh picks a version
-            exit 0
-          fi
           [ "$GITHUB_REF" = refs/heads/main ] ||
             { echo "::error::distros releases run only from main, not $GITHUB_REF"; exit 1; }
           base="$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$GITHUB_SHA" \
@@ -131,7 +117,7 @@ jobs:
           [ "$(jq -r .commit out/build.json)" = "$GITHUB_SHA" ]
 
       - name: Save downloads
-        if: github.event_name != 'pull_request' && steps.downloads.outputs.cache-hit != 'true'
+        if: steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/downloads
@@ -151,12 +137,11 @@ jobs:
           path: out/
           if-no-files-found: error
 
-  # Never for a pull request. distros/release.sh --publish refuses a tag that
-  # has a release, and checks the images against distros.json before it uploads.
+  # distros/release.sh --publish refuses a tag that has a release, and checks the images against distros.json before it uploads.
   release:
     name: Publish on GitHub
     needs: [guard, build]
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release
+    if: github.ref == 'refs/heads/main' && inputs.release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

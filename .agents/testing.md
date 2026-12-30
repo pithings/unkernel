@@ -213,8 +213,7 @@ GitHub release tagged `graphics-v<version>`, not marked latest. It runs no
 tests. `graphics/release.sh [OUT]` packs a local build the same way.
 
 `.github/workflows/distros.yml` builds the distro images with no kernel
-build, on the release pinned in `distros/base.pin`: on every pull request
-that changes `distros/`, `tools/` or the workflow, and by hand from main,
+build, on the release pinned in `distros/base.pin`, by hand from main,
 where its `release` input (off by default) also publishes them as a GitHub
 release tagged `distros-v<version>`, not marked latest, which nothing
 downloads yet. It runs `distros/release.sh`: `--build` (with the check of
