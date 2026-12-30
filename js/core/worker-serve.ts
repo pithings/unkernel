@@ -299,6 +299,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		kernel.vsock.deliver(pkt);
 	};
 	const onVsockPacket = (pkt: Uint8Array) => {
+		if (shared?.sendVsock(pkt)) return;
 		vsockBytes += pkt.length;
 		if (vsockOut.push(pkt) === 1) queueMicrotask(flushVsock);
 		if (vsockBytes >= 65536 || vsockOut.length >= 64) flushVsock();

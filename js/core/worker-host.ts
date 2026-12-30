@@ -334,9 +334,10 @@ export class WorkerKernel implements KernelHandle {
 		}
 		if (opts.vsock) {
 			// Packets for the guest, per burst: through the shared transport's
-			// ring (read at the kernel's next clock read; as a message while
-			// the kernel waits idle), else one message (transferred), which
-			// the worker takes at the kernel's next yield.
+			// ring (read at the kernel's next clock read or immediate spin/waitAsync
+			// wake), else one message (transferred), which the worker takes at the
+			// kernel's next yield.
+			let inDrain = false;
 			const flush = () => {
 				const packets = this.#vsockOut;
 				this.#vsockOut = [];
@@ -352,11 +353,21 @@ export class WorkerKernel implements KernelHandle {
 					this.#vsockSentPorts[at] = dv.getUint32(20, true);
 					this.#vsockSentPorts[at + 1] = dv.getUint32(16, true);
 					this.#vsockSent++;
-					if (this.#vsockOut.push(pkt) === 1) queueMicrotask(flush);
+					if (this.#vsockOut.push(pkt) === 1 && !inDrain) queueMicrotask(flush);
 				},
 				bufferSize: typeof opts.vsock === "object" ? opts.vsock.bufferSize : undefined,
 				log: opts.log,
 			});
+			if (this.#shared?.hasVsockRing) {
+				const vs = this.#vsock;
+				this.#shared.watchVsock((pkt) => {
+					inDrain = true;
+					vs.receive(pkt);
+				}, () => {
+					inDrain = false;
+					flush();
+				});
+			}
 		}
 		this.#mounts = new MountTable(this.#vsock, opts.log);
 		this.#commands = new CommandTable(this.#vsock, opts.log);
@@ -592,6 +603,7 @@ export class WorkerKernel implements KernelHandle {
 			this.#shm?.detached(m.id);
 			break;
 		case "snapshot-held":
+			this.#shared?.drainVsockOut();
 			this.#commitHeld(m.id, this.#withTtys(m.snapshot), m.vsockIn);
 			break;
 		case "snapshot-result": {
@@ -617,6 +629,7 @@ export class WorkerKernel implements KernelHandle {
 			this.#profiles.delete(m.id);
 			break;
 		case "exit":
+			this.#shared?.drainVsockOut();
 			this.#setStats(m.stats);
 			this.#disks = m.disks;
 			this.#profile = m.profile;

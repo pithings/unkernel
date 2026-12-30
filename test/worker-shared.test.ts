@@ -154,3 +154,49 @@ test("readFrame() gives null when no display is open, it closed meanwhile, or th
 	exited.client.close();
 	assert.equal(await settled(c), null);
 });
+
+test("bidirectional SAB vsock rings preserve order across wrap-around and wake without kick when attached", async () => {
+	const buffer = newSharedControl();
+	const postedToWorker: ToWorker[] = [];
+	const o = new SharedOwner(buffer, (msg) => postedToWorker.push(msg));
+	const s = new SharedServer(buffer, () => {}, () => {});
+	const toGuest: Uint8Array[] = [];
+	const fakeKernel = { display: { mode: null, stats: { attaches: 0, detaches: 0 } }, stats: { idles: 0, yields: 0, switches: 0 }, idleWake: null } as unknown as Kernel;
+	s.attach({ kernel: fakeKernel, write() {}, resize() {}, evdev: undefined, vsock: (pkt) => toGuest.push(pkt) });
+
+	const fromGuest: number[] = [];
+	let batches = 0;
+	o.watchVsock((pkt) => fromGuest.push(pkt[0]! | (pkt[1]! << 8) | (pkt.length << 16)), () => { batches++; });
+
+	// Send > 512 KiB of Guest->Host packets to force VSO ring wrap-around.
+	const count = 24;
+	const chunkLen = 32768;
+	for (let i = 0; i < count; i++) {
+		const pkt = new Uint8Array(chunkLen);
+		pkt[0] = i & 0xff;
+		pkt[1] = (i >> 8) & 0xff;
+		pkt[chunkLen - 1] = i & 0xff;
+		assert.equal(s.sendVsock(pkt), true);
+		if (i % 4 === 3) o.drainVsockOut();
+	}
+	o.drainVsockOut();
+	assert.equal(fromGuest.length, count);
+	for (let i = 0; i < count; i++) assert.equal(fromGuest[i], i | (chunkLen << 16));
+	assert.ok(batches > 0);
+
+	// Host->Guest while server watches BELL: goes through VS ring and Atomics.notify (no "kick" or "vsock" message).
+	assert.equal(s.idle(), false);
+	const reply = Uint8Array.from([1, 2, 3, 4, 5]);
+	o.vsock([reply]);
+	await new Promise((r) => setTimeout(r, 20));
+	assert.deepEqual(postedToWorker, []);
+	assert.equal(toGuest.length, 1);
+	assert.deepEqual([...toGuest[0]!], [1, 2, 3, 4, 5]);
+
+	// After detach(), BELL_WATCH clears so an idle server falls back to "kick".
+	s.detach();
+	Atomics.store(new Int32Array(buffer), IDLE, 1);
+	o.resize(90, 30);
+	assert.deepEqual(postedToWorker, [{ t: "kick" }]);
+	o.close();
+});

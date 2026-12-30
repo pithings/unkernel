@@ -63,15 +63,20 @@
 //               average (foot under `yes` output). A packet that does not fit
 //               waits on the owner's side with those after it, retried like
 //               the input.
-//   VS_ACK      While the kernel waits idle a burst goes as one "vsock"
-//               message instead (buffers transferred): the worker's event
-//               loop is free then and a "kick" would be posted anyway, and
-//               the ring costs two copies of every byte (a cold 26 MB read
-//               from a 9p mount: 125 ms through the ring, 103 ms so,
-//               2026-11-24). Only with the ring and the owner's queue empty,
-//               and the worker counts the messages it has delivered here:
-//               until it has them all the next bursts go as messages too,
-//               so the stream keeps its order.
+//   VS_ACK      Without Atomics.waitAsync, while the kernel waits idle a
+//               burst goes as one "vsock" message instead (buffers
+//               transferred); only with the ring and the owner's queue empty,
+//               and the worker counts delivered messages here to preserve
+//               order. With Atomics.waitAsync, both directions stay on the
+//               SAB rings (no postMessage either way).
+//   VSO_HEAD/VSO_TAIL/VSO_WAIT  the symmetric Guest->Host vsock byte ring
+//               (same u32 length + packet framing): written synchronously in
+//               wasm_driver_vsock_send so packets leave immediately even while
+//               the guest is CPU-bound, and drained on the owner via
+//               Atomics.waitAsync(VSO_HEAD).
+//   BELL_WATCH  1 while SharedServer's persistent Atomics.waitAsync(BELL)
+//               loop is active: SharedOwner wakes an idle worker with
+//               Atomics.notify(BELL) instead of posting a "kick" message.
 //
 // Frames (one SharedArrayBuffer per display size, made by the worker, sent
 // as "frame-buffer" before the "display" message of that mode): three slots
@@ -92,8 +97,8 @@ import { EVDEV_OP, type FromWorker, type ToWorker } from "./worker-protocol.ts";
 /** Which way the owner and the kernel talk: on one thread, or worker mode by messages or with shared memory. */
 export type KernelTransport = "inline" | "messages" | "shared";
 
-const BELL = 0, IDLE = 1, FRAME_WANT = 2, FRAME_NOW = 3, CON_HEAD = 4, CON_TAIL = 5, EV_HEAD = 6, EV_TAIL = 7, CON_SIZE = 8, SHM_HEAD = 9, SHM_TAIL = 10, VS_HEAD = 11, VS_TAIL = 12, VS_ACK = 13;
-const CTL_BYTES = 64;
+const BELL = 0, IDLE = 1, FRAME_WANT = 2, FRAME_NOW = 3, CON_HEAD = 4, CON_TAIL = 5, EV_HEAD = 6, EV_TAIL = 7, CON_SIZE = 8, SHM_HEAD = 9, SHM_TAIL = 10, VS_HEAD = 11, VS_TAIL = 12, VS_ACK = 13, VSO_HEAD = 16, VSO_TAIL = 17, VSO_WAIT = 18, BELL_WATCH = 19;
+const CTL_BYTES = 128;
 /** Console ring, bytes (a power of two). */
 const CON_CAP = 1 << 16;
 /** Evdev ring, calls (a power of two); InputHost holds 4096 events. */
@@ -101,12 +106,18 @@ const EV_CAP = 1 << 12;
 /** Shm read ring, reads (a power of two). */
 const SHM_CAP = 1 << 8;
 const SHM_AT = CTL_BYTES + CON_CAP + EV_CAP * 24;
-/** Vsock ring, bytes (a power of two; a packet is at most 64 KiB and 44 bytes, VsockHost.maxPayload). */
+/** Host->Guest vsock ring, bytes (a power of two; a packet is at most 64 KiB + 44 B). */
 const VS_CAP = 1 << 19;
 const VS_AT = SHM_AT + SHM_CAP * 32;
-const CTL_SIZE = VS_AT + VS_CAP;
-/** How soon the owner retries input that did not fit in a ring. */
+/** Guest->Host vsock ring, bytes (a power of two). */
+const VSO_CAP = 1 << 19;
+const VSO_AT = VS_AT + VS_CAP;
+const CTL_SIZE = VSO_AT + VSO_CAP;
+/** How soon the owner/worker retries input that did not fit in a ring. */
 const RETRY_MS = 2;
+/** Bounded spin (ms) in SharedServer.idle() right after the guest sent a vsock packet, to catch sync host replies without a JSPI suspend. */
+const VSOCK_IDLE_SPIN_MS = 0.15;
+const HAS_WAIT_ASYNC = typeof Atomics === "object" && typeof (Atomics as { waitAsync?: unknown }).waitAsync === "function";
 
 /** Frame buffer header: STATE, then w, h, seq, format per slot; the pixels start at FRAME_DATA. */
 const F_STATE = 0, F_SLOT = 4, FRESH = 4;
@@ -147,6 +158,7 @@ export class SharedOwner {
 	#ev: Float64Array;
 	#shm: Float64Array;
 	#vs: Uint8Array;
+	#vso: Uint8Array;
 	#post: (msg: ToWorker, transfer?: ArrayBuffer[]) => void;
 	/** "vsock" messages sent (VS_ACK: those the worker delivered). */
 	#vsSent = 0;
@@ -157,6 +169,8 @@ export class SharedOwner {
 	#vsPending: Uint8Array[] = [];
 	#retry: ReturnType<typeof setTimeout> | undefined;
 	#closed = false;
+	#onVsockOut: ((pkt: Uint8Array) => void) | undefined;
+	#onVsockOutDone: (() => void) | undefined;
 	/** CPU 0's word of pending interrupts in the kernel's memory, where the worker shared it ("irq-share"). */
 	#irq: Int32Array | undefined;
 	readonly frames = new SharedFrames();
@@ -167,7 +181,64 @@ export class SharedOwner {
 		this.#ev = new Float64Array(buffer, CTL_BYTES + CON_CAP, EV_CAP * 3);
 		this.#shm = new Float64Array(buffer, SHM_AT, SHM_CAP * 4);
 		this.#vs = new Uint8Array(buffer, VS_AT, VS_CAP);
+		this.#vso = new Uint8Array(buffer, VSO_AT, VSO_CAP);
 		this.#post = post;
+	}
+
+	/** Whether bidirectional SAB vsock rings with Atomics.waitAsync are active. */
+	get hasVsockRing(): boolean {
+		return HAS_WAIT_ASYNC;
+	}
+
+	/** Drain any Guest->Host vsock packets currently in the VSO ring synchronously. */
+	drainVsockOut(): boolean {
+		const onPkt = this.#onVsockOut;
+		if (!onPkt || this.#closed) return false;
+		const c = this.#ctl;
+		let tail = Atomics.load(c, VSO_TAIL);
+		const head = Atomics.load(c, VSO_HEAD);
+		if (head === tail) return false;
+		const ring = this.#vso;
+		const mask = VSO_CAP - 1;
+		try {
+			while (tail !== head) {
+				const len = (ring[tail & mask]! | (ring[(tail + 1) & mask]! << 8) | (ring[(tail + 2) & mask]! << 16) | (ring[(tail + 3) & mask]! << 24)) >>> 0;
+				const at = (tail + 4) & mask;
+				const first = Math.min(len, VSO_CAP - at);
+				const pkt = new Uint8Array(len);
+				pkt.set(ring.subarray(at, at + first));
+				if (len > first) pkt.set(ring.subarray(0, len - first), first);
+				tail = (tail + 4 + len) | 0;
+				onPkt(pkt);
+			}
+		} finally {
+			Atomics.store(c, VSO_TAIL, tail);
+			this.#onVsockOutDone?.();
+		}
+		return true;
+	}
+
+	/** Watch the Guest->Host VSO ring via Atomics.waitAsync and dispatch packets synchronously. */
+	watchVsock(onPacket: (pkt: Uint8Array) => void, onBatchDone?: () => void): void {
+		if (!HAS_WAIT_ASYNC) return;
+		this.#onVsockOut = onPacket;
+		this.#onVsockOutDone = onBatchDone;
+		const c = this.#ctl;
+		void (async () => {
+			while (!this.#closed) {
+				while (this.drainVsockOut() && !this.#closed) {}
+				if (this.#closed) break;
+				Atomics.store(c, VSO_WAIT, 1);
+				const head = Atomics.load(c, VSO_HEAD);
+				if (head !== Atomics.load(c, VSO_TAIL)) {
+					Atomics.store(c, VSO_WAIT, 0);
+					continue;
+				}
+				const r = Atomics.waitAsync(c, VSO_HEAD, head);
+				if (r.async) await r.value;
+				Atomics.store(c, VSO_WAIT, 0);
+			}
+		})();
 	}
 
 	/**
@@ -218,12 +289,15 @@ export class SharedOwner {
 	/** Vsock packets for the guest (VsockHost's), in order; their buffers may be transferred, so the caller gives them up. */
 	vsock(packets: Uint8Array[]): void {
 		if (this.#closed || !packets.length) return;
-		// As a message while the kernel waits idle, or while one is on its way (VS_ACK, at the top of this file).
-		const c = this.#ctl;
-		if (!this.#vsPending.length && Atomics.load(c, VS_HEAD) === Atomics.load(c, VS_TAIL) && (this.#vsSent !== Atomics.load(c, VS_ACK) || Atomics.load(c, IDLE) !== 0)) {
-			this.#vsSent = (this.#vsSent + 1) | 0;
-			this.#post({ t: "vsock", packets }, packets.map((p) => p.buffer as ArrayBuffer));
-			return;
+		// With Atomics.waitAsync, always route through the SAB ring (no postMessage both ways).
+		// Without Atomics.waitAsync, fall back to a message while idle.
+		if (!HAS_WAIT_ASYNC) {
+			const c = this.#ctl;
+			if (!this.#vsPending.length && Atomics.load(c, VS_HEAD) === Atomics.load(c, VS_TAIL) && (this.#vsSent !== Atomics.load(c, VS_ACK) || Atomics.load(c, IDLE) !== 0)) {
+				this.#vsSent = (this.#vsSent + 1) | 0;
+				this.#post({ t: "vsock", packets }, packets.map((p) => p.buffer as ArrayBuffer));
+				return;
+			}
 		}
 		for (const p of packets) this.#vsPending.push(p);
 		this.#pump();
@@ -258,6 +332,9 @@ export class SharedOwner {
 		this.#conPending = [];
 		this.#evPending = [];
 		this.#vsPending = [];
+		this.#onVsockOut = undefined;
+		this.#onVsockOutDone = undefined;
+		if (HAS_WAIT_ASYNC) Atomics.notify(this.#ctl, VSO_HEAD, 1);
 		for (const r of this.#shmReads.values()) r.reject(error?.() ?? new Error("the kernel exited"));
 		this.#shmReads.clear();
 	}
@@ -351,8 +428,12 @@ export class SharedOwner {
 	#ring(): void {
 		Atomics.add(this.#ctl, BELL, 1);
 		const idle = Atomics.compareExchange(this.#ctl, IDLE, 1, 2);
-		if (idle === 1) this.#post({ t: "kick" });
-		else if (idle === 0 && this.#irq && !(Atomics.load(this.#irq, 0) & IPI_KICK)) Atomics.or(this.#irq, 0, IPI_KICK);
+		if (idle === 1) {
+			if (HAS_WAIT_ASYNC && Atomics.load(this.#ctl, BELL_WATCH) !== 0) Atomics.notify(this.#ctl, BELL);
+			else this.#post({ t: "kick" });
+		} else if (idle === 0 && this.#irq && !(Atomics.load(this.#irq, 0) & IPI_KICK)) {
+			Atomics.or(this.#irq, 0, IPI_KICK);
+		}
 	}
 }
 
@@ -447,6 +528,11 @@ export class SharedServer {
 	#ev: Float64Array;
 	#shm: Float64Array;
 	#vs: Uint8Array;
+	#vso: Uint8Array;
+	#vsoPending: Uint8Array[] = [];
+	#vsoRetry: ReturnType<typeof setTimeout> | undefined;
+	#vsockActive = false;
+	#bellWatching = false;
 	#post: (msg: FromWorker, transfer?: ArrayBuffer[]) => void;
 	#log: (msg: string) => void;
 	#t: SharedServerTarget | null = null;
@@ -473,8 +559,75 @@ export class SharedServer {
 		this.#ev = new Float64Array(buffer, CTL_BYTES + CON_CAP, EV_CAP * 3);
 		this.#shm = new Float64Array(buffer, SHM_AT, SHM_CAP * 4);
 		this.#vs = new Uint8Array(buffer, VS_AT, VS_CAP);
+		this.#vso = new Uint8Array(buffer, VSO_AT, VSO_CAP);
 		this.#post = post;
 		this.#log = log;
+	}
+
+	/**
+	 * Send a Guest->Host vsock packet synchronously into the VSO SAB ring
+	 * (called inside wasm_driver_vsock_send). Returns false when Atomics.waitAsync
+	 * is unavailable so worker-serve falls back to postMessage.
+	 */
+	sendVsock(pkt: Uint8Array): boolean {
+		if (!HAS_WAIT_ASYNC) return false;
+		this.#vsockActive = true;
+		if (!this.#vsoPending.length) {
+			const c = this.#ctl;
+			const head = Atomics.load(c, VSO_HEAD);
+			const free = VSO_CAP - ((head - Atomics.load(c, VSO_TAIL)) | 0);
+			const len = pkt.length;
+			if (4 + len <= free) {
+				const ring = this.#vso;
+				const mask = VSO_CAP - 1;
+				ring[head & mask] = len & 255;
+				ring[(head + 1) & mask] = (len >>> 8) & 255;
+				ring[(head + 2) & mask] = (len >>> 16) & 255;
+				ring[(head + 3) & mask] = (len >>> 24) & 255;
+				const at = (head + 4) & mask;
+				const first = Math.min(len, VSO_CAP - at);
+				ring.set(pkt.subarray(0, first), at);
+				if (len > first) ring.set(pkt.subarray(first), 0);
+				Atomics.store(c, VSO_HEAD, (head + 4 + len) | 0);
+				if (Atomics.load(c, VSO_WAIT) !== 0) Atomics.notify(c, VSO_HEAD, 1);
+				return true;
+			}
+		}
+		this.#vsoPending.push(pkt);
+		this.#flushVso();
+		return true;
+	}
+
+	#flushVso(): void {
+		if (!this.#vsoPending.length) return;
+		const c = this.#ctl;
+		let head = Atomics.load(c, VSO_HEAD);
+		let free = VSO_CAP - ((head - Atomics.load(c, VSO_TAIL)) | 0);
+		const q = this.#vsoPending, ring = this.#vso, mask = VSO_CAP - 1;
+		let n = 0;
+		for (; n < q.length && 4 + q[n]!.length <= free; n++) {
+			const p = q[n]!, len = p.length;
+			ring[head & mask] = len & 255;
+			ring[(head + 1) & mask] = (len >>> 8) & 255;
+			ring[(head + 2) & mask] = (len >>> 16) & 255;
+			ring[(head + 3) & mask] = (len >>> 24) & 255;
+			const at = (head + 4) & mask, first = Math.min(len, VSO_CAP - at);
+			ring.set(p.subarray(0, first), at);
+			if (len > first) ring.set(p.subarray(first), 0);
+			head = (head + 4 + len) | 0;
+			free -= 4 + len;
+		}
+		if (n) {
+			q.splice(0, n);
+			Atomics.store(c, VSO_HEAD, head);
+			if (Atomics.load(c, VSO_WAIT) !== 0) Atomics.notify(c, VSO_HEAD, 1);
+		}
+		if (q.length && this.#vsoRetry === undefined) {
+			this.#vsoRetry = setTimeout(() => {
+				this.#vsoRetry = undefined;
+				this.#flushVso();
+			}, RETRY_MS);
+		}
 	}
 
 	/** Start serving (the kernel runs): becomes kernel.poller. */
@@ -484,12 +637,40 @@ export class SharedServer {
 		// Already waiting idle: say so (before drain() reads BELL), so that the owner kicks.
 		if (t.kernel.idleWake) Atomics.store(this.#ctl, IDLE, 1);
 		this.drain(false);
+		if (HAS_WAIT_ASYNC) this.#watchBell();
+	}
+
+	#watchBell(): void {
+		if (this.#bellWatching) return;
+		this.#bellWatching = true;
+		const c = this.#ctl;
+		Atomics.store(c, BELL_WATCH, 1);
+		let last = Atomics.load(c, BELL);
+		void (async () => {
+			try {
+				while (this.#t) {
+					const r = Atomics.waitAsync(c, BELL, last);
+					if (r.async) await r.value;
+					if (!this.#t) break;
+					last = Atomics.load(c, BELL);
+					if (Atomics.load(c, IDLE) !== 0 || last !== this.#seen) this.kicked();
+				}
+			} finally {
+				this.#bellWatching = false;
+			}
+		})();
 	}
 
 	detach(): void {
 		if (this.#t?.kernel.poller === this) this.#t.kernel.poller = null;
 		this.#t = null;
+		clearTimeout(this.#vsoRetry);
+		this.#vsoRetry = undefined;
+		this.#flushVso();
+		this.#vsoPending = [];
 		Atomics.store(this.#ctl, IDLE, 0);
+		Atomics.store(this.#ctl, BELL_WATCH, 0);
+		if (HAS_WAIT_ASYNC) Atomics.notify(this.#ctl, BELL);
 	}
 
 	/**
@@ -499,14 +680,33 @@ export class SharedServer {
 	 * drain() that finds nothing; drain() reads everything with Atomics.
 	 */
 	poll(): void {
+		if (this.#vsoPending.length) this.#flushVso();
 		if (this.#ctl[BELL] !== this.#seen || this.#wantPending) this.drain(true);
 	}
 
 	/** poll_oneoff is about to wait: true if input arrived meanwhile (it was drained; do not wait). */
 	idle(): boolean {
-		Atomics.store(this.#ctl, IDLE, 1);
-		if (Atomics.load(this.#ctl, BELL) === this.#seen) return false;
-		Atomics.store(this.#ctl, IDLE, 0);
+		if (this.#vsoPending.length) this.#flushVso();
+		const c = this.#ctl;
+		if (Atomics.load(c, BELL) !== this.#seen) {
+			this.drain(true);
+			return true;
+		}
+		// Right after sending a vsock packet, spin briefly so a fast host reply
+		// (9p sync backend, WASI, kwtty) arrives without a JSPI suspend/wake cycle.
+		if (this.#vsockActive && HAS_WAIT_ASYNC) {
+			this.#vsockActive = false;
+			const end = performance.now() + VSOCK_IDLE_SPIN_MS;
+			while (performance.now() < end) {
+				if (Atomics.load(c, BELL) !== this.#seen) {
+					this.drain(true);
+					return true;
+				}
+			}
+		}
+		Atomics.store(c, IDLE, 1);
+		if (Atomics.load(c, BELL) === this.#seen) return false;
+		Atomics.store(c, IDLE, 0);
 		this.drain(true);
 		return true;
 	}

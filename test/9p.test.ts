@@ -1312,3 +1312,190 @@ test("snapshot mount checks: each saved mount path given, read-only as saved; ot
 	assert.match(snapshotMountMismatch(saved, parseMounts({ "/a": { fs: tree, inodes: "path" }, "/b": { fs: tree, readOnly: true } }, true))!, /\/a has inode numbers from the file system in the snapshot/);
 	assert.equal(snapshotMountMismatch(undefined, []), null);
 });
+
+test("fast path: sync backends reply inside receive(), mixed sync/async backends run each call once, early Tversion succeeds", async () => {
+	// 1. Sync backend over real VsockHost: replies are produced synchronously inside receive().
+	const g1 = new GuestVsock(4100);
+	const sentSync: Uint8Array[] = [];
+	const host1 = new VsockHost({
+		send: (pkt) => {
+			sentSync.push(pkt);
+			g1.receive(pkt);
+		},
+	});
+	host1.deviceReady(3, 65580);
+	g1.send = (pkt) => host1.receive(pkt);
+	const srv1 = serve9p(host1);
+	const mem = new MemoryFs({ "a.txt": "hello" });
+	const exp1 = srv1.add(mem);
+	// Send REQUEST and immediately send Tversion before Listener.offer's microtask runs attachVsockFastPath.
+	await g1.connect();
+	const c1 = new Client(g1);
+	await c1.mount(exp1.name);
+	const fid = await c1.open("a.txt", O_RDWR);
+	// Send a Tread directly through host1.receive() and confirm the RW reply was emitted synchronously before receive() returned.
+	const before = sentSync.length;
+	const readFrame = new Enc().u32(fid).u64(0).u32(5).frame(T.read, 77);
+	host1.receive(encodeVsockPacket({ srcCid: 3, dstCid: 2, srcPort: g1.port, dstPort: 564, type: 1, op: VSOCK_OP_RW, flags: 0, bufAlloc: 1 << 20, fwdCnt: g1.rxCnt }, readFrame));
+	assert.ok(sentSync.length > before, "sync Tread emits its reply synchronously before receive() returns");
+	assert.equal(dec.decode(await c1.read(fid, 0, 5)), "hello");
+	assert.equal(await c1.write(fid, 5, "!"), 1);
+	assert.equal(mem.readText("/a.txt"), "hello!");
+	srv1.close();
+
+	// 2. Mixed sync getattr + async open/read/write: each backend call runs exactly once and ordering holds.
+	let openCalls = 0, readCalls = 0, writeCalls = 0;
+	const chunks: string[] = [];
+	const g2 = new GuestVsock(4200);
+	const host2 = hostFor(g2);
+	const srv2 = serve9p(host2);
+	const exp2 = srv2.add({
+		getattr: (p) => (p === "/" ? { type: "dir" } : { type: "file", size: 4 }),
+		readdir: () => [{ name: "x", type: "file" }],
+		open: async () => {
+			openCalls++;
+			await tick(5);
+			return {
+				read: async () => {
+					readCalls++;
+					await tick(5);
+					return enc.encode("test");
+				},
+				write: async (_off, data) => {
+					const idx = writeCalls++;
+					await tick(idx === 0 ? 15 : 1);
+					chunks.push(dec.decode(data));
+					return data.length;
+				},
+			};
+		},
+	});
+	await g2.connect();
+	const c2 = new Client(g2);
+	await c2.mount(exp2.name);
+	const f2 = await c2.open("x", O_RDWR);
+	assert.equal(dec.decode(await c2.read(f2, 0, 4)), "test");
+	await Promise.all([c2.write(f2, 0, "first"), c2.write(f2, 5, "second")]);
+	assert.equal(openCalls, 1, "open called once even when sync fast path hands off to async");
+	assert.equal(readCalls, 1, "read called once");
+	assert.equal(writeCalls, 2, "write called once per request");
+	assert.deepEqual(chunks, ["first", "second"], "ordered writes preserved across sync->async handoff");
+	srv2.close();
+
+	// 3. Early Tversion arriving in the same tick as VSOCK_OP_REQUEST (before Listener.offer microtask attaches fast path).
+	const g3 = new GuestVsock(4300);
+	const host3 = new VsockHost({ send: (pkt) => g3.receive(pkt) });
+	host3.deviceReady(3, 65580);
+	g3.send = (pkt) => host3.receive(pkt);
+	const srv3 = serve9p(host3);
+	const exp3 = srv3.add(new MemoryFs({ "early.txt": "ok" }));
+	const verFrame = new Enc().u32(131072).str("9P2000.L").frame(T.version, 0xffff);
+	const req = g3.connect();
+	// Send Tversion synchronously before the listener microtask runs.
+	host3.receive(encodeVsockPacket({ srcCid: 3, dstCid: 2, srcPort: g3.port, dstPort: 564, type: 1, op: VSOCK_OP_RW, flags: 0, bufAlloc: 1 << 20, fwdCnt: 0 }, verFrame));
+	await req;
+	const c3 = new Client(g3);
+	await tick(5); // let Rversion drain (tag 0xffff lands in stray)
+	assert.equal(g3.resets, 0, "early Tversion must not reset the connection");
+	await c3.attach(exp3.name);
+	const f3 = await c3.open("early.txt");
+	assert.equal(dec.decode(await c3.read(f3, 0, 2)), "ok");
+	srv3.close();
+
+	// 4. Stalled credit re-request with a small 4 KiB guest window: new credit carried by a sync Tread must clear #creditAsked at once.
+	const creditReqs: number[] = [];
+	const g4 = new GuestVsock(4400);
+	const host4 = new VsockHost({
+		send: (pkt) => {
+			if (decodeVsockHeader(pkt).op === VSOCK_OP_CREDIT_REQUEST) creditReqs.push(performance.now());
+			queueMicrotask(() => g4.receive(pkt));
+		},
+	});
+	host4.deviceReady(3, 65580);
+	g4.send = (pkt) => host4.receive(pkt);
+	const srv4 = serve9p(host4);
+	const big = new Uint8Array(24 * 1024);
+	for (let i = 0; i < big.length; i++) big[i] = i & 0xff;
+	const exp4 = srv4.add(new MemoryFs({ "big.bin": big }));
+	await g4.connect();
+	const c4 = new Client(g4);
+	await c4.mount(exp4.name);
+	const f4 = await c4.open("big.bin");
+	// Advertise only 4 KiB bufAlloc so the 24 KiB reply genuinely stalls and retries across >= 4 credit windows.
+	const origSend4 = g4.send;
+	let sentSmall = false;
+	g4.send = (pkt) => {
+		const dv = new DataView(pkt.buffer, pkt.byteOffset, VSOCK_HEADER_SIZE);
+		dv.setUint32(36, 4096, true); // bufAlloc = 4 KiB
+		sentSmall = true;
+		origSend4(pkt);
+	};
+	const t4 = performance.now();
+	const got4 = await c4.read(f4, 0, big.length);
+	assert.equal(sentSmall, true);
+	assert.deepEqual(got4, big);
+	assert.ok(creditReqs.length >= 4, `expected >= 4 credit stalls with 4 KiB window, got ${creditReqs.length}`);
+	assert.ok(performance.now() - t4 < 400, "stalled replies must resume immediately on credit updates, not wait 500 ms");
+	srv4.close();
+
+	// 5. Session destroyed inside sync fs.open() closes the returned file without leaking.
+	let closedOnDestroy = 0;
+	const g5 = new GuestVsock(4500);
+	const host5 = hostFor(g5);
+	const srv5 = serve9p(host5);
+	let exp5!: ReturnType<typeof srv5.add>;
+	exp5 = srv5.add({
+		getattr: (p) => (p === "/" ? { type: "dir" } : { type: "file", size: 1 }),
+		readdir: () => [{ name: "kill", type: "file" }],
+		open: () => {
+			exp5.remove();
+			return { read: () => new Uint8Array([1]), close: () => { closedOnDestroy++; } };
+		},
+	});
+	await g5.connect();
+	const c5 = new Client(g5);
+	await c5.mount(exp5.name);
+	const w5 = await c5.walk(0, ["kill"]);
+	void c5.rpc(T.lopen, new Enc().u32(w5.fid).u32(0)).catch(() => {});
+	await tick(10);
+	assert.equal(closedOnDestroy, 1, "file opened synchronously when session was destroyed is closed immediately");
+	srv5.close();
+
+	// 6. Teardown while fast reader is paused (queue full) still fires onEnd and closes export connection.
+	const g6 = new GuestVsock(4600);
+	const host6 = hostFor(g6);
+	const srv6 = serve9p(host6);
+	const exp6 = srv6.add({
+		getattr: (p) => (p === "/" ? { type: "dir" } : { type: "file", size: 1 }),
+		readdir: () => [{ name: "hang", type: "file" }],
+		open: () => ({ read: () => new Promise<Uint8Array>(() => {}) }),
+	});
+	await g6.connect();
+	const c6 = new Client(g6);
+	await c6.mount(exp6.name);
+	const f6 = await c6.open("hang");
+	// Fill WINDOW (16) + QUEUE (16) so fast path enters paused state.
+	for (let i = 0; i < 34; i++) void c6.rpc(T.read, new Enc().u32(f6).u64(0).u32(1), 200 + i).catch(() => {});
+	await tick(15);
+	assert.equal(exp6.connected, true);
+	host6.shutdown();
+	await tick(10);
+	assert.equal(exp6.connected, false, "host.shutdown() tears down paused fast-path 9p connection");
+	srv6.close();
+
+	// 7. Corrupt frame on fast path with a throwing logger never throws out of VsockHost.receive().
+	const g7 = new GuestVsock(4700);
+	const host7 = new VsockHost({ send: (pkt) => g7.receive(pkt) });
+	host7.deviceReady(3, 65580);
+	g7.send = (pkt) => host7.receive(pkt);
+	const srv7 = serve9p(host7, () => { throw new Error("logger failed"); });
+	const exp7 = srv7.add(new MemoryFs({ "a.txt": "1" }));
+	await g7.connect();
+	const c7 = new Client(g7);
+	await c7.mount(exp7.name);
+	assert.doesNotThrow(() => {
+		host7.receive(encodeVsockPacket({ srcCid: 3, dstCid: 2, srcPort: g7.port, dstPort: 564, type: 1, op: VSOCK_OP_RW, flags: 0, bufAlloc: 1 << 20, fwdCnt: g7.rxCnt }, Uint8Array.from([3, 0, 0, 0, 0, 0, 0])));
+	});
+	assert.equal(g7.resets, 1);
+	srv7.close();
+});

@@ -755,20 +755,27 @@ parts that are easy to get wrong.
   CPU the owner also sets the kick bit in CPU 0's pending word after a
   write while the kernel runs (the worker posts the memory and the word's
   address, "irq-share"), which ends CPU 0's user code at its next block
-  end. Idle: `poll_oneoff` calls `idle()` (sets IDLE, then checks the
-  doorbell; the owner bumps the doorbell, then checks IDLE, both seq-cst)
-  and the owner posts one `kick` per idle wait.
+  end. Idle: `poll_oneoff` calls `idle()` (after a bounded 150 µs spin
+  right after a guest vsock send when `Atomics.waitAsync` exists, it sets
+  IDLE and checks the doorbell; the owner bumps the doorbell, then checks
+  IDLE, both seq-cst). While the worker's persistent
+  `Atomics.waitAsync(BELL)` watcher is attached (`BELL_WATCH`), the owner
+  wakes it with `Atomics.notify(BELL)` instead of posting a `kick`
+  message (falling back to one `kick` per idle wait otherwise).
   Frames: a SharedArrayBuffer per display size, three slots as a
   triple buffer (the worker never touches the front slot). A failed
   allocation falls back to credits. shm reads go through a third ring
   (`SHM_HEAD`), answered by a "shm-read" message posted from the clock
-  import. vsock packets for the guest go through a fourth (`VS_HEAD`,
-  length-prefixed records; what does not fit waits on the owner's side),
-  queued in the VsockDevice at the clock read. While the kernel waits idle
-  a burst goes as one "vsock" message instead (transferred: the ring
-  copies every byte twice), only with the ring empty, and until the worker
-  has counted that message in `VS_ACK` the next bursts are messages too,
-  which keeps the stream's order. Sound PCM goes through a shared SPSC ring
+  import. vsock packets cross through a bidirectional pair of 512 KiB
+  length-prefixed byte rings (`VS_HEAD`/`VS_TAIL` host-to-guest,
+  `VSO_HEAD`/`VSO_TAIL`/`VSO_WAIT` guest-to-host) whenever
+  `Atomics.waitAsync` is available: guest packets are written
+  synchronously inside `wasm_driver_vsock_send` and drained on the owner
+  via `Atomics.waitAsync(VSO_HEAD)`, avoiding `postMessage` in both
+  directions and 20 ms busy-guest microtask stalls. Without
+  `Atomics.waitAsync`, host-to-guest bursts while idle fall back to a
+  "vsock" message tracked by `VS_ACK` and guest-to-host packets post per
+  microtask. Sound PCM goes through a shared SPSC ring
   (`sound-ring.ts`: `SoundRingWriter` -> one `SoundRingReader`) with coalesced
   "sound-wake" messages (or directly to `SoundSink.onRing` without wakes) and
   atomic queued-frame feedback; only `shared: false` falls back to
@@ -795,8 +802,8 @@ parts that are easy to get wrong.
   through the chunk ring instead (camera-chunks.ts, made only for a
   source with `compressed`; written by `CameraBridge`'s sink with the drop
   rules, read in order by the worker's frame import), with `shared: false`
-  as "camera-chunk" messages into the worker's queue. The guest's vsock
-  packets and the other shm calls stay messages.
+  as "camera-chunk" messages into the worker's queue. Other shm calls
+  stay messages.
   With more than one CPU, console output comes through a SharedArrayBuffer
   of its own, the console ring (CPU threads, below), sent in the boot spec
   as `console`.
@@ -1347,8 +1354,9 @@ parts that are easy to get wrong.
   the kernel's packet pipe; `VsockHost` is the host's end of virtio-vsock
   at CID 2, behind `vm.vsock`.
 - Credit: each connection advertises `bufferSize` (256 KiB default) and
-  counts as consumed only what the reader took from `readable` (pull
-  stream, highWaterMark 0). CREDIT_UPDATE goes out when the guest's view
+  counts as consumed what the reader took from `readable` (pull stream,
+  highWaterMark 0), or immediately for internal servers attached via
+  `attachVsockFastPath()` (`9p.ts`) while unpaused. CREDIT_UPDATE goes out when the guest's view
   of free space falls below half of the guest's window, which is the
   smaller of `bufferSize` and the guest's `buf_alloc` (Linux caps sends to
   its own buffer and never asks; measuring against `bufferSize` alone
@@ -1363,8 +1371,11 @@ parts that are easy to get wrong.
   and waits up to 8 s (`VSOCK_CLOSE_TIMEOUT`) for the guest's RST, then
   resets. The guest sees a host RST as EOF on reads and EPIPE on writes; a
   refused guest connect is ECONNRESET.
-- User callbacks run from a microtask, never inside the kernel's import.
-  Packets from the guest are copies.
+- User callbacks on public `VsockConnection` streams run from a
+  microtask, never inside the kernel's import. Internal servers attached
+  via `attachVsockFastPath()` (`9p.ts`) may run synchronous `Fs` handlers
+  inline inside `receive()` and catch all handler/log errors so nothing
+  throws out of the import. Packets from the guest are copies.
 - Do not feed a throughput test from busybox `head -c`: it copies a byte
   at a time (~22 MiB/s by itself).
 - Test: `test/api.test.ts` (inline and worker) with
