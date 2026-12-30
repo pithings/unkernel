@@ -52,8 +52,9 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
   with it, packet rings without a vmalloc fallback with it, zram's table
   from `alloc_contig_pages()` with it, the `folio_ref_add()` skip,
   `drop_caches()` for callers in the kernel), `BPF_CGDEV_ONLY` (a bpf(2)
-  for cgroup device filters only), 9p `metatimeout` and the clunks reclaim
-  leaves to a work item, the kthread park
+  for cgroup device filters only), 9p `metatimeout`, the clunks reclaim
+  leaves to a work item and netfs's `zero_point` raised when a file grows
+  on the server, the kthread park
   points, the cgroup freezer's trap left for a park cycle, the random
   vmfork reseed, the sched, cpuset fork, kthread, workqueue and csd hooks
   for tasks that stay on their CPU, the `cond_resched()` poll, the fair
