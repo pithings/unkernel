@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// kwvk host renderer: the Vulkan subset of vk/PROTOCOL.md on a GPUDevice.
+// kwvk host renderer: the Vulkan subset of gx/vk/PROTOCOL.md on a GPUDevice.
 // One VkConnection per guest stream (VkInstance): it reassembles frames
 // from arbitrary chunks, runs requests strictly in order through an async
 // queue, keeps the guest's objects by id and answers requests that carry
@@ -63,9 +63,9 @@ export interface VkShaderBinding {
 	format?: string;
 	access?: string;
 	arrayIndex?: number;
-	/** a texel buffer's words ("data", a storage buffer) or parameters ("params", a uniform): vk/PROTOCOL.md, Amendments, "Texel buffers" */
+	/** a texel buffer's words ("data", a storage buffer) or parameters ("params", a uniform): gx/vk/PROTOCOL.md, Amendments, "Texel buffers" */
 	texel?: "data" | "params";
-	/** image atomics: a storage image's words ("data", a storage buffer) or parameters ("params", a uniform): vk/PROTOCOL.md, Amendments, "Image atomics" */
+	/** image atomics: a storage image's words ("data", a storage buffer) or parameters ("params", a uniform): gx/vk/PROTOCOL.md, Amendments, "Image atomics" */
 	imageWords?: "data" | "params";
 }
 export interface VkShaderResult {
@@ -194,7 +194,7 @@ export interface VkRendererOptions {
 }
 
 /**
- * The subgroup size the host offers in the hello (vk/PROTOCOL.md, Amendments,
+ * The subgroup size the host offers in the hello (gx/vk/PROTOCOL.md, Amendments,
  * "Subgroup size"): what the ICD reports unless KWVK_SUBGROUP_SIZE asks for
  * another. Apps size workgroups by it (llama.cpp's mat-vec shaders run one
  * invocation per workgroup at 1); 32 keeps their largest multiple (4x) within
@@ -207,7 +207,7 @@ export const VK_SUBGROUP_SIZE = 32;
  * Engines (the hello's `engineName`, VkApplicationInfo.pEngineName) that draw
  * every pass with a negative viewport height: their graphics pipelines are
  * made for that first, the flipped variant only when a draw needs it
- * (vk/PROTOCOL.md, Amendments, "Y flip hint"). wgpu-hal: set_viewport and
+ * (gx/vk/PROTOCOL.md, Amendments, "Y flip hint"). wgpu-hal: set_viewport and
  * begin_render_pass always flip (wgpu-hal 29, vulkan/command.rs). DXVK:
  * every draw of the program's (its own blits and clears do not).
  */
@@ -283,7 +283,7 @@ export function querySetOf(c: Conn, p: any, q: number): any {
 	return set;
 }
 
-/** A linear-tiling image's texels: its texture and their buffer, rows pitch bytes apart (vk/PROTOCOL.md, Amendments, "Linear-tiling images"). */
+/** A linear-tiling image's texels: its texture and their buffer, rows pitch bytes apart (gx/vk/PROTOCOL.md, Amendments, "Linear-tiling images"). */
 export interface LinearTexels {
 	tex: any;
 	buf: any;
@@ -532,7 +532,7 @@ export class VkRenderer {
 	}
 
 	/**
-	 * wland's resolveExternal for the ICD's external buffers (vk/PROTOCOL.md,
+	 * wland's resolveExternal for the ICD's external buffers (gx/vk/PROTOCOL.md,
 	 * Amendments, "External present"): the picture of the swapchain image the
 	 * ref's id names, as it is now (the frame its last present queued: the ICD
 	 * renders into it again only after the compositor released the buffer),
@@ -986,7 +986,7 @@ export class Conn implements VkConnection {
 
 	/**
 	 * The words of an image view's subresource for a compute stage's image
-	 * atomics (vk/naga/src/imgatom.rs; vk/PROTOCOL.md, Amendments, "Image
+	 * atomics (gx/vk/naga/src/imgatom.rs; gx/vk/PROTOCOL.md, Amendments, "Image
 	 * atomics"): a storage buffer of the view's mip level, rows `pitch` words
 	 * apart (256-byte steps, as copies want them), layers (a 2D array view's)
 	 * or slices (a 3D image's) `height` rows apart, and one word more where
@@ -1684,7 +1684,7 @@ export interface VkShaderCapture {
 	wgsl?: string;
 }
 
-/** Debugging: globalThis.KWVK_CAPTURE(capture) gets every shader the translator or the WGSL compiler refuses (test/vk/x86-game-check.mjs --capture-shaders). */
+/** Debugging: globalThis.KWVK_CAPTURE(capture) gets every shader the translator or the WGSL compiler refuses (gx/test/vk/x86-game-check.mjs --capture-shaders). */
 function captureShader(c: VkShaderCapture): void {
 	const f = (globalThis as { KWVK_CAPTURE?: (c: VkShaderCapture) => void }).KWVK_CAPTURE;
 	if (typeof f === "function") {
@@ -2099,10 +2099,10 @@ const handlers: Record<string, Handler> = {
 				limits,
 				features,
 				formats: formatTable(dev.features),
-				// texel buffer view formats and limits (vk/PROTOCOL.md, Amendments, "Texel buffers")
+				// texel buffer view formats and limits (gx/vk/PROTOCOL.md, Amendments, "Texel buffers")
 				texelBuffers: texelTable(dev.limits.maxStorageBufferBindingSize),
 				subgroupSize: c.subgroupSize,
-				// vertex stages may write gl_Layer (vk/PROTOCOL.md, Amendments, "Layer from the vertex stage")
+				// vertex stages may write gl_Layer (gx/vk/PROTOCOL.md, Amendments, "Layer from the vertex stage")
 				vertexLayer: 1,
 				...(c.token ? { external: { token: c.token } } : {}),
 			},
@@ -2635,7 +2635,7 @@ const handlers: Record<string, Handler> = {
 	/**
 	 * A texel buffer view: bound as a storage buffer from its offset rounded
 	 * down to minStorageBufferOffsetAlignment, with a 16-byte uniform of
-	 * parameters the translated shader decodes by (vk/naga/src/texel.rs):
+	 * parameters the translated shader decodes by (gx/vk/naga/src/texel.rs):
 	 * [VkFormat, first byte in the binding, element count, texel size].
 	 */
 	vkCreateBufferView(c, msg) {

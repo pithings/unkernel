@@ -13,7 +13,7 @@ reference for changing anything here is in `.agents/` (start at
 | `build.sh` | every kernel-side build step (below) |
 | `patches/linux/` | the kernel series on Linux v7.4 (`87b69755cfd`), applied as branch `kw-arm64-user` in `vendor/src/linux-wasm-kernel` (.agents/kernel.md, Tree and patch workflow); `arch-wasm/` in it has `arch/wasm`, one patch per area |
 | `patches/llvm/` | the wasm-ld patches (.agents/toolchain.md) |
-| `tools/` | `bundle.mjs` (the bundle), `kwdiff.mjs` (the UP-to-SMP patch), `kwsparse.mjs`, `fake-llvm/` (Kbuild's toolchain wrapper), `env.sh` (host tools and the build helpers) |
+| `tools/` | `bundle.mjs` (the bundle), `kwdiff.mjs` (the UP-to-SMP patch), `kwsparse.mjs`, `fake-llvm/` (Kbuild's toolchain wrapper) |
 
 ## Build
 
@@ -37,7 +37,8 @@ build` and `kernel/build.sh all`. Steps, each on its own:
 `base.cpio` exists, and `distros.json` (its ABI and base id) when there are
 images. `KSRC`, `KOUT`, `KOUT_SMP` and `KW_BUILD` build another tree or into
 another output root; the header of `build.sh` lists every variable.
-Downloads are pinned (`build.sh`, `tools/env.sh`, `guest/**/pins.sh`).
+Downloads are pinned (`build.sh`, the repository's `tools/env.sh`,
+`guest/**/pins.sh`, `gx/**/pins.sh`).
 
 ## Run
 

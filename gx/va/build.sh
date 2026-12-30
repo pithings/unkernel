@@ -6,9 +6,8 @@
 # through its vtable, without libva).
 #
 #   gx/va/build.sh          aarch64 glibc (the Debian guest): $build/va/
-#                           kw_drv_video.so, va-decode and va-encode; the base
-#                           build (guest/base/build.sh) puts the driver into
-#                           the kw layer
+#                           kw_drv_video.so, va-decode and va-encode; gx/guest/build.sh
+#                           stages the driver for the base's kw layer
 #   gx/va/build.sh native   this host: $build/va/native/, for gx/test/va/relay.mjs
 #
 # The libva headers are pinned (gx/va/pins.sh, fetched by gx/va/headers.sh), so

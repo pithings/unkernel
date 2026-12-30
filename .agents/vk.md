@@ -2,28 +2,28 @@
 
 `createKernel({ vk: true })` in a browser with WebGPU gives the guest a
 Vulkan 1.2 device, "kwvk (WebGPU)". The contract between the three parts is
-`vk/PROTOCOL.md` (framing, messages, shader rules, and its Amendments,
+`gx/vk/PROTOCOL.md` (framing, messages, shader rules, and its Amendments,
 which override the body); read it before changing any of them. The page's
 Guest Vulkan option is in web.md (Guest Vulkan). State as of 2026-11-24.
 
 ```
-app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
+app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (gx/vk/icd)
     -> AF_VSOCK, host CID 2, port 1018 (VK_PORT), one stream per VkInstance
-    -> VkHost (js/core/vk.ts, the thread that owns the VM, both modes)
-    -> VkRenderer (js/core/vk-host.ts, vk-exec.ts, vk-formats.ts) on WebGPU
-    -> SPIR-V to WGSL: kwvk-naga.wasm (vk/naga, js/core/vk-shader.ts)
+    -> VkHost (gx/js/vk.ts, the thread that owns the VM, both modes)
+    -> VkRenderer (gx/js/vk-host.ts, vk-exec.ts, vk-formats.ts) on WebGPU
+    -> SPIR-V to WGSL: kwvk-naga.wasm (gx/vk/naga, gx/js/vk-shader.ts)
 ```
 
 ## Parts
 
-- **ICD** (`vk/icd/`, GPL-2.0-or-later, C): thin. Instance, physical
+- **ICD** (`gx/vk/icd/`, GPL-2.0-or-later, C): thin. Instance, physical
   device, device, queue, memory (a device-local type without a shadow and a
   host-visible coherent, cached one with a malloc'd shadow; Device memory below),
   fences, semaphores, command recording and
   presentation are guest-side; every other object is made on the host by a
   message. Command buffers go as JSON at submit; host-visible memory is
   diffed and sent before each submit, over the ranges the submit's commands
-  may read or write (vk/PROTOCOL.md, Amendments, "Submit flush"); the ranges of mapped buffers that
+  may read or write (gx/vk/PROTOCOL.md, Amendments, "Submit flush"); the ranges of mapped buffers that
   submitted work may write (copy regions, storage buffers and storage
   texel buffers the bound pipeline's SPIR-V may write, as bound) are read
   back at fence waits. Its physical device is an
@@ -38,36 +38,37 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   `unix:`); `KWVK_SUBGROUP_SIZE=N` (a power of two up to 128) asks the
   host for another subgroup size than its 32, which the ICD reports
   (`KWVK_SUBGROUP_SIZE=1`: the size before 2026-11-24; an older host
-  takes none and the ICD reports 1; vk/PROTOCOL.md, Amendments, "Subgroup
+  takes none and the ICD reports 1; gx/vk/PROTOCOL.md, Amendments, "Subgroup
   size"); `KWVK_DEBUG`, `KWVK_TRACE`, `KWVK_STATS`,
   `KWVK_FENCE_SYNC=1` (every fence waits for its submit's reply) and
   `KWVK_SPIRV_DIR=DIR` (keeps every module) are for debugging. Errors and
   wrong-result warnings go to stderr whatever `KWVK_DEBUG` says, each
-  distinct line once (`kw_err`; Errors below). Built by `vk/icd/build.sh` (aarch64
+  distinct line once (`kw_err`; Errors below). Built by `gx/vk/icd/build.sh` (aarch64
   glibc, `$KW_BUILD/vk/libvulkan_kw.so`, `kw_icd.json`, the test programs
-  `test/vk/guest/vk-*.c`) or `vk/icd/build.sh native` (this host,
-  `$KW_BUILD/vk/native/`, for `test/vk/relay.mjs`), against the Vulkan
-  headers pinned in `vk/pins.sh` (Khronos 1.4.309, trixie's loader;
-  fetched into `vendor/downloads` by `vk/headers.sh`).
+  `gx/test/vk/guest/vk-*.c`) or `gx/vk/icd/build.sh native` (this host,
+  `$KW_BUILD/vk/native/`, for `gx/test/vk/relay.mjs`), against the Vulkan
+  headers pinned in `gx/vk/pins.sh` (Khronos 1.4.309, trixie's loader;
+  fetched into `vendor/downloads` by `gx/vk/headers.sh`).
 - **In the guest**: the base's kw layer carries the ICD and its manifest
   (`/usr/share/vulkan/icd.d/kw_icd.json`, the loader's default path: no
-  environment variables); `guest/base/build.sh` runs `vk/icd/build.sh`
-  (`KW_VK=0` leaves it out; about 110 KB of the layer). kernel/guest.md,
+  environment variables); `gx/guest/build.sh`, which the base build runs,
+  runs `gx/vk/icd/build.sh` (`KW_VK=0` leaves the ICDs out; 158,624 bytes of
+  the layer, 487,160 with the two below, 2026-12-30). kernel/guest.md,
   The kw layer. Debian only (it links glibc); programs need `libvulkan1`.
   The layer also carries the ICD built for x86-64 and i386 glibc
-  (`vk/icd/build.sh x86_64` and `i386`, `libvulkan_kw.so` and `kw_icd.json`
+  (`gx/vk/icd/build.sh x86_64` and `i386`, `libvulkan_kw.so` and `kw_icd.json`
   in `/usr/lib/kw/x86_64` and `/usr/lib/kw/i386`, outside the loader's
   search path) for x86 programs on the x86 front end with an amd64 or i386
   loader, which name it with
   `VK_DRIVER_FILES` (the page's `ue.sh`, web.md).
-- **Host** (`js/core/vk-host.ts`, `vk-exec.ts`, `vk-formats.ts`, MIT):
+- **Host** (`gx/js/vk-host.ts`, `vk-exec.ts`, `vk-formats.ts`, MIT):
   implements the objects and the command stream on one GPUDevice.
   Swapchain images are read back at present (the `present` reply carries
   the pixels) unless they are external buffers (`renderer.external()`,
   Presentation below). A lost device fails and closes every stream, then
   calls `onLost`; a failure of one stream's work that no reply can report
   loses the device for that stream only (Errors below).
-- **SDK** (`js/core/vk.ts`; js.md, Guest Vulkan): the web entry only.
+- **SDK** (`gx/js/vk.ts`; js.md, Guest Vulkan): the web entry only.
   Nothing loads before the guest's first VkInstance: then the adapter (every
   feature it has, its maximum limits), the renderer's modules (chunks of
   their own) and the translator. `vm.vk`: `status` (idle, loading, ready,
@@ -78,8 +79,8 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   device the next program gets a new device and renderer. Snapshots hold
   no renderer state: a restore drops the connections. Ignored with a log
   line on Node.
-- **Translator** (`vk/naga/`, Rust on naga with passes of its own; the
-  loader `js/core/vk-shader.ts`): SPIR-V to WGSL per stage with reflection
+- **Translator** (`gx/vk/naga/`, Rust on naga with passes of its own; the
+  loader `gx/js/vk-shader.ts`): SPIR-V to WGSL per stage with reflection
   (bindings, push constants, varyings, `requires`: the WebGPU features the
   WGSL enables). Specialization constants are baked, vertex output gets
   the Y flip, descriptor arrays are flattened, input attachments become
@@ -87,7 +88,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   computed in f32 without `shader-f16`), texel buffers (samplerBuffer,
   imageBuffer) become storage buffers of u32 words plus a uniform of the
   view's format, first byte, count and texel size, decoded and encoded by
-  a switch on the format (`src/texel.rs`; vk/PROTOCOL.md, Amendments,
+  a switch on the format (`src/texel.rs`; gx/vk/PROTOCOL.md, Amendments,
   "Texel buffers"), and a block whose members are all
   NonWritable (or NonReadable), as older glslang marks `readonly buffer`,
   is read-only (write-only) as a whole: naga reads only the variable's
@@ -135,19 +136,19 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   image atomics (UE 5.0's per-tile counters) becomes a storage buffer of
   its texels' words and a uniform of its dimensions, which the host copies
   in from the bound view's subresource before each dispatch and back after
-  it (`src/imgatom.rs`; vk/PROTOCOL.md, Amendments, "Image atomics");
+  it (`src/imgatom.rs`; gx/vk/PROTOCOL.md, Amendments, "Image atomics");
   other image atomics are refused, the image named: WGSL has no atomics
   on storage textures.
   Compute helpers that read num_workgroups or workgroup_id through
   spv-in's private copies get them as arguments (`src/builtins.rs`), and
   a workgroup over the device's limits that shares memory or has barriers
   runs each invocation as 2 to 8 virtual
-  ones (`src/virt.rs`; vk/PROTOCOL.md, Amendments, "Virtual
+  ones (`src/virt.rs`; gx/vk/PROTOCOL.md, Amendments, "Virtual
   invocations"). Compute modules that read the subgroup builtins without
   any subgroup operation (llama.cpp's gated_delta_net and ssm_scan) get
   them as arithmetic on the local index for the reported subgroup size,
   so they need no `subgroups` feature and see that size whatever the
-  adapter's (`src/subgroup.rs`; vk/PROTOCOL.md, Amendments, "Subgroup
+  adapter's (`src/subgroup.rs`; gx/vk/PROTOCOL.md, Amendments, "Subgroup
   size"). A multi-dimensional workgroup that reads SubgroupId or
   SubgroupLocalInvocationId (UE 5.0) is flattened to one dimension,
   WGSL's rule, its local and global ids derived from the index
@@ -161,20 +162,20 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   put `texture-formats-tier1` in `requires`. Uniform blocks WGSL cannot lay out (std430 push
   constants with arrays of stride 4, as llama.cpp's rope, which Firefox
   and Safari refused) are repacked into `array<vec4<u32>, N>` words
-  (`src/uniform.rs`; vk/PROTOCOL.md, Amendments), and naga validates
+  (`src/uniform.rs`; gx/vk/PROTOCOL.md, Amendments), and naga validates
   with WebGPU's capabilities and WGSL's struct layouts, so the WGSL is
   meant for every engine, not only Chrome. The output depends on the input
   alone: the passes' maps have a fixed seed (std's differ per map, and
   their order reaches ids and declarations), and `run.ts` translates every
-  test shader twice. `vk/naga/build.sh` ->
+  test shader twice. `gx/vk/naga/build.sh` ->
   `$KW_BUILD/vk/kwvk-naga.wasm` (about 0.9 MB) -> `dist/kwvk-naga.wasm`.
 
 ## Build
 
-- `vk/build.sh [all|naga|icd]` (as `gl/wasm/build.sh` is for GL): the ICD
+- `gx/vk/build.sh [all|naga|icd]` (as `gx/gl/wasm/build.sh` is for GL): the ICD
   and its test programs, then the translator where cargo has the
   `wasm32-unknown-unknown` target (else a message, and the SDK has no guest
-  Vulkan). `setup.sh` checks cargo as optional and runs `vk/build.sh naga`
+  Vulkan). `setup.sh` checks cargo as optional and runs `gx/vk/build.sh naga`
   after `kernel/build.sh all`; `pnpm build` copies the translator (a
   warning without it); the base build includes the ICD.
 
@@ -187,9 +188,9 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   the next program), `prepareVk`'s refusals, distinct host vsock
   ports (9p, GL, commands, WASI exec, tty, Vulkan, the page's Wayland),
   the renderer's frame parsing in any chunking (`Conn.feed`), and
-  the translator on `test/vk/guest/double.comp` (skipped without
+  the translator on `gx/test/vk/guest/double.comp` (skipped without
   `kwvk-naga.wasm`).
-- `node test/vk/host/check.mjs`: the host renderer alone in headless Chrome
+- `node gx/test/vk/host/check.mjs`: the host renderer alone in headless Chrome
   with a fake client (205 cases, the failures that must reach the guest
   included: refused and unusable pipelines, lost devices; a pipeline made
   with its read-only buffers kept and dispatched with them in a buffer it
@@ -224,8 +225,8 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   with every storage buffer slot taken and a texel buffer more (refused,
   named); external present:
   tokens, export ids, pictures premultiplied and opaque, every ref that
-  must resolve to null). `vk/naga/test/run.ts`: the translator on the shaders
-  in `vk/naga/test/shaders/`, validated in a real WebGPU (pushpack.comp
+  must resolve to null). `gx/vk/naga/test/run.ts`: the translator on the shaders
+  in `gx/vk/naga/test/shaders/`, validated in a real WebGPU (pushpack.comp
   also runs and compares every value of a repacked push block, and
   subgroup.v13.comp every value of lowered subgroup builtins, under
   virtual invocations too, wgflat.v13.comp every id of a flattened
@@ -242,25 +243,25 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   device has `texture-formats-tier1`, hlsl.comp DXC's SPV_GOOGLE
   decorations);
   `corpus.sh`: a real-world corpus (Sascha Willems' examples, vkmark,
-  GTK 4, SDL 3). `vk/naga/test/compile.sh` (the test shaders' SPIR-V;
+  GTK 4, SDL 3). `gx/vk/naga/test/compile.sh` (the test shaders' SPIR-V;
   `*.g.*` with `-g`; `*.spvasm` assembled by spirv-as) and `corpus.sh`
   need glslangValidator and spirv-tools (`sudo dnf install glslang
   spirv-tools`; reset with the image).
   `cargo run --release --features check --example check --manifest-path
-  vk/naga/Cargo.toml -- DIR...` parses and validates WGSL files with
+  gx/vk/naga/Cargo.toml -- DIR...` parses and validates WGSL files with
   naga's WGSL front end under WebGPU's capabilities, as Firefox does (2026-11-24: every translated ggml-vulkan variant of
   llama.cpp's b12674 release and source builds, with and without
   `shader-f16`, and the corpus pass; subgroup variants are skipped,
   naga 30 refuses `enable subgroups`, which gated_delta_net and ssm_scan,
   subgroup builtins without operations, no longer have: they pass).
-- `node test/vk/relay.mjs -- CMD` runs CMD (e.g. `vulkaninfo --summary`,
+- `node gx/test/vk/relay.mjs -- CMD` runs CMD (e.g. `vulkaninfo --summary`,
   `vendor/build/vk/native/vk-compute`) on this host against the renderer
   in headless Chrome, with `KWVK_LINK` and the native manifest set;
   without CMD it serves `tcp:127.0.0.1:10210`. It re-imports the
   renderer's sources when they change.
-- `node test/vk/unkernel-check.mjs` (`--worker`; `--source`: the SDK from
+- `node gx/test/vk/unkernel-check.mjs` (`--worker`; `--source`: the SDK from
   its sources, no `pnpm build`): Debian in headless Chrome with `vk: true`
-  and the prepared disk `$KW_BUILD/vk/debian-vk.img` (`test/vk/debian-disk.mjs`:
+  and the prepared disk `$KW_BUILD/vk/debian-vk.img` (`gx/test/vk/debian-disk.mjs`:
   libvulkan1, vulkan-tools, libwayland-client0, wayland-utils, weston;
   139 s, 605 MiB); pushes the ICD under test (`--no-push`: the base's;
   `--kernel FILE`: another bundle). Steps: h (a raw hello over `kwbox
@@ -309,14 +310,14 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   (timing only: wrong results; workgroups over the device's limits
   compile clamped); `--profile N` writes instruction samples of the guest
   during `--cmd` to profile.json (symbolizeProfile).
-- `node test/vk/page-check.mjs`: the page's option (web.md, Guest Vulkan).
-- `node test/vk/x86-game-check.mjs --kernel BUNDLE -- PROGRAM ARGS...`: an
+- `node gx/test/vk/page-check.mjs`: the page's option (web.md, Guest Vulkan).
+- `node gx/test/vk/x86-game-check.mjs --kernel BUNDLE -- PROGRAM ARGS...`: an
   x86-64 Vulkan program (an Unreal Engine game) on guest Vulkan. BUNDLE
   must have the x86 front end (x64.md); it boots the base
   shell, mounts `$KW_BUILD/vk/x86-root.ext4` (`--disk`) and runs PROGRAM
   chrooted there as uid 1000 with `KWVK_DEBUG=1` for `--secs` seconds
   (default 600), the SDK from its sources; prints the renderer's stats and
-  its `[vk]` lines, output in `--out`. `test/vk/x86-root.sh [OUT] [GAMEDIR]`
+  its `[vk]` lines, output in `--out`. `gx/test/vk/x86-root.sh [OUT] [GAMEDIR]`
   makes that disk: an amd64 trixie root (glibc, libstdc++, the loader,
   vulkan-tools, libudev, which SDL 2's joystick code needs), the ICD built
   for x86-64 glibc, a user and `/usr/bin/runas` (Unreal Engine refuses
@@ -345,7 +346,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   Chrome crashed before the page ran.
 - The host's GPU instead: `--gpu` or `KW_GPU=1` (host/check.mjs,
   relay.mjs, unkernel-check.mjs, page-check.mjs, x86-game-check.mjs,
-  vk/naga/test/run.ts) drops the SwiftShader flags for `--use-angle=vulkan`;
+  gx/vk/naga/test/run.ts) drops the SwiftShader flags for `--use-angle=vulkan`;
   SwiftShader stays the default, so results match on hosts without a GPU.
   It needs a GPU with a Vulkan driver in the container (`/dev/dri`). The
   scripts print the adapter. Measured 2026-12-29, Chromium 1260 on an AMD
@@ -354,7 +355,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   textures and 16 storage buffers per stage, no ASTC; transferToImageBitmap
   keeps the device. host/check.mjs passes 287 of 287 there (255 of 255 on
   SwiftShader: the 256-invocation refusals and the ASTC copies apply only
-  there, the 16-bit UNORM images only on the GPU), vk/naga/test/run.ts 512 of 512 there, 503 of 503 on SwiftShader.
+  there, the 16-bit UNORM images only on the GPU), gx/vk/naga/test/run.ts 512 of 512 there, 503 of 503 on SwiftShader.
 
 ## What runs (2026-11-24, SwiftShader WebGPU)
 
@@ -383,7 +384,7 @@ kwemu, except the subgroup size's effect on the user's GPU (below).
   below) draws its menu.
 - llama.cpp (ggml-vulkan; not packaged in trixie: forky's wants glibc
   2.43): ggml selects kwvk and generates, cross-built for aarch64 by
-  `test/vk/guest/build-llama.sh` and as llama.cpp's own release build
+  `gx/test/vk/guest/build-llama.sh` and as llama.cpp's own release build
   (`llama-b12674-bin-ubuntu-vulkan-arm64.tar.gz`, which the page's
   llama.cpp app runs; web.md, Guest Vulkan; its older glslang's shaders
   need the translator's member-decoration rule above, without which WebGPU
@@ -398,7 +399,7 @@ kwemu, except the subgroup size's effect on the user's GPU (below).
   attending law school, ..." (the CPU backend's for its first 15 tokens)
   at 0.32 tokens/s, Qwen2.5 0.5B Q4_K_M at 0.11 tokens/s (24 tokens; the
   CPU backend's text differs from the fourth on). The subgroup size the
-  ICD reports (32, before 1; vk/PROTOCOL.md, Amendments, "Subgroup size")
+  ICD reports (32, before 1; gx/vk/PROTOCOL.md, Amendments, "Subgroup size")
   sizes ggml's mat-vec, soft_max, argmax and sum_rows workgroups; the
   texts are the same at 1 and 32. Tokens/s at 1 and 32 natively through
   the relay: stories260K 9.9 and 5.0, stories15M q4_0 1.69 and 1.20,
@@ -466,7 +467,7 @@ kwemu, except the subgroup size's effect on the user's GPU (below).
 
 ## Device memory (2026-11-24)
 
-vk/PROTOCOL.md, Amendments, "Device memory tracking", is the contract.
+gx/vk/PROTOCOL.md, Amendments, "Device memory tracking", is the contract.
 
 - Memory type 0 is DEVICE_LOCAL without a shadow, type 1 HOST_VISIBLE |
   HOST_COHERENT | HOST_CACHED with one (the shadow is the guest's RAM;
@@ -527,12 +528,12 @@ vk/PROTOCOL.md, Amendments, "Device memory tracking", is the contract.
   malloc's, and a placed vkMapMemory2 maps its pages a second time at the
   app's address (mremap with an old size of 0). The ICD keeps using them at
   its own address, so nothing moves under a readback. Test:
-  `test/vk/guest/vk-map.c`.
+  `gx/test/vk/guest/vk-map.c`.
 - Fences: a fence of a submit that writes no host-visible memory signals
   at the submit (its reply is collected later, an error losing the device
   at the next wait or submit; at most 8 unanswered), the others at the
   reply; vkGetFenceStatus of a pending fence waits up to 1 ms in the
-  kernel from its second call (vk/PROTOCOL.md, Amendments, "Fences at
+  kernel from its second call (gx/vk/PROTOCOL.md, Amendments, "Fences at
   submit"; `KWVK_FENCE_SYNC=1` waits for every reply).
 - Timeline semaphores (timelineSemaphore, VK_KHR_timeline_semaphore):
   values follow the fences' rule, so vkGetSemaphoreCounterValue and
@@ -541,7 +542,7 @@ vk/PROTOCOL.md, Amendments, "Device memory tracking", is the contract.
   request, in 20 s). A queue wait for a value nothing has given yet holds
   that submit and every later one in the ICD until vkSignalSemaphore or an
   earlier held submit gives it; vkQueueWaitIdle, vkDeviceWaitIdle and
-  vkQueuePresentKHR wait for the release (vk/PROTOCOL.md, Amendments,
+  vkQueuePresentKHR wait for the release (gx/vk/PROTOCOL.md, Amendments,
   "Timeline semaphores"; `KWVK_DEBUG` logs each hold).
 - Open: two VkBuffers bound to overlapping ranges of one memory are two
   GPU buffers on the host: a GPU write through one is not seen through the
@@ -553,7 +554,7 @@ Language models through ggml-vulkan (llama.cpp, Ollama) were slow for
 reasons that do not depend on the GPU: on the user's GPU (Chrome,
 Qwen2.5-Coder 0.5B F16, Ollama) a decode pass took 565 ms (1.8 tokens/s)
 and the load minutes. Measured on this host's SwiftShader with
-`test/vk/unkernel-check.mjs --nogpu` (dispatches encoded but not run, so
+`gx/test/vk/unkernel-check.mjs --nogpu` (dispatches encoded but not run, so
 the time is the guest's, the link's and the host's alone; vk-host.ts
 `noGpu`), `--mem 3072`, `--disk` a copy of the prepared disk with
 llama.cpp's cross-built `llama-completion` and the models written into its
@@ -580,7 +581,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   embeddings: 272 MiB for Qwen, 57 MiB for SmolLM2 135M) and its staging
   in mapped pinned memory: 102 ms a submit for Qwen, 14 submits a token
   and one per uploaded weight chunk at load. The flush now covers only
-  what the submit's commands may read or write (vk/PROTOCOL.md,
+  what the submit's commands may read or write (gx/vk/PROTOCOL.md,
   Amendments, "Submit flush").
 - Then: ggml spins on vkGetFenceStatus at the end of each graph (44% of
   the guest's instructions per token), and in inline mode the host cannot
@@ -604,7 +605,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
 
 ## Presentation (2026-11-24)
 
-- Wayland on the page's wland: external buffers (vk/PROTOCOL.md,
+- Wayland on the page's wland: external buffers (gx/vk/PROTOCOL.md,
   Amendments, "External present"). Where the hello has a token (the SDK's
   canvas probe passed), the compositor advertises
   `wland_external_buffer_manager_v1` (a relay with `--external-buffers`,
@@ -623,7 +624,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
 - Else readback: the frame's pixels cross vsock and are copied into a
   wl_shm buffer (other compositors, e.g. weston in the guest; an older
   relay; `?wlgpu=0`; the probe failed) or by XPutImage (X11 always).
-- Measured (test/vk/unkernel-check.mjs step w, one CPU, vkcube IMMEDIATE
+- Measured (gx/test/vk/unkernel-check.mjs step w, one CPU, vkcube IMMEDIATE
   through wland/headless after a warm-up, each case twice in alternating
   order, frames/s over 6 s; SwiftShader on this host's CPU):
 
@@ -649,9 +650,9 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
 - Not offered: geometry and tessellation shaders (geometry stages that
   only select gl_Layer are emulated: Layered rendering below; reported to
   DXVK alone, which makes no D3D11 device without them, and refused where a
-  pipeline has one: vk/PROTOCOL.md, Amendments, "Features for DXVK"),
+  pipeline has one: gx/vk/PROTOCOL.md, Amendments, "Features for DXVK"),
   linear-tiling images but for
-  2D ones of one level and layer, sampled or copied (vk/PROTOCOL.md,
+  2D ones of one level and layer, sampled or copied (gx/vk/PROTOCOL.md,
   Amendments, "Linear-tiling images"),
   logicOp, wide
   lines, shaderInt16/Int64/Float64, pipeline statistics
@@ -664,7 +665,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   uniformity rule update_lightmap (a barrier in non-uniform control
   flow); world.vert uses set 4 and push constants, more bind groups than
   WebGPU's default maxBindGroups (4).
-- Texel buffers (2026-11-28; vk/PROTOCOL.md, Amendments, "Texel
+- Texel buffers (2026-11-28; gx/vk/PROTOCOL.md, Amendments, "Texel
   buffers"): each takes one storage buffer and one uniform buffer slot of
   every stage that uses it (WebGPU's maxStorageBuffersPerShaderStage,
   often 8, and maxUniformBuffersPerShaderStage, 12): past either the
@@ -728,7 +729,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   scalarBlockLayout, custom border colours and line
   rasterization are missing. After a virgl failure GLX on a DRI3 X server
   would try zink on the first Vulkan device (kwvk), so the base profile
-  (`guest/base/rootfs/etc/profile.d/kw-gl.sh`) exports
+  (`gx/guest/rootfs/etc/profile.d/kw-gl.sh`) exports
   `LIBGL_KOPPER_DISABLE=1`; that path is unconfirmed (no DRI3 X server in
   the tests: Xvfb has none, Xwayland is not on the disks). EGL on Wayland
   skips kwvk only because it has no VK_EXT_physical_device_drm: keep zink
@@ -749,7 +750,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   count_experts and topk_radix (branches on workgroup memory before
   barriers); count_experts stops MUL_MAT_ID, so mixture-of-experts models
   abort although the matmul_id pipelines are made (with their read-only
-  buffers kept: vk/PROTOCOL.md, Amendments, "Read-only buffers kept").
+  buffers kept: gx/vk/PROTOCOL.md, Amendments, "Read-only buffers kept").
   Speculative decoding of gated-delta-net models (Ollama's Qwen3.5 tags
   with an MTP draft) needs gated_delta_net's replay variants, refused (11
   storage buffers). On a 256-invocation device the 512-wide bf16 rms_norm variants and
@@ -783,7 +784,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   before their render pass), timestamps inside render passes taken
   at the WebGPU pass's end,
   multiview rendering to layer 0 only.
-- Samplers a GPUSampler cannot express (2026-12-30, `js/core/vk-sampler.ts`):
+- Samplers a GPUSampler cannot express (2026-12-30, `gx/js/vk-sampler.ts`):
   border colours (custom ones too, VK_EXT_custom_border_color),
   unnormalizedCoordinates and mipLodBias are done in the WGSL that samples:
   a pipeline variant per combination of bound samplers that have any
@@ -808,9 +809,9 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   multisampled, block-compressed, depth and widened images (the image's
   format is used, logged, or the view refused). A B8G8R8A8 view bound where
   the shader has an rgba8 storage image it only writes gives a pipeline
-  variant with `bgra8unorm` (js/core/vk-shader.ts; Proton scales a
+  variant with `bgra8unorm` (gx/js/vk-shader.ts; Proton scales a
   fullscreen swapchain so); one it reads is refused, named.
-- Points (2026-12-30, `js/core/vk-points.ts`, `Exec.drawPoints`): WebGPU's are
+- Points (2026-12-30, `gx/js/vk-points.ts`, `Exec.drawPoints`): WebGPU's are
   one pixel. A draw of points whose vertex stage declares gl_PointSize draws a
   strip of four vertices per point, the point an instance: the vertex buffers
   step per instance, the stage runs at each corner and moves it by the size
@@ -827,7 +828,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   stored), the pipelines made with that target and write mask 0. Draws of
   another sample count in the same subpass are refused at the draw, named
   (device lost).
-- Formats kept in a wider one (2026-12-29, `js/core/vk-formats.ts`
+- Formats kept in a wider one (2026-12-29, `gx/js/vk-formats.ts`
   `widen`): every copy between a buffer and such an image goes through a
   compute pass (`widenCopy`), other formats copy as before.
   - R8_SRGB and R8G8_SRGB (UE 5.0's greyscale textures) are rgba8unorm-srgb
@@ -865,7 +866,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   clears each layer of its rects. A vertex stage may write gl_Layer
   (VK_EXT_shader_viewport_index_layer, shaderOutputLayer: UE 5.0 draws
   point-light shadow cube maps so, and leaves those shadows out without
-  it): `js/core/vk-layer.ts` makes it a plain output at a free location
+  it): `gx/js/vk-layer.ts` makes it a plain output at a free location
   (gl_ViewportIndex too, unused: there is one viewport). Two geometry
   stages are made, both pass-throughs that copy every input of vertex i to
   its output for the i-th of three EmitVertex: one that writes an integer
@@ -888,7 +889,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   multisampled array textures: vkCreateImage returns
   VK_ERROR_FORMAT_NOT_SUPPORTED). The ICD offers no geometryShader (UE uses it
   regardless), and maxFramebufferLayers is maxImageArrayLayers. Test:
-  `test/vk/guest/vk-layer.c`.
+  `gx/test/vk/guest/vk-layer.c`.
 - Input attachments (2026-12-15): one its subpass also writes (framebuffer
   fetch: a colour attachment, or depth/stencil not in a read-only layout)
   is read from a copy of the attachment, taken before each draw that reads
@@ -907,7 +908,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
   guest CPU) polls vkGetEventStatus on an event its command buffer sets
   before it reads occlusion results: events set by command buffers take
   effect as fences signal (at the submit, or at its reply where it may
-  write host-visible memory; `test/vk/guest/vk-events.c`).
+  write host-visible memory; `gx/test/vk/guest/vk-events.c`).
 - Open in the host (2026-11-28): block-compressed images whose base size
   is not a whole number of blocks (Vulkan allows a 6x6 BC image) fail at
   creation, as WebGPU wants whole blocks; a storage or uniform binding at
@@ -920,7 +921,7 @@ also waited for the GPU's queue (`onSubmittedWorkDone`).
 
 What the host cannot do reaches the app as a Vulkan error and the user as
 a line on the guest's stderr (`kwvk: ...`) and on the host's log
-(`[vk] kwvk: ...`, counted in `stats.renderer.errors`); vk/PROTOCOL.md,
+(`[vk] kwvk: ...`, counted in `stats.renderer.errors`); gx/vk/PROTOCOL.md,
 Amendments, "Loud failures", is the contract.
 
 - At the call: pipelines are requests whose reply waits for WGSL

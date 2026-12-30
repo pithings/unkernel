@@ -25,9 +25,9 @@ built, is at <https://github.com/pithings/unkernel>.
 ## The guest GL renderer (`virgl.mjs`, `virgl.wasm`)
 
 [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) 1.3.0
-with [gl/patches/virglrenderer](gl/patches/virglrenderer), compiled to wasm
+with [gx/gl/patches/virglrenderer](gx/gl/patches/virglrenderer), compiled to wasm
 by [Emscripten](https://emscripten.org/) 6.0.13 with unkernel's glue
-([gl/wasm](gl/wasm), GPL-2.0-or-later). The module as a whole is
+([gx/gl/wasm](gx/gl/wasm), GPL-2.0-or-later). The module as a whole is
 distributed under GPL-2.0-or-later; the parts below keep their own licenses.
 
 - **virglrenderer**, MIT, much of it derived from
@@ -96,9 +96,9 @@ SUCH DAMAGE.
 
 ## The guest Vulkan translator (`kwvk-naga.wasm`)
 
-unkernel's SPIR-V to WGSL translator ([vk/naga](vk/naga),
+unkernel's SPIR-V to WGSL translator ([gx/vk/naga](gx/vk/naga),
 GPL-2.0-or-later) compiled to wasm with the Rust crates locked in
-[vk/naga/Cargo.lock](vk/naga/Cargo.lock), which keep their own licenses;
+[gx/vk/naga/Cargo.lock](gx/vk/naga/Cargo.lock), which keep their own licenses;
 where a crate offers a choice, it is used under MIT.
 
 - **naga** (the gfx-rs/wgpu shader translator), MIT OR Apache-2.0:
@@ -115,7 +115,7 @@ where a crate offers a choice, it is used under MIT.
   zerocopy-derive, unicode-ident) run only at build time.
 
 The guest's Vulkan ICD (`libvulkan_kw.so`, in the kernel bundle's base) is
-unkernel's own ([vk/icd](vk/icd), GPL-2.0-or-later), built against the
+unkernel's own ([gx/vk/icd](gx/vk/icd), GPL-2.0-or-later), built against the
 Khronos Vulkan headers (Apache-2.0 OR MIT). It speaks wland's
 `wland_external_buffer_manager_v1` from an interface description written
 out by hand after wland's `protocol/wland-external-buffer-v1.xml`

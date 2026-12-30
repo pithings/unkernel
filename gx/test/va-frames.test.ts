@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Guest VA-API's host (gx/js/va.ts): the lifetime of decoder outputs
 // (VideoFrames) with a GPU that can draw them (va.md, Frame lifetime), on
-// the fake decoders of test/va-fake.ts, which count frames not closed yet.
+// the fake decoders of gx/test/va-fake.ts, which count frames not closed yet.
 // Video processing into an exported BGRX surface draws the frame on the
 // GPU and closes it uncopied; a readback, an NV12 export, the cap (4 per
 // context), the context's end copy it to NV12; the surface rendered again

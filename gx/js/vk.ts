@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest Vulkan (vk/PROTOCOL.md): the host side of createKernel({ vk }).
+// Guest Vulkan (gx/vk/PROTOCOL.md): the host side of createKernel({ vk }).
 //
 //   guest app -> Vulkan loader -> libvulkan_kw.so (the guest's ICD)
 //          -> AF_VSOCK, host CID 2, port VK_PORT (1018), one stream per VkInstance
@@ -87,7 +87,7 @@ export interface VkStats {
 	renderer: Record<string, number> | null;
 }
 
-/** The renderer's shape (vk-host.ts, vk/PROTOCOL.md "Host API"). */
+/** The renderer's shape (vk-host.ts, gx/vk/PROTOCOL.md "Host API"). */
 interface VkConnectionLike {
 	feed(bytes: Uint8Array): void;
 	close(): void;
@@ -103,7 +103,7 @@ interface VkRendererLike {
 /**
  * An external buffer the guest's ICD made for a swapchain image (wland's
  * ExternalRef: wland_external_buffer_manager_v1.create_buffer's arguments,
- * the id as (id_hi << 32) | id_lo). vk/PROTOCOL.md, Amendments, "External present".
+ * the id as (id_hi << 32) | id_lo). gx/vk/PROTOCOL.md, Amendments, "External present".
  */
 export interface VkExternalRef {
 	id: bigint;

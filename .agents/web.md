@@ -306,10 +306,10 @@ programs, which it fetches: below).
     Alpine 2 requests, 4.1 MiB (0.36 s), then 1 on the network (304) and 1
     from the cache (0.34 s). The dev server: the same counts (Debian's
     second load 0.67 s).
-- The guest GL renderer (`virgl.mjs` and `virgl.wasm`, gl/wasm; Guest GL,
-  below), optional, picked with the kernel (`withGl()` in
+- The guest GL renderer (`virgl.mjs` and `virgl.wasm`, gx/gl/wasm; Guest GL,
+  below), optional, picked with the kernel (`withGx()` in
   `web/scripts/kernel.ts`): `KW_GL=<dir>` (`KW_GL=0`: none), else with a
-  local kernel `vendor/build/gl-wasm/` (`gl/wasm/build.sh`), else the
+  local kernel `vendor/build/gl-wasm/` (`gx/gl/wasm/build.sh`), else the
   release's on the mirror (`page.json`'s `gl`; none there, and the page
   builds without GL). The build log's `GL renderer:` line says which. `virtual:unkernel-kernel`'s
   `glUrl` (null without one; `src/sdk.ts` passes it to `webKernel()`):
@@ -1231,7 +1231,7 @@ out, so the guest has the vtest link alone, for comparison.
   `sudo apt-get install xvfb xauth glmark2-es2-x11` and `xvfb-run -a -s
   "-screen 0 640x480x24" glmark2-es2`. Installed packages live in Debian's
   upper layer on the data disk (data-disk.md).
-- Checked 2026-11-21 with `test/gl/page-check.mjs --suspend` (testing.md):
+- Checked 2026-11-21 with `gx/test/gl/page-check.mjs --suspend` (testing.md):
   the dev server, headless Chromium (Playwright's) on SwiftShader, the
   default URL (GL on by default, no request for the renderer until the
   first GL program; suspend and resume before GL use; Suspend refused
@@ -1267,9 +1267,9 @@ external buffer), else as wl_shm windows (frames read back).
   note say why and the launcher's Vulkan apps are disabled. Sessions record nothing of it: the
   command line is the same, and the renderer is not in snapshots (a resume
   resets the guest's Vulkan links).
-- The translator is picked like the GL renderer (`withVk()` in
+- The translator is picked like the GL renderer (`withGx()` in
   `web/scripts/kernel.ts`): `KW_VK=<dir>` (`KW_VK=0`: none), else with a
-  local kernel `vendor/build/vk/kwvk-naga.wasm` (`vk/naga/build.sh`), else
+  local kernel `vendor/build/vk/kwvk-naga.wasm` (`gx/vk/naga/build.sh`), else
   the release's `kwvk-naga.wasm.gz` on the mirror (`page.json`'s `vk`). The dev server answers
   `/_vk/kwvk-naga.wasm` (`serveFiles()`), a build emits
   `/assets/kwvk-naga-<16 hex digits of its sha256>.wasm`;
@@ -1414,7 +1414,7 @@ external buffer), else as wl_shm windows (frames read back).
     template this model does not know.
   - The chat models run on SwiftShader too, at a token every few seconds
     or slower. Checked 2026-11-24 with llama.cpp b12651's own Vulkan build
-    (x86-64, natively through `test/vk/relay.mjs` on SwiftShader,
+    (x86-64, natively through `gx/test/vk/relay.mjs` on SwiftShader,
     `llama-completion -ngl 99 --temp 0`; Ollama's GGUFs): `qwen3:0.6b` and
     `qwen3.5:0.8b`'s Q8_0 weights with every layer on kwvk, no pipeline
     refused, 2 graph splits (only the token embeddings' lookup on the
@@ -1532,7 +1532,7 @@ external buffer), else as wl_shm windows (frames read back).
   says so when the download fails. `ue.sh` runs the game as the user: an
   x86-64 one with amd64 libraries from multiarch, on the kernel's x86 front
   end (x64.md; a box64 entry of
-  binfmt_misc off while it runs, the Debian image's x86-64 ICD
+  binfmt_misc off while it runs, the kw layer's x86-64 ICD
   `/usr/lib/kw/x86_64` named with `VK_DRIVER_FILES`) where both are there,
   else on box64 (`KW_X86=auto|native|box64`); SDL on Wayland, or X through
   `xwl.sh` (`WSI=x11`; Chrono Leap's SDL has no Wayland driver). IslandScene
@@ -1543,7 +1543,7 @@ external buffer), else as wl_shm windows (frames read back).
   the SPIR-V its package lacks, taken from DDNet's x86-64 release (42 MiB,
   the guest's curl) on its first start, on a loopback server as Teeworlds.
   None of the three has been run on the page (2026-12-15).
-- The page needs a base bundle with the ICD (vk.md). `test/vk/page-check.mjs`:
+- The page needs a base bundle with the ICD (vk.md). `gx/test/vk/page-check.mjs`:
   the dev server on a free port with `KW_KERNEL=$KW_BUILD/vk/base/unkernel.wasm`
   where it exists (`--kernel FILE`; `--built`: web/.output, whose kernel
   the build took), the Playwright Chromium with the WebGPU flags (vk.md,
@@ -1565,7 +1565,7 @@ external buffer), else as wl_shm windows (frames read back).
   `--shots DIR`). A reload of the page during the checks (the
   dev server reloads it when a source in the tree changes, which ends the
   VM) makes the run "could not run" (exit 2), not a failure.
-- Checked 2026-11-24 with `test/vk/page-check.mjs`, one CPU, a base built
+- Checked 2026-11-24 with `gx/test/vk/page-check.mjs`, one CPU, a base built
   with the ICD (Vulkan 1.2; `KW_BASE_OUT` and `kernel/tools/bundle.mjs`,
   with the SMP patch): worker mode and `--inline` with `--disk
   debian-vk-apps.img` pass (vulkaninfo apiVersion 1.2.314; the translator
@@ -1574,7 +1574,7 @@ external buffer), else as wl_shm windows (frames read back).
   gtk4-demo's 828x598 with GTK's Vulkan renderer drawing, non-blank); and
   `--built` (that base as the local bundle, the default disk). Two earlier
   `--inline` failures came from the dev server reloading the page for
-  another session's edit of `js/core/vk-host.ts`. The built server sends
+  another session's edit of `gx/js/vk-host.ts`. The built server sends
   the translator as `application/wasm`, br-compressed, immutable. Also
   2026-11-24, the default disk, the image's relay (wland
   0.1.0-261124-3c987e5): worker mode and `--inline`, vkcube by external

@@ -22,12 +22,11 @@
 //   --add-architecture amd64`, as kw-binfmt does) and runs one of two ways
 //   (KW_X86): on the kernel's x86 front end,
 //   with binfmt_misc's box64 entry off while it runs, the amd64 Vulkan
-//   loader and the x86-64 ICD the Debian image carries in /usr/lib/kw/x86_64
+//   loader and the x86-64 ICD the base's kw layer has in /usr/lib/kw/x86_64
 //   (named with VK_DRIVER_FILES); or on box64, which wraps libvulkan, so the
 //   arm64 loader and the base's ICD serve it. auto takes the front end where
 //   the kernel has it (probed by running the amd64 dynamic loader with the
-//   box64 entry off) and the image has that ICD, else box64. A Debian image
-//   built before the x86-64 ICD makes auto fall back to box64.
+//   box64 entry off) and the guest has that ICD, else box64.
 import { XWL_PACKAGES } from "./xwl.ts";
 
 /** The arm64 packages a game app installs: the Vulkan loader, the libraries SDL and the engine open (box64 wraps them for an x86-64 game), unzip. */
@@ -118,7 +117,7 @@ export const UE_SH = String.raw`#!/bin/sh
 #                     frames read back); x11 needs no Wayland driver in SDL
 #   KW_X86=auto|native|box64   for an x86-64 PROGRAM: native runs it on the
 #                     kernel's x86 front end
-#                     with amd64 libraries and the Debian image's x86-64 ICD
+#                     with amd64 libraries and the kw layer's x86-64 ICD
 #                     (/usr/lib/kw/x86_64); box64 as arm64 code with the
 #                     arm64 Vulkan loader and ICD; auto (the default) native
 #                     where both are there, else box64
@@ -199,9 +198,9 @@ if [ $arch = amd64 ]; then
 			if [ -e $icd ]; then
 				mode=native
 			elif [ $mode = native ]; then
-				die "This Debian image has no x86-64 ICD ($icd): it comes with an image built from branch vk/ue5-gaps or later (kernel/build.sh distro debian). KW_X86=box64 runs the game on box64."
+				die "This guest has no x86-64 ICD ($icd): it comes with the kernel bundle's base (kernel/build.sh base). KW_X86=box64 runs the game on box64."
 			else
-				echo "This kernel runs x86-64 itself, but this Debian image has no x86-64 ICD ($icd): using box64."
+				echo "This kernel runs x86-64 itself, but this guest has no x86-64 ICD ($icd): using box64."
 				mode=box64
 			fi
 		elif [ $mode = native ]; then

@@ -616,7 +616,7 @@ class Exec {
 		return id;
 	}
 
-	/** The draw's BaseVertex and BaseInstance (and DrawIndex, 0) for a shader that reads them: after the push constants (vk/naga/src/spirv.rs, draw_parameters). */
+	/** The draw's BaseVertex and BaseInstance (and DrawIndex, 0) for a shader that reads them: after the push constants (gx/vk/naga/src/spirv.rs, draw_parameters). */
 	drawParams(vertex: number, instance: number): void {
 		const p = this.gfx.pipeline;
 		if (!p?.usesBase) return;
@@ -1300,7 +1300,7 @@ class Exec {
 	/** image atomics' words to copy back into their images after the dispatch (imageWordsIn) */
 	imageBacks: any[] = [];
 	/**
-	 * Image atomics (vk/naga/src/imgatom.rs): a compute pipeline's storage
+	 * Image atomics (gx/vk/naga/src/imgatom.rs): a compute pipeline's storage
 	 * image the shader uses with atomics is bound as the words of the view's
 	 * subresource (vk-host.ts imageWords), copied from the image just before
 	 * the dispatch and back into it after (copyBack), indirect dispatches
@@ -2393,7 +2393,7 @@ export function runSubmit(c: Conn, cmds: any[]): Promise<void> {
 	try {
 		if (ex.pass) ex.endPass();
 		// linear-tiling images the commands wrote: their texels into the
-		// buffer the guest reads back (vk/PROTOCOL.md, Amendments, "Linear-tiling images")
+		// buffer the guest reads back (gx/vk/PROTOCOL.md, Amendments, "Linear-tiling images")
 		const lin = new Set<LinearTexels>();
 		for (const k of cmds) {
 			for (const id of [k?.dstImage, k?.c === "vkCmdClearColorImage" ? k.image : undefined]) {

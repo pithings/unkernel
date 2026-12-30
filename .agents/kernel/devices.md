@@ -424,7 +424,7 @@ the id to the host over any channel.
 `drivers/virtio/kwvirtio.c`, host `js/core/virtio.ts`: a virtio transport
 whose registers are host imports, so that stock virtio drivers run
 unmodified against device models in the SDK. Only virtio-gpu
-(`drivers/gpu/drm/virtio`, host `js/core/virtio-gpu.ts`) is enabled.
+(`drivers/gpu/drm/virtio`, host `gx/js/virtio-gpu.ts`) is enabled.
 
 - Imports (`wasm_driver_virtio_*`): `init(index)` (the device ID of the
   host's device `index`, <= 0: none; devices are 0, 1, ... without holes,
@@ -479,7 +479,7 @@ There is no udev: the kw layer's rc gives `card*` to video (0660) and
   client). The modes are refreshed when a DRM master probes the connector
   (GETCONNECTOR with no modes; `/sys/class/drm/card0-Virtual-1/status`
   "detect"). With no udev a program hears of it only from netlink itself
-  (`test/gpu/kms-hotplug.c`); libudev monitors (X's modesetting driver)
+  (`gx/test/gpu/kms-hotplug.c`); libudev monitors (X's modesetting driver)
   listen to udevd's group and hear nothing. Nothing in the kernel was
   needed (js.md, virtio-gpu).
 
@@ -489,13 +489,13 @@ There is no udev: the kw layer's rc gives `card*` to video (0660) and
   panic screen, dma-buf importers that vmap), and DRM_FBDEV_EMULATION and
   DRM_PANIC are off. PRIME between openers of the device (a client's
   dmabuf imported by a compositor) is a self-import, which maps nothing
-  (`test/gpu/prime.c`; gl.md, The DRM path). virtio-gpu has no vblank
+  (`gx/test/gpu/prime.c`; gl.md, The DRM path). virtio-gpu has no vblank
   interrupt from the host: it emulates one with DRM's vblank timer
   (`DRM_CRTC_VBLANK_TIMER_FUNCS`, at the mode's refresh, 60 Hz from the
   EDID), so a page-flipping client runs at most at 60 frames a second
   (kmscube: 59.97, 2026-11-21), and so do DIRTYFB updates. The timer runs
   on for `drm.vblankoffdelay` after its last use (100 ms: the kw layer's rc lowers
-  the kernel's 5 s, kernel/guest.md) (`test/gpu/flip-check.mjs`
+  the kernel's 5 s, kernel/guest.md) (`gx/test/gpu/flip-check.mjs`
   counts the host's idles), then an idle guest has no periodic timer.
   No kthreads (its work items run on the system workqueue), so parking
   needs nothing new.
@@ -520,9 +520,9 @@ There is no udev: the kw layer's rc gives `card*` to video (0660) and
   DRM_VIRTIO_GPU_KMS; not VIRTIO_MMIO, VIRTIO_BALLOON, VIRTIO_INPUT,
   DRM_FBDEV_EMULATION, DRM_PANIC, DRM_DDC, DRM_HDMI_INFOFRAMES,
   DRM_PANEL_BRIDGE, NET_DEVMEM.
-- Check: `node test/gpu/check.mjs` (a dumb-buffer client,
-  `test/gpu/kms-dumb.c`, against the host's frame, and display size
-  changes heard by `test/gpu/kms-hotplug.c`; testing.md).
+- Check: `node gx/test/gpu/check.mjs` (a dumb-buffer client,
+  `gx/test/gpu/kms-dumb.c`, against the host's frame, and display size
+  changes heard by `gx/test/gpu/kms-hotplug.c`; testing.md).
 
 ## kwserial (serial ports)
 

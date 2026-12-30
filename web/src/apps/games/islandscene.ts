@@ -12,7 +12,7 @@
 // image's x86-64 ICD) or else on box64 (KW_X86, ue.sh). It ships both
 // SF_VULKAN_ES31 and SF_VULKAN_SM5 shaders: play.sh starts the mobile
 // renderer (-featureleveles31), which ran its menu without renderer errors
-// in test/vk/x86-game-check.mjs (x86 front end, 2026-12-15; nothing
+// in gx/test/vk/x86-game-check.mjs (x86 front end, 2026-12-15; nothing
 // presented there, -RenderOffScreen), at 640x360; RENDERER=sm5 the desktop
 // one, which still crashes on kwvk. Its SDL has Wayland and X11 drivers:
 // Wayland by default, WSI=x11 through Xwayland. It wants about 3 GiB of

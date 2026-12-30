@@ -555,7 +555,7 @@ export function glDefault(display: boolean): boolean {
  * whether the browser then gives a WebGL2 context shows at boot).
  */
 export function glBlocker(): string | null {
-	if (!glUrl) return "this page's build has no GL renderer (virgl.mjs: gl/wasm/build.sh, or a release that carries it)";
+	if (!glUrl) return "this page's build has no GL renderer (virgl.mjs: gx/gl/wasm/build.sh, or a release that carries it)";
 	if (typeof OffscreenCanvas !== "function" || typeof WebGL2RenderingContext !== "function") return "this browser has no WebGL2 on the page's thread (OffscreenCanvas)";
 	return null;
 }
@@ -571,7 +571,7 @@ export const VK_DISTROS: readonly string[] = ["debian"];
  * Vulkan instance).
  */
 export function vkBlocker(): string | null {
-	if (!vkShaderUrl) return "this page's build has no Vulkan translator (kwvk-naga.wasm: vk/naga/build.sh, or a release that carries it)";
+	if (!vkShaderUrl) return "this page's build has no Vulkan translator (kwvk-naga.wasm: gx/vk/naga/build.sh, or a release that carries it)";
 	if (!(navigator as { gpu?: unknown }).gpu) return "this browser has no WebGPU on the page's thread (navigator.gpu)";
 	return null;
 }

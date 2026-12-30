@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API (va/PROTOCOL.md): what the codec adapters (va-vp9.ts,
+// Guest VA-API (gx/va/PROTOCOL.md): what the codec adapters (va-vp9.ts,
 // va-h264.ts, va-av1.ts) share with the session in va.ts: a VA picture as
 // the driver sends it, the chunks an adapter makes of it, the adapter
 // interface, and the bit writer and reader the headers are made with.

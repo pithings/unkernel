@@ -45,7 +45,7 @@
 // SwiftShader, they run too, at a tenth of a token a second or less, where
 // ggml's 512-wide workgroups run as virtual invocations). On 2026-11-24
 // llama.cpp b12651's own Vulkan build (x86-64, natively through
-// test/vk/relay.mjs on SwiftShader) ran Ollama's qwen3:0.6b (Q4_K_M) and
+// gx/test/vk/relay.mjs on SwiftShader) ran Ollama's qwen3:0.6b (Q4_K_M) and
 // qwen3.5:0.8b (Q8_0) with every layer on kwvk, no pipeline refused and no
 // op on the CPU but the token embeddings' lookup (2 graph splits), and sane
 // text (the CPU backend's for its first tokens). MODEL=qwen3 (Qwen3 0.6B, qwen3:0.6b, Q4_K_M, 498 MiB, Apache-2.0)

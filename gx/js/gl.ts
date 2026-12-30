@@ -2,14 +2,14 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Guest GL: createKernel({ gl: true }). The guest's Mesa (virgl driver over
 // vtest, GALLIUM_DRIVER=virpipe) renders through virglrenderer compiled to
-// wasm (gl/wasm) on one WebGL2 context of this thread, by readback: no
+// wasm (gx/gl/wasm) on one WebGL2 context of this thread, by readback: no
 // window system. The pieces (.agents/gl.md):
 //
 //   guest: GL program -> Mesa virpipe -> /tmp/.virgl_test
 //          -> kwbox vtest (the forwarder, in the base's kw layer)
 //          -> AF_VSOCK, host CID 2, port GL_PORT (1019)
 //   host:  this thread's VsockHost -> StreamHost (gl-stream.ts) -> renderer
-//          (Module.virgl.Renderer of virgl.mjs, gl/wasm/post.js) -> WebGL2
+//          (Module.virgl.Renderer of virgl.mjs, gx/gl/wasm/post.js) -> WebGL2
 //
 // GlHost serves vsock port 1019 and starts the guest's forwarder through
 // kwtty as root (`kwbox vtest bridge --link vsock:2:1019 --daemon`, which
@@ -50,7 +50,7 @@ import { GxNoProgramError, type GxConnection, type GxGuest, type GxListener, typ
 
 /** The vsock port the host's renderer listens on (the guest's forwarder connects to CID 2 there). */
 export const GL_PORT = 1019;
-/** The guest's forwarder (gl/bridge/vtest-bridge.c, stream link only) as a command: a tool of the base's kwbox. */
+/** The guest's forwarder (gx/gl/bridge/vtest-bridge.c, stream link only) as a command: a tool of the base's kwbox. */
 export const GL_FORWARDER: readonly string[] = ["/usr/bin/kwbox", "vtest"];
 
 const FORWARDER_TIMEOUT_MS = 120000;
@@ -71,7 +71,7 @@ export interface GlOptions {
 	 */
 	wasm?: string | URL;
 	/**
-	 * A vtest renderer of your own (gl/bridge/README.md, The renderer in the
+	 * A vtest renderer of your own (gx/gl/bridge/README.md, The renderer in the
 	 * page) in place of the wasm module, initialized here; works on any
 	 * platform.
 	 */
@@ -95,7 +95,7 @@ export interface GlOptions {
 	 * The wasm renderer answers every waiting busy wait as vtest does: once
 	 * the fences submitted before it have retired, which WebGL tells only
 	 * between tasks. Default false: it answers at once where that cannot
-	 * make the guest read data before it is valid (gl/wasm/kw_virgl.c,
+	 * make the guest read data before it is valid (gx/gl/wasm/kw_virgl.c,
 	 * busy_wait), which saves most of that wait in each frame. With
 	 * `gpu`, likewise for virtio-gpu's fences: each fenced command is
 	 * answered once its GPU work is done (QEMU's answer), instead of at once
@@ -303,7 +303,7 @@ export interface GlModuleSource {
 	wasm?: URL;
 }
 
-/** The module's JS helpers (gl/wasm/post.js) that GlHost uses. */
+/** The module's JS helpers (gx/gl/wasm/post.js) that GlHost uses. */
 interface VirglModule {
 	virgl: {
 		init(gl: WebGL2RenderingContext): number;

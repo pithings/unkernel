@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // The camera to the VA-API encoder without the pixels crossing (va.md,
-// Camera to encoder; va/PROTOCOL.md "enc", src.camera): the host's frame
+// Camera to encoder; gx/va/PROTOCOL.md "enc", src.camera): the host's frame
 // store (camera.ts CameraFrameStore), the kernel's frame import writing
 // each frame's id (CameraHost, inline and through the worker's mailbox),
 // and VaHost on a fake vsock and a fake WebCodecs whose encoder keeps every

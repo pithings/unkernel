@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API (va/PROTOCOL.md): the host side of createKernel({ va }).
+// Guest VA-API (gx/va/PROTOCOL.md): the host side of createKernel({ va }).
 //
-//   guest app (ffmpeg, mpv) -> libva -> kw_drv_video.so (the guest's driver, va/driver)
+//   guest app (ffmpeg, mpv) -> libva -> kw_drv_video.so (the guest's driver, gx/va/driver)
 //          -> AF_VSOCK, host CID 2, port VA_PORT (1024), one stream per VADisplay
 //          -> VaHost (this file, on the thread that owns the VM, in both modes)
 //          -> one WebCodecs VideoDecoder per VA context; pictures back as NV12 when asked
@@ -200,7 +200,7 @@ export interface VaStats {
 	modeSwitches: number;
 	fallbacks: number;
 	/**
-	 * Zero-copy output (va/PROTOCOL.md "export"): vaExportSurfaceHandle calls,
+	 * Zero-copy output (gx/va/PROTOCOL.md "export"): vaExportSurfaceHandle calls,
 	 * surfaces whose GPU resources the host fills now, pictures uploaded into
 	 * them (host memory to the renderer's textures, never through the guest)
 	 * with their bytes and time, and uploads that failed (no renderer, or the
@@ -213,7 +213,7 @@ export interface VaStats {
 	uploadMs: number;
 	uploadFailed: number;
 	/**
-	 * Pixels the guest wrote into an exported surface (va/PROTOCOL.md "put":
+	 * Pixels the guest wrote into an exported surface (gx/va/PROTOCOL.md "put":
 	 * vaPutImage, a derived image mapped for writing, e.g. ffmpeg's and mpv's
 	 * hwupload of software-decoded frames), written into its resources (also
 	 * counted in uploads), and their bytes.
@@ -380,7 +380,7 @@ const CODECS: CodecKind[] = [
 
 // ---- pictures to NV12 ----
 
-/** The NV12 layout of a w x h picture, both sides' (va/PROTOCOL.md "get"): pitch a multiple of 64, the UV plane right after Y. */
+/** The NV12 layout of a w x h picture, both sides' (gx/va/PROTOCOL.md "get"): pitch a multiple of 64, the UV plane right after Y. */
 export function nv12Layout(w: number, h: number): { pitch: number; offsets: [number, number]; size: number } {
 	const pitch = (w + 63) & ~63;
 	return { pitch, offsets: [0, pitch * h], size: pitch * h + pitch * ((h + 1) >> 1) };
@@ -690,7 +690,7 @@ export interface VaShared {
 }
 
 /**
- * A surface the driver exported (va/PROTOCOL.md "export"): the guest
+ * A surface the driver exported (gx/va/PROTOCOL.md "export"): the guest
  * resources (virtio-gpu, made by the driver) that hold its planes for
  * importers, NV12 as two: Y in an R8 texture of the surface's size, CbCr in
  * an R8G8 one of half its size (rounded up).
@@ -935,7 +935,7 @@ export class VaSession {
 			case "vpp":
 				return this.#vpp(m);
 			default:
-				// "release" (va/PROTOCOL.md) is reserved: not implemented
+				// "release" (gx/va/PROTOCOL.md) is reserved: not implemented
 				this.#reply(m.r, { err: `${m.op === "release" ? "not implemented" : "unknown op"}: ${m.op}` });
 		}
 	}
@@ -1930,7 +1930,7 @@ export class VaSession {
 	}
 
 	/**
-	 * vaExportSurfaceHandle (va/PROTOCOL.md "export"): the surface's planes
+	 * vaExportSurfaceHandle (gx/va/PROTOCOL.md "export"): the surface's planes
 	 * are in guest resources the driver made (`res`: Y as R8, CbCr as R8G8),
 	 * which the host fills from here on with each of the surface's pictures
 	 * as it completes, before its notice, so a guest that syncs the surface
@@ -1967,7 +1967,7 @@ export class VaSession {
 	}
 
 	/**
-	 * The guest's pixels of an exported surface (va/PROTOCOL.md "put": what it
+	 * The guest's pixels of an exported surface (gx/va/PROTOCOL.md "put": what it
 	 * wrote with vaPutImage or through a derived image) into its resources,
 	 * before the reply, so a compositor sampling them after the guest's next
 	 * commit shows them. NV12 in nv12Layout() or BGRX rows of `pitch` bytes,
@@ -2022,7 +2022,7 @@ export class VaSession {
 	}
 
 	/**
-	 * Video processing (va/PROTOCOL.md "vpp"): a picture on a BGRX surface that
+	 * Video processing (gx/va/PROTOCOL.md "vpp"): a picture on a BGRX surface that
 	 * is its input picture converted, done when that is (from the host's NV12
 	 * copy: nothing decoded again, nothing read back); its pixels exist only
 	 * in the surface's exported resource.
@@ -2064,7 +2064,7 @@ export class VaSession {
 
 	/**
 	 * A decoded picture of the surface as an encode's input (va-enc.ts;
-	 * va/PROTOCOL.md "enc"): when it is done, its held frame (open only
+	 * gx/va/PROTOCOL.md "enc"): when it is done, its held frame (open only
 	 * during `use`: the encoder clones it) or its NV12; the stand-in a
 	 * readback gets where it failed or its pixels are gone. Waited for as a
 	 * video processing input is (a feed: its surface decoded into again

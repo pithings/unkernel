@@ -40,7 +40,7 @@ download fails, `lower` fails and removes a stale `vmlinux32.wasm`.
 
 ## Zig 0.16
 
-`kernel/tools/env.sh` picks `$ZIG`, else `vendor/toolchain/zig`, else the
+`tools/env.sh` picks `$ZIG`, else `vendor/toolchain/zig`, else the
 first real Zig 0.16 on `PATH` (other versions, and wrapper scripts, are
 skipped); with none, `need_zig` fetches the pinned release (`ZIG_VERSION`
 and its checksums in env.sh) into `vendor/toolchain/zig`. A `$ZIG` of
@@ -71,7 +71,7 @@ The API differs from 0.13-0.15. Examples of all of these are in
 
 ## Host tools
 
-- `kernel/tools/env.sh` `use_real_host_tools` links the first real ELF
+- `tools/env.sh` `use_real_host_tools` links the first real ELF
   binary of m4, bc, flex, bison, gcc, clang, cmake, ninja and others into
   `vendor/toolchain/host-bin`, puts that first on `PATH`, and sets `M4`. A
   wrapper script on `PATH` that does not pass stdin through breaks flex
@@ -93,10 +93,10 @@ minirootfs, Debian, busybox-static, erofs-utils, lz4, zstd) in
 `guest/**/pins.sh` (erofs-utils is patched: `guest/tools/erofs-utils-patches/`,
 data in tar order and the metadata zone in front, for the distro images'
 layout; guest/README.md) (`ALPINE_TARBALL=file` overrides the download);
-the Vulkan headers guest Vulkan's ICD builds against in `vk/pins.sh`, and
+the Vulkan headers guest Vulkan's ICD builds against in `gx/vk/pins.sh`, and
 so are shaderc 2026.4 and its glslang, SPIRV-Tools and SPIRV-Headers
-commits, from which `vk/glslc.sh` builds a host glslc (and installs the
+commits, from which `gx/vk/glslc.sh` builds a host glslc (and installs the
 SPIR-V headers) into `vendor/toolchain/glslc` for
-`test/vk/guest/build-llama.sh` (`GLSLC=` names another). wterm (`@wterm/dom`
+`gx/test/vk/guest/build-llama.sh` (`GLSLC=` names another). wterm (`@wterm/dom`
 0.5.10, Apache-2.0) is an npm dependency of `web/`, pinned exactly and
 locked in `pnpm-lock.yaml` (see web.md).
