@@ -4,8 +4,6 @@
 // around kwvk-naga.wasm (vk/naga/, naga plus the binding rules of
 // vk/PROTOCOL.md "Shaders and coordinates"). Runs in browsers and Node.
 
-import { gunzipBytes } from "../../js/core/load.ts";
-
 export interface VkShaderOpts {
 	stage: "vertex" | "fragment" | "compute";
 	entryPoint: string;
@@ -104,6 +102,13 @@ async function wasmBytes(src: BufferSource | Response | Promise<Response> | URL 
 		return res.arrayBuffer();
 	}
 	return res as BufferSource;
+}
+
+/** `bytes` gunzipped if they are gzip (by the magic), else `bytes`. */
+async function gunzipBytes(bytes: Uint8Array): Promise<Uint8Array> {
+	if (bytes.length < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
+	const out = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream("gzip"));
+	return new Uint8Array(await new Response(out).arrayBuffer());
 }
 
 export async function loadVkShader(wasm: BufferSource | Response | Promise<Response> | URL | string): Promise<VkShaderTranslator> {

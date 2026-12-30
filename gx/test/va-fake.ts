@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Test helpers for guest VA-API's host (js/core/va.ts) without a browser: a
+// Test helpers for guest VA-API's host (gx/js/va.ts) without a browser: a
 // guest stream on a fake vsock speaking as the driver does, pictures as
 // ffmpeg's hwaccels send them (H.264 with POCs and a tag byte, VP9 frames),
 // and a fake WebCodecs whose decoders behave as other real ones might:
@@ -9,7 +9,7 @@
 // timestamps as given or in sorted order, refusing Annex B or the VUI.
 // Every output's Y is its picture's tag, so a wrong picture shows.
 import { BitWriter, nalUnit, OutputModel, parsePps, parseSliceHeader, parseSps, unescapeRbsp, type H264Pps, type H264Sps } from "../js/va-h264.ts";
-import type { Vsock, VsockConnection } from "../../js/core/vsock.ts";
+import type { GxConnection, GxVsock } from "../js/host.ts";
 
 // ---- a guest stream ----
 
@@ -17,13 +17,13 @@ export type Guest = ReturnType<typeof guest>;
 
 /** One guest stream on a fake vsock, speaking as kwva does: requests, pictures, notices. */
 export function guest() {
-	let accept!: (c: VsockConnection) => void;
+	let accept!: (c: GxConnection) => void;
 	let port = 0;
-	const vsock = { listen(p: number, cb: (c: VsockConnection) => void) {
+	const vsock = { listen(p: number, cb: (c: GxConnection) => void) {
 		port = p;
 		accept = cb;
 		return { close() {} };
-	} } as unknown as Vsock;
+	} } as unknown as GxVsock;
 	const frames: { json: any; bin: Uint8Array }[] = [];
 	let waiting: (() => void) | undefined;
 	let toHost!: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
@@ -37,7 +37,7 @@ export function guest() {
 		} }),
 		reset() {},
 		close() {},
-	} as unknown as VsockConnection);
+	} as unknown as GxConnection);
 	let r = 0, pic = 0;
 	const send = (msg: object, bin: Uint8Array = new Uint8Array(0)) => {
 		const json = new TextEncoder().encode(JSON.stringify(msg)), pad = (4 - (json.length & 3)) & 3;

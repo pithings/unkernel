@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // A virtio-gpu device model (virtio spec 5.7) for the guest's stock
-// drivers/gpu/drm/virtio driver over kwvirtio (virtio.ts): /dev/dri/card0
+// drivers/gpu/drm/virtio driver, over the embedder's virtio transport
+// (host.ts GxVirtioDevice; virtioGpu() makes it): /dev/dri/card0
 // (driver name "virtio_gpu") with KMS on one scanout, shown on the host's
-// display (display.ts) instead of kwfb's pixels while it is set.
+// display (GxDisplay) instead of what it shows otherwise while it is set.
 //
 // 2D only: GET_DISPLAY_INFO, GET_EDID (VIRTIO_GPU_F_EDID: the size and the
 // physical size of the display option, fitted by fitGpuSize(); a change on
@@ -33,12 +34,14 @@
 //
 // With a backend (gl-gpu.ts: virglrenderer on WebGL2) a backend's resource
 // may be scanned out: SET_SCANOUT gives the display that mode with no
-// pixels here (DisplaySource.pixels() null: the picture is a GL texture
+// pixels here (GxDisplaySource.pixels() null: the picture is a GL texture
 // where the renderer runs, which presents it; GlHost), and SET_SCANOUT,
 // RESOURCE_FLUSH and RESOURCE_UNREF of it also go to the backend.
 
-import { FOURCC_XRGB8888, type DisplayMode, type DisplaySize, type DisplaySource } from "./display.ts";
-import type { VirtioDeviceModel, VirtqBuffer, VirtqChain, Virtqueue } from "./virtio.ts";
+import type { GxDeviceFactory, GxDisplay, GxDisplayMode, GxDisplaySize, GxVirtioDevice, GxVirtqBuffer, GxVirtqChain, GxVirtqueue } from "./host.ts";
+
+/** DRM fourcc of XRGB8888 ("XR24"), the format of every scanout. */
+const FOURCC_XRGB8888 = 0x34325258;
 
 export const VIRTIO_ID_GPU = 16;
 
@@ -121,7 +124,7 @@ interface Resource {
 	width: number;
 	height: number;
 	/** The guest pages behind it (ATTACH_BACKING), with each entry's start offset. */
-	backing: VirtqBuffer[] | null;
+	backing: GxVirtqBuffer[] | null;
 	starts: number[];
 	/** XRGB8888 copy, width * 4 bytes per row; made when it is first scanned out. */
 	host: Uint8Array | null;
@@ -139,7 +142,7 @@ export interface GpuBackendContext {
 	/** The kernel's memory (read at call time; a backend on another thread gets copies). */
 	memory(): WebAssembly.Memory;
 	/** The backing pages of a resource the 2D model created, or null. */
-	backing(resourceId: number): readonly VirtqBuffer[] | null;
+	backing(resourceId: number): readonly GxVirtqBuffer[] | null;
 }
 
 /**
@@ -164,17 +167,10 @@ export interface GpuBackend {
 	blocker?(): string;
 }
 
-/** Where the picture goes: DisplayHost. */
-export interface GpuDisplay {
-	/** The size the host wants (GET_DISPLAY_INFO, GET_EDID). */
-	wantedSize(): DisplaySize;
-	/** Show this picture instead of kwfb's, or kwfb's again (null). */
-	setScanout(src: DisplaySource | null): void;
-}
-
 export interface VirtioGpuOptions {
 	memory: () => WebAssembly.Memory;
-	display: GpuDisplay;
+	/** Where the picture goes; its wanted size is the one offered (GET_DISPLAY_INFO, GET_EDID). */
+	display: GxDisplay;
 	backend?: GpuBackend;
 	/** A RESOURCE_FLUSH of the scanout's resource (the rectangle). */
 	onFlush?: (rect: Rect) => void;
@@ -202,13 +198,14 @@ class GpuError extends Error {
 	}
 }
 
-export class VirtioGpu implements VirtioDeviceModel {
+export class VirtioGpu implements GxVirtioDevice {
+	readonly name = "gpu";
 	readonly deviceId = VIRTIO_ID_GPU;
 	/** controlq, cursorq. */
 	readonly queueSizes = [256, 16] as const;
 	stats: VirtioGpuStats = { commands: 0, errors: 0, transfers: 0, transferBytes: 0, flushes: 0, cursor: 0, backend: 0 };
 	#memory: () => WebAssembly.Memory;
-	#display: GpuDisplay;
+	#display: GxDisplay;
 	#backend: GpuBackend | undefined;
 	#onFlush: ((rect: Rect) => void) | undefined;
 	#log: (msg: string) => void;
@@ -219,7 +216,7 @@ export class VirtioGpu implements VirtioDeviceModel {
 	#scanout3d: { id: number; rect: Rect } | null = null;
 	#eventsRead = 0;
 	/** The size last answered to GET_DISPLAY_INFO, or null before the first (displayChanged()). */
-	#told: DisplaySize | null = null;
+	#told: GxDisplaySize | null = null;
 	/** An unfenced backend command is pending: later ones wait. */
 	#stalled = false;
 	/** The last fenced answer still to go back (later fenced answers go after it). */
@@ -256,13 +253,13 @@ export class VirtioGpu implements VirtioDeviceModel {
 		if (offset === 4 && data.length >= 4) this.#eventsRead &= ~new DataView(data.buffer, data.byteOffset).getUint32(0, true);
 	}
 
-	/** Set by the owner (Kernel): tells the transport that the config changed. */
+	/** Set by whoever registers the device: tells the transport that the config changed. */
 	set configNotifier(fn: (() => void) | null) {
 		this.#notifyFn = fn;
 	}
 
 	/**
-	 * The host's display size may have changed (DisplayHost.wantedSize()):
+	 * The host's display size may have changed (GxDisplay.wantedSize()):
 	 * when it differs from the size the driver last read, set
 	 * VIRTIO_GPU_EVENT_DISPLAY in events_read and raise a config interrupt.
 	 * The driver then asks for the EDID and the display info again and sends
@@ -282,7 +279,7 @@ export class VirtioGpu implements VirtioDeviceModel {
 	}
 
 	/** The display size the driver last read (GET_DISPLAY_INFO), or null before it has. */
-	get displaySize(): DisplaySize | null {
+	get displaySize(): GxDisplaySize | null {
 		return this.#told && { ...this.#told };
 	}
 
@@ -319,13 +316,13 @@ export class VirtioGpu implements VirtioDeviceModel {
 	}
 
 	/** The scanout's mode, or null while nothing is scanned out. */
-	get scanoutMode(): DisplayMode | null {
+	get scanoutMode(): GxDisplayMode | null {
 		const s = this.#scanout, t = this.#scanout3d;
 		if (t) return { width: t.rect.width, height: t.rect.height, stride: t.rect.width * 4, format: FOURCC_XRGB8888 };
 		return s ? { width: s.rect.width, height: s.rect.height, stride: s.res.width * 4, format: FOURCC_XRGB8888 } : null;
 	}
 
-	notify(q: Virtqueue): void {
+	notify(q: GxVirtqueue): void {
 		if (q.index === 1) {
 			// Cursor commands: no answer but the buffer back.
 			for (let c = q.pop(); c; c = q.pop()) {
@@ -337,7 +334,7 @@ export class VirtioGpu implements VirtioDeviceModel {
 		this.#drain(q);
 	}
 
-	#drain(q: Virtqueue): void {
+	#drain(q: GxVirtqueue): void {
 		while (!this.#stalled) {
 			const chain = q.pop();
 			if (!chain) return;
@@ -360,7 +357,7 @@ export class VirtioGpu implements VirtioDeviceModel {
 	}
 
 	/** An answer that comes later: fenced ones in order, an unfenced one holds the queue. */
-	#later(q: Virtqueue, chain: VirtqChain, req: Uint8Array, res: Promise<Uint8Array | null>, fenced: boolean): void {
+	#later(q: GxVirtqueue, chain: GxVirtqChain, req: Uint8Array, res: Promise<Uint8Array | null>, fenced: boolean): void {
 		const epoch = this.#epoch;
 		this.#pending++;
 		const safe = res.catch((e: unknown) => this.#error(e));
@@ -394,7 +391,7 @@ export class VirtioGpu implements VirtioDeviceModel {
 	}
 
 	/** Write the answer (header fields from the request) and return the chain. */
-	#answer(q: Virtqueue, chain: VirtqChain, req: Uint8Array, res: Uint8Array | null): void {
+	#answer(q: GxVirtqueue, chain: GxVirtqChain, req: Uint8Array, res: Uint8Array | null): void {
 		const out = res ?? resp(GPU_RESP.ERR_UNSPEC);
 		if (out.length >= HDR && req.length >= HDR) {
 			const i = new DataView(req.buffer, req.byteOffset);
@@ -462,7 +459,7 @@ export class VirtioGpu implements VirtioDeviceModel {
 				const n = dv.getUint32(HDR + 4, true);
 				need(HDR + 8 + 16 * n);
 				const size = this.#memory().buffer.byteLength;
-				const backing: VirtqBuffer[] = [], starts: number[] = [];
+				const backing: GxVirtqBuffer[] = [], starts: number[] = [];
 				let total = 0;
 				for (let i = 0; i < n; i++) {
 					const at = HDR + 8 + 16 * i;
@@ -552,7 +549,7 @@ export class VirtioGpu implements VirtioDeviceModel {
 		});
 	}
 
-	#size(): DisplaySize {
+	#size(): GxDisplaySize {
 		return fitGpuSize(this.#display.wantedSize());
 	}
 
@@ -651,6 +648,15 @@ export class VirtioGpu implements VirtioDeviceModel {
 	}
 }
 
+/** @internal The device for one kernel: 2D, or with 3D on the backend `makeBackend` gives. */
+export function virtioGpu(makeBackend?: (log: (msg: string) => void) => GpuBackend): GxDeviceFactory {
+	return (ctx) => {
+		const gpu = new VirtioGpu({ memory: () => ctx.memory(), display: ctx.display, backend: makeBackend?.(ctx.log), log: ctx.log });
+		gpu.configNotifier = () => ctx.configChanged();
+		return gpu;
+	};
+}
+
 /** A response of `size` bytes with only the type set. */
 function resp(type: number, size = HDR): Uint8Array {
 	const b = new Uint8Array(size);
@@ -672,7 +678,7 @@ const edidClock = (w: number, h: number) => Math.round(((w + 160) * (h + cvtVbla
  * comes from the EDID, not from drm_cvt_mode(), which would round the
  * width down to a multiple of 8.
  */
-export function fitGpuSize(s: DisplaySize): DisplaySize {
+export function fitGpuSize(s: GxDisplaySize): GxDisplaySize {
 	let w = Math.round(s.width) || 640, h = Math.round(s.height) || 480;
 	if (w > 4095 || h > 4095) {
 		const k = Math.min(4095 / w, 4095 / h);
@@ -693,7 +699,7 @@ export function fitGpuSize(s: DisplaySize): DisplaySize {
  * timings), with the physical size from `dpi` when known, named
  * "unkernel". The size must fit (fitGpuSize()).
  */
-export function makeEdid(s: DisplaySize): Uint8Array {
+export function makeEdid(s: GxDisplaySize): Uint8Array {
 	const e = new Uint8Array(128);
 	e.set([0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
 	// Manufacturer "UNK" (5 bits per letter), product 1, serial 0, week 1 of 2026.

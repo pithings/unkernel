@@ -7,7 +7,7 @@
 // The kernel runs in the direct map (virtual = physical = linear address)
 // and the transport offers no VIRTIO_F_ACCESS_PLATFORM, so every address in
 // a ring or a command is an offset into the kernel's memory. The device
-// model (VirtioDeviceModel; virtio-gpu.ts) pops descriptor chains, reads the
+// model (VirtioDeviceModel; gx/js/virtio-gpu.ts) pops descriptor chains, reads the
 // driver's buffers and writes its answers in place, and pushes each chain to
 // the used ring, during the notify import or any time later from this
 // thread (the response path is asynchronous: complete() may run from a
@@ -26,6 +26,8 @@
 //
 // Features: VIRTIO_F_VERSION_1 always, plus the model's; no indirect
 // descriptors, no event index, no packed rings, no ACCESS_PLATFORM.
+
+import type { DisplayHost } from "./display.ts";
 
 const VIRTIO_F_VERSION_1 = 1n << 32n;
 
@@ -224,6 +226,10 @@ export class Virtqueue {
  * its queues.
  */
 export interface VirtioDeviceModel {
+	/** Its key in VirtioHost.deviceStats() (InstanceStats) and for device(). */
+	readonly name?: string;
+	/** Its counters. */
+	readonly stats?: object;
 	/** Virtio device ID (16: GPU). */
 	readonly deviceId: number;
 	/** Device feature bits (VIRTIO_F_VERSION_1 is added by the transport). */
@@ -246,7 +252,26 @@ export interface VirtioDeviceModel {
 	blocker?(): string;
 	/** The part of blocker() that lasts while a guest program runs (not commands in flight), or "". */
 	held?(): string;
+	/**
+	 * DisplayHost.wantedSize() may have changed: a device that offers the
+	 * guest a display tells it when it did (`force`: anyway). True when told.
+	 */
+	displayChanged?(force?: boolean): boolean;
 }
+
+/** What a device gets from its kernel. */
+export interface VirtioDeviceContext {
+	/** The kernel's memory, read at call time. */
+	memory: () => WebAssembly.Memory;
+	/** The size wanted, and the scanout that takes the display over from kwfb. */
+	display: DisplayHost;
+	/** The device's config space changed (VirtioHost.configChanged()). */
+	configChanged: () => void;
+	log: (msg: string) => void;
+}
+
+/** Makes a device for a kernel (KernelConfig.virtioDevices). */
+export type VirtioDeviceFactory = (ctx: VirtioDeviceContext) => VirtioDeviceModel;
 
 interface DeviceSlot {
 	model: VirtioDeviceModel;
@@ -294,6 +319,23 @@ export class VirtioHost {
 
 	get enabled(): boolean {
 		return this.#devices.length > 0;
+	}
+
+	/** The device of that name (VirtioDeviceModel.name), or undefined. */
+	device(name: string): VirtioDeviceModel | undefined {
+		return this.#devices.find((d) => d.model.name === name)?.model;
+	}
+
+	/** A copy of each device's counters, by its name. */
+	deviceStats(): Record<string, object> {
+		const out: Record<string, object> = {};
+		for (const { model } of this.#devices) if (model.name && model.stats) out[model.name] = { ...model.stats };
+		return out;
+	}
+
+	/** The size the host's display wants may have changed (VirtioDeviceModel.displayChanged()). */
+	displayChanged(force = false): void {
+		for (const { model } of this.#devices) model.displayChanged?.(force);
 	}
 
 	/** The model's configuration changed: tell the driver (config interrupt). */
@@ -431,7 +473,7 @@ export class VirtioHost {
 		return this.#devices.map((d) => d.model.blocker?.() ?? "").filter(Boolean).join(", ");
 	}
 
-	/** State only the host holds while a guest program runs (VirtioGpu.held()): a snapshot is refused before the guest parks. */
+	/** State only the host holds while a guest program runs (VirtioDeviceModel.held()): a snapshot is refused before the guest parks. */
 	held(): string {
 		return this.#devices.map((d) => d.model.held?.() ?? "").filter(Boolean).join(", ");
 	}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API's AV1 (the CodecAdapter of js/core/va.ts for the VA profile
+// Guest VA-API's AV1 (the CodecAdapter of va.ts for the VA profile
 // "av1.0": profile 0, 8-bit 4:2:0; .agents/va.md, AV1).
 //
 // VA-API hands the driver VADecPictureParameterBufferAV1 (the parsed

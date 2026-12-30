@@ -24,7 +24,7 @@ import { patchSamplers, samplerPatch, type SamplerPatch } from "./vk-sampler.ts"
 import { expandPoints, freeLocation, hasBuiltin } from "./vk-points.ts";
 import { layerInputs, passThroughLayer, vertexLayer } from "./vk-layer.ts";
 
-// The translator's interface (js/core/vk-shader.ts), restated so this
+// The translator's interface (vk-shader.ts), restated so this
 // module does not depend on the wasm loader.
 export interface VkShaderOpts {
 	stage: "vertex" | "fragment" | "compute";

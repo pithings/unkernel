@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API's AV1 and HEVC adapters (js/core/va-av1.ts, va-hevc.ts)
+// Guest VA-API's AV1 and HEVC adapters (gx/js/va-av1.ts, va-hevc.ts)
 // without a browser: AV1's bit codes (ns, su, leb128, the sub-exponential
 // code of global motion against libavcodec's decoder of it), the sequence
 // and frame headers read back, the decoder slots the AV1 adapter keeps

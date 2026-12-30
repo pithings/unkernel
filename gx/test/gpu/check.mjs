@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Checks the guest's virtio-gpu device (kwvirtio, js/core/virtio-gpu.ts)
+// Checks the guest's virtio-gpu device (kwvirtio, gx/js/virtio-gpu.ts)
 // end to end under Node: boots the base shell with createKernel({ gpu: true,
 // display: WxH }), mounts a host directory with gx/test/gpu/kms-dumb.c built
 // for the guest (zig cc, static aarch64 musl), and runs it. It checks
@@ -52,7 +52,7 @@ const [W, H] = (opt("size") ?? "640x480").split("x").map(Number);
 const [RW, RH] = (opt("restore-size") ?? "720x400").split("x").map(Number);
 const dpi = Number(opt("dpi") ?? 96);
 const { createKernel, nodeFs } = await import(path.join(root, "js/node.ts"));
-const { fitGpuSize } = await import(path.join(root, "js/core/virtio-gpu.ts"));
+const { fitGpuSize } = await import(path.join(root, "gx/js/virtio-gpu.ts"));
 
 /** guest/src/glimmer.c test_pixel() (0xRRGGBB). */
 function testPixel(x, y, w, h) {

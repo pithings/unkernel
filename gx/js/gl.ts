@@ -44,16 +44,14 @@
 // WebGL2, is the 2D device. GlHost.gpu is that side: the scanout's frames
 // (drawFrame()) and resources' textures.
 
-import { PtyError } from "../../js/core/tty.ts";
 import { StreamHost, type StreamHostStats, type VirglTotals, type VtestRenderer } from "./gl-stream.ts";
 import { GpuRenderer, type GpuRendererCore, type GpuRendererStats, type VirglGpuApi } from "./gl-gpu.ts";
-import { guestRun, KWBOX, noKwbox } from "../../js/core/mounts.ts";
-import type { Vsock, VsockConnection, VsockListener } from "../../js/core/vsock.ts";
+import { GxNoProgramError, type GxConnection, type GxGuest, type GxListener, type GxRun, type GxVsock } from "./host.ts";
 
 /** The vsock port the host's renderer listens on (the guest's forwarder connects to CID 2 there). */
 export const GL_PORT = 1019;
 /** The guest's forwarder (gl/bridge/vtest-bridge.c, stream link only) as a command: a tool of the base's kwbox. */
-export const GL_FORWARDER: readonly string[] = [KWBOX, "vtest"];
+export const GL_FORWARDER: readonly string[] = ["/usr/bin/kwbox", "vtest"];
 
 const FORWARDER_TIMEOUT_MS = 120000;
 const LINK_TIMEOUT_MS = 30000;
@@ -167,20 +165,22 @@ export class GlHost {
 	 * while the guest uses no GL.
 	 */
 	readonly loaded: Promise<string>;
-	#vsock: Vsock | undefined;
+	#vsock: GxVsock | undefined;
+	#run: GxRun;
 	#gpu: GpuRenderer | undefined;
 	#loader: GlLoader | undefined;
 	#custom: VtestRenderer | undefined;
 	#log: (msg: string) => void;
 	#host: StreamHost | undefined;
-	#listener: VsockListener | undefined;
-	#conns = new Set<VsockConnection>();
+	#listener: GxListener | undefined;
+	#conns = new Set<GxConnection>();
 	#down = false;
 	#linked!: () => void;
 
 	/** @internal Use createKernel({ gl }). */
-	constructor(vsock: Vsock | undefined, prep: GlPrep, log: (msg: string) => void) {
-		this.#vsock = vsock;
+	constructor(guest: GxGuest, prep: GlPrep, log: (msg: string) => void) {
+		this.#vsock = guest.vsock;
+		this.#run = guest.run;
 		this.#gpu = prep.gpu;
 		this.#loader = prep.loader;
 		this.#custom = prep.opts.renderer;
@@ -256,13 +256,13 @@ export class GlHost {
 		return what;
 	}
 
-	#serve(conn: VsockConnection): void {
+	#serve(conn: GxConnection): void {
 		this.#conns.add(conn);
 		const log = (s: string) => {
 			this.#log(`[gl] ${s}`);
 			if (s.startsWith("ready: vtest clients on ")) this.#linked?.();
 		};
-		this.#host!.serve(conn.readable, conn.writable as WritableStream<Uint8Array>, { log })
+		this.#host!.serve(conn.readable, conn.writable, { log })
 			.catch((e) => {
 				if (!this.#down) this.#log(`[host] gl: the forwarder's link broke: ${(e as Error)?.message ?? e}`);
 				conn.reset();
@@ -274,11 +274,11 @@ export class GlHost {
 	async #startForwarder(): Promise<void> {
 		let r;
 		try {
-			r = await guestRun(this.#vsock!, GL_FORWARDER[0]!, [...GL_FORWARDER.slice(1), "bridge", "--link", `vsock:2:${GL_PORT}`, "--daemon"], FORWARDER_TIMEOUT_MS);
+			r = await this.#run([...GL_FORWARDER, "bridge", "--link", `vsock:2:${GL_PORT}`, "--daemon"], FORWARDER_TIMEOUT_MS);
 		} catch (e) {
 			const msg = (e as Error)?.message ?? String(e);
-			if (e instanceof PtyError && e.code === "EREMOTE" && noKwbox(msg))
-				throw new Error(`the guest has no ${KWBOX} (a base from before kwbox); start a forwarder yourself`, { cause: e });
+			if (e instanceof GxNoProgramError)
+				throw new Error(`the guest has no ${GL_FORWARDER[0]} (a base from before kwbox); start a forwarder yourself`, { cause: e.cause ?? e });
 			throw new Error(`cannot start the guest's forwarder: ${msg}`, { cause: e });
 		}
 		if (r.exitCode !== 0)
@@ -295,8 +295,8 @@ export class GlHost {
 }
 
 /**
- * @internal A platform's wasm renderer: virgl.mjs, and its virgl.wasm where
- * the platform names it (else the module finds the one next to itself).
+ * The wasm renderer's files where the embedder has them (GxAssets.gl):
+ * virgl.mjs, and its virgl.wasm where the embedder names it (else the module finds the one next to itself).
  */
 export interface GlModuleSource {
 	module: URL;
@@ -731,7 +731,7 @@ export function prepareGl(opt: GlOption | undefined, gpu: boolean, vsock: boolea
  * @internal createKernel's `gl` once the kernel runs: a GlHost, or
  * undefined where prepareGl() found GL could not be had.
  */
-export function startGl(prep: GlPrep | undefined, vsock: Vsock | undefined, log: (msg: string) => void): GlHost | undefined {
+export function startGl(prep: GlPrep | undefined, guest: GxGuest, log: (msg: string) => void): GlHost | undefined {
 	if (!prep) return undefined;
-	return new GlHost(vsock, prep, log);
+	return new GlHost(guest, prep, log);
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API's host (js/core/va.ts): the lifetime of decoder outputs
+// Guest VA-API's host (gx/js/va.ts): the lifetime of decoder outputs
 // (VideoFrames) with a GPU that can draw them (va.md, Frame lifetime), on
 // the fake decoders of test/va-fake.ts, which count frames not closed yet.
 // Video processing into an exported BGRX surface draws the frame on the

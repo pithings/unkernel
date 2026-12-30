@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API's H.264 adapter (js/core/va-h264.ts) without a browser: the
+// Guest VA-API's H.264 adapter (gx/js/va-h264.ts) without a browser: the
 // bit writer and reader, emulation prevention, SPS and PPS written and read
 // back, the SPS and PPS the adapter makes from VA's parameters checked
 // against the real ones of x264 streams (Baseline, High with B-frames,

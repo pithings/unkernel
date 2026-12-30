@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Unit tests for virtio-gpu 3D's device side (core/gl-gpu.ts,
+// Unit tests for virtio-gpu 3D's device side (gx/js/gl-gpu.ts,
 // VirglGpuBackend) against a fake renderer link: a dumb-buffer KMS client
 // leaves the renderer unloaded, the contexts made before it loads are made
 // first when it does, what blocks a snapshot (3D
@@ -12,11 +12,16 @@
 // GL context, twice, and without `renew` a final loss; video() (a
 // VideoFrame drawn into a resource's texture) and the state it restores.
 //
-//   node --test test/gl-gpu.test.ts
+//   node --test gx/test/gl-gpu.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
 import { GpuRenderer, VIRGL_CAPSETS, VirglGpuBackend, type GpuLink, type GpuRendererCore, type GpuRequest } from "../js/gl-gpu.ts";
-import { GPU_CMD, GPU_RESP, type GpuBackendContext } from "../../js/core/virtio-gpu.ts";
+import { GPU_CMD, GPU_RESP, type GpuBackendContext } from "../js/virtio-gpu.ts";
+import { GL_FORWARDER, GL_PORT } from "../js/gl.ts";
+import type { VtestRenderer } from "../js/gl-stream.ts";
+import { Gx } from "../js/gx.ts";
+import { GxNoProgramError, type GxDeviceContext, type GxDisplaySource, type GxVirtqChain, type GxVirtqueue } from "../js/host.ts";
+import { connectOwner, GxWorker } from "../js/worker.ts";
 
 function fakeLink() {
 	const sent: GpuRequest[] = [];
@@ -327,4 +332,135 @@ test("video(): a frame drawn into a resource's texture with the context's state 
 	throws = Object.assign(new TypeError("Overload resolution failed."), { name: "TypeError" });
 	assert.match(r.video(5, frame, 64, 48)!, /texSubImage2D: TypeError/);
 	assert.deepEqual(state, before);
+});
+
+/** One virtio queue over plain bytes: each request is a chain, each answer lands in `answers`. */
+function fakeQueue() {
+	const reqs: Uint8Array[] = [], answers: number[] = [];
+	const chains = new Map<GxVirtqChain, Uint8Array>();
+	const q: GxVirtqueue = {
+		index: 0,
+		pop() {
+			const req = reqs.shift();
+			if (!req) return null;
+			const chain: GxVirtqChain = { readable: [], writable: [] };
+			chains.set(chain, req);
+			return chain;
+		},
+		read: (chain) => chains.get(chain)!.slice(),
+		write(_chain, data) {
+			answers.push(new DataView(data.buffer, data.byteOffset).getUint32(0, true));
+			return data.length;
+		},
+		push() {},
+	};
+	return { q, reqs, answers };
+}
+
+function deviceContext(): GxDeviceContext & { shown: Array<GxDisplaySource | null>; raised: number } {
+	const c = {
+		shown: [] as Array<GxDisplaySource | null>, raised: 0,
+		memory: () => new WebAssembly.Memory({ initial: 1 }),
+		display: { wantedSize: () => ({ width: 800, height: 600 }), setScanout: (s: GxDisplaySource | null) => void c.shown.push(s) },
+		configChanged: () => void c.raised++,
+		log: () => {},
+	};
+	return c;
+}
+
+const turns = async (n = 10) => {
+	for (let i = 0; i < n; i++) await Promise.resolve();
+};
+
+test("worker mode: the device's 3D commands reach the owner's renderer and its answers come back, in order", async () => {
+	const run: string[] = [];
+	const renderer = {
+		init: Promise.resolve({ capsets: [{ id: 2, version: 2, data: new Uint8Array(4) }], formats: new Uint32Array(512) }),
+		start: () => void run.push("start"),
+		reset: () => void run.push("reset"),
+		post: (r: GpuRequest) => void run.push(`post ${sentAs([r])[0]}`),
+		call: (r: GpuRequest) => (run.push(`call ${sentAs([r])[0]}`), Promise.resolve({ code: 0 })),
+	} as unknown as GpuRenderer;
+	// both ways through a structured clone, as postMessage() makes one
+	let toOwner!: (d: unknown) => void;
+	const worker: GxWorker = new GxWorker({ post: (d, transfer) => toOwner(structuredClone(d, { transfer })) });
+	toOwner = connectOwner(renderer, { post: (d, transfer) => worker.receive(structuredClone(d, { transfer })) });
+	const c = deviceContext(), { q, reqs, answers } = fakeQueue();
+	const dev = worker.devices({ gpu: "virgl" })[0]!(c);
+	assert.equal(dev.name, "gpu");
+	assert.equal(dev.features() & 1n, 1n); // VIRTIO_GPU_F_VIRGL
+	const fenced = cmd(GPU_CMD.SUBMIT_3D, 1, [0, 0]);
+	new DataView(fenced.buffer).setUint32(4, 1, true);
+	reqs.push(cmd(GPU_CMD.CTX_CREATE, 1), create3d(9), fenced);
+	dev.notify(q);
+	assert.equal(dev.held(), "virtio-gpu resources");
+	await turns(40);
+	assert.deepEqual(run, ["start", "post 200:1", "post 204:0", "call 207:1"]);
+	assert.deepEqual(answers, [GPU_RESP.OK_NODATA, GPU_RESP.OK_NODATA, GPU_RESP.OK_NODATA]);
+	dev.reset();
+	assert.equal(run.at(-1), "reset");
+	assert.equal(dev.blocker(), "");
+});
+
+test("worker mode: a renderer that cannot load fails the 3D commands; the spec picks the device", async () => {
+	const worker = new GxWorker({ post() {} });
+	worker.receive({ t: "init", error: "no WebGL2" });
+	await turns();
+	const { q, reqs, answers } = fakeQueue();
+	const dev = worker.devices({ gpu: "virgl" })[0]!(deviceContext());
+	await turns();
+	reqs.push(cmd(GPU_CMD.GET_CAPSET, 0, [2, 2]));
+	dev.notify(q);
+	await turns();
+	assert.deepEqual(answers, [GPU_RESP.ERR_UNSPEC]);
+	assert.equal(worker.devices({ gpu: "2d" })[0]!(deviceContext()).features() & 1n, 0n);
+	assert.deepEqual(worker.devices({ gpu: false }), []);
+	assert.deepEqual(worker.devices(undefined), []);
+});
+
+test("Gx: gpu alone is a 2D device that needs a display; a display size change raises its config interrupt once read", () => {
+	const gx = new Gx({ gpu: true }, { vsock: false, restoring: false, log: () => {} });
+	assert.equal(gx.needsDisplay, true);
+	assert.deepEqual(gx.workerSpec, { gpu: "2d" });
+	const c = deviceContext(), { q, reqs, answers } = fakeQueue();
+	const dev = gx.devices[0]!(c);
+	assert.equal(dev.displayChanged(), false);
+	reqs.push(cmd(GPU_CMD.GET_DISPLAY_INFO, 0));
+	dev.notify(q);
+	assert.deepEqual(answers, [GPU_RESP.OK_DISPLAY_INFO]);
+	assert.equal(dev.displayChanged(), false);
+	c.display.wantedSize = () => ({ width: 1024, height: 768 });
+	assert.equal(dev.displayChanged(), true);
+	assert.equal(dev.displayChanged(true), true);
+	assert.equal(c.raised, 2);
+	assert.equal(gx.frame(), undefined);
+	const none = new Gx({}, { vsock: true, restoring: false, log: () => {} });
+	assert.deepEqual([none.needsDisplay, none.devices.length, none.wantsCameraFrames, none.workerSpec], [false, 0, false, { gpu: false }]);
+	none.start({ run: () => Promise.reject(new Error("no")) });
+	assert.deepEqual([none.gl, none.vk, none.va], [undefined, undefined, undefined]);
+	none.shutdown();
+});
+
+test("GlHost starts the guest's forwarder through GxGuest.run, says when the guest has none, and a kernel that exited before start() leaves nothing listening", async () => {
+	const renderer: VtestRenderer = { init: async () => "fake", open() {}, feed() {}, close() {}, onreply() {}, onclose() {} };
+	const ports = new Set<number>();
+	const vsock = { listen: (port: number) => (ports.add(port), { close: () => void ports.delete(port) }) };
+	const argv: string[][] = [];
+	const cause = new Error("exec: No such file");
+	const gx = new Gx({ gl: { renderer } }, { vsock: true, restoring: false, log: () => {} });
+	gx.start({ vsock, run: async (a) => {
+		argv.push([...a]);
+		throw new GxNoProgramError(cause.message, { cause });
+	} });
+	await assert.rejects(gx.gl!.ready, (e: Error) => /the guest has no \/usr\/bin\/kwbox .*start a forwarder yourself/.test(e.message) && e.cause === cause);
+	assert.deepEqual(argv, [[...GL_FORWARDER, "bridge", "--link", `vsock:2:${GL_PORT}`, "--daemon"]]);
+	assert.deepEqual([...ports], [GL_PORT]);
+	gx.shutdown();
+	assert.deepEqual([...ports], []);
+
+	const late = new Gx({ gl: { renderer } }, { vsock: true, restoring: false, log: () => {} });
+	late.shutdown();
+	late.start({ vsock, run: () => Promise.reject(new Error("not reached")) });
+	await assert.rejects(late.gl!.ready, /the kernel exited/);
+	assert.deepEqual([...ports], []);
 });

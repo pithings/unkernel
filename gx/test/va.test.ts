@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Guest VA-API without a browser (va/PROTOCOL.md, .agents/va.md): VP9
 // header parsing on libvpx's own frame headers, frameToNv12's paths, and
-// VaHost (js/core/va.ts) on a fake vsock with a fake WebCodecs whose
+// VaHost (gx/js/va.ts) on a fake vsock with a fake WebCodecs whose
 // outputs carry the last byte of the chunk they came from (so replays and
 // reordering are visible), driven as the guest's driver drives it: the
 // hello, pictures ready by notice and read back on "get", hidden VP9
@@ -12,9 +12,15 @@
 // refusals. H.264 through the session, and decoders
 // that are not the modelled one: va-decoders.test.ts.
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { frameToNv12, nv12Layout, nv12ToBgrx, prepareVa, startVa, VA_PORT, vp9Frames, type VaGpu, type VaHost, type VideoFrameLike } from "../js/va.ts";
-import type { Vsock, VsockConnection } from "../../js/core/vsock.ts";
+import { VA_SIMD_WASM_B64, vaSimdAvailable } from "../js/va-simd.ts";
+import type { GxConnection, GxVsock } from "../js/host.ts";
 
 const hex = (s: string) => Uint8Array.from(s.match(/../g)!.map((x) => parseInt(x, 16)));
 
@@ -149,7 +155,30 @@ test("frameToNv12: a frame copyTo() refuses (format null) goes through a canvas;
 	}
 });
 
+const zig = process.env.ZIG ?? "zig";
+const zigVersion = spawnSync(zig, ["version"], { encoding: "utf8" });
+const noZig = zigVersion.status !== 0 ? `no ${zig} on PATH` :
+	!zigVersion.stdout.startsWith("0.16.") ? `zig ${zigVersion.stdout.trim()}, not 0.16` : false;
+
+test("embedded va-simd.wasm matches gx/js/va-simd.zig built with Zig 0.16", { skip: noZig }, () => {
+	const dir = mkdtempSync(join(tmpdir(), "va-simd-"));
+	try {
+		const out = join(dir, "va-simd.wasm");
+		execFileSync(zig, [
+			"build-exe", "gx/js/va-simd.zig", "-target", "wasm32-freestanding",
+			"-mcpu=generic+simd128", "-O", "ReleaseFast", "-fstrip", "--stack", "0", "-fno-entry",
+			"--export=interleave_uv", "--export=rgba_to_nv12_va", "--export=nv12_to_bgrx",
+			"--import-memory", "--initial-memory=131072", "--max-memory=131072",
+			"--global-base=16", `-femit-bin=${out}`,
+		], { cwd: fileURLToPath(new URL("../..", import.meta.url)) });
+		assert.equal(readFileSync(out).toString("base64"), VA_SIMD_WASM_B64);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("VA Wasm SIMD: frameToNv12 RGBA->NV12 and nv12ToBgrx match reference formulas across sizes and color spaces", async () => {
+	assert.equal(vaSimdAvailable(), true);
 	// frameToNv12 RGBA->NV12 (even and odd dimensions, BT.601 and BT.709)
 	// 15 wide: the plain loops; 643 wide: more rows than the module's memory takes at once
 	for (const [w, h] of [[64, 32], [67, 39], [15, 9], [643, 71]] as const) {
@@ -356,13 +385,13 @@ const VASliceData = 5, VASliceParameter = 4, VAPicture = 0;
 
 /** One guest stream on a fake vsock, speaking as kwva does: requests, pictures, notices. */
 function guest() {
-	let accept!: (c: VsockConnection) => void;
+	let accept!: (c: GxConnection) => void;
 	let port = 0;
-	const vsock = { listen(p: number, cb: (c: VsockConnection) => void) {
+	const vsock = { listen(p: number, cb: (c: GxConnection) => void) {
 		port = p;
 		accept = cb;
 		return { close() {} };
-	} } as unknown as Vsock;
+	} } as unknown as GxVsock;
 	const frames: { json: any; bin: Uint8Array }[] = [];
 	let waiting: (() => void) | undefined;
 	let toHost!: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
@@ -379,7 +408,7 @@ function guest() {
 			resets++;
 		},
 		close() {},
-	} as unknown as VsockConnection);
+	} as unknown as GxConnection);
 	let r = 0, pic = 0;
 	const raw = (bytes: Uint8Array) => toHost.enqueue(bytes as Uint8Array<ArrayBuffer>);
 	const send = (msg: object, bin: Uint8Array = new Uint8Array(0)) => {
@@ -428,7 +457,7 @@ async function withHost(opts: FakeOpts, fn: (g: ReturnType<typeof guest>, fake: 
 	const fake = fakeWebCodecs(opts);
 	Object.assign(glob, { VideoDecoder: fake.VideoDecoder, EncodedVideoChunk: fake.EncodedVideoChunk });
 	const logs: string[] = [];
-	const host = startVa(prepareVa(true, true, (m) => logs.push(m)), undefined as unknown as Vsock, () => {});
+	const host = startVa(prepareVa(true, true, (m) => logs.push(m)), undefined as unknown as GxVsock, () => {});
 	assert.equal(host, undefined, "no vsock: no host");
 	const g = guest();
 	const h = startVa(prepareVa(true, true, (m) => logs.push(m)), g.vsock, (m) => logs.push(m), gpu)!;

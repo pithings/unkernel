@@ -16,14 +16,12 @@ import { inlineShm, type Shm, type ShmClient, type ShmStats } from "./shm.ts";
 import { SerialHost, serialPorts, type Serial, type SerialOption, type SerialStats } from "./serial.ts";
 import { BluetoothHost, type Bluetooth, type BluetoothOption, type BluetoothStats } from "./bluetooth.ts";
 import { UsbHost, UsbWorkerSide, attachUsbBackends, usbPorts, type Usb, type UsbOption, type UsbStats } from "./usb.ts";
-import type { GpuBackend, VirtioGpuStats } from "./virtio-gpu.ts";
+import type { VirtioDeviceFactory } from "./virtio.ts";
 import { attachOn, connectOn, execOn, spawnOn, ttySessions, watchDefaultUser, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
 import { fetchOver } from "./http.ts";
 import { CommandTable, parseCommands, type CommandsOption, type HostCommand } from "./commands.ts";
 import { MountTable, parseMounts, snapshotMountMismatch, type FsSource, type Mount, type MountOptions, type MountsOption } from "./mounts.ts";
-import type { GlHost, GlModuleSource, GlOption } from "../../gx/js/gl.ts";
-import type { VkHost, VkOption, VkPlatform } from "../../gx/js/vk.ts";
-import type { VaHost, VaOption } from "../../gx/js/va.ts";
+import { GxHandle, type Gx, type GxAssets, type GxDeviceStats, type GxHosts, type GxOptions } from "./gx.ts";
 import { Kernel, bundledBoot, moduleIsMemory64, type ExitResult, type KernelStats, type MemoryStage, type NetDevice } from "./kernel.ts";
 import { BootError, kernelFetchOf, loadBytes, loadKernelModule, type BytesSource, type DownloadProgress, type FetchInit, type KernelSource } from "./load.ts";
 import { NetStack, type NetBackend, type NetStats, type NetTunnel } from "./net.ts";
@@ -51,7 +49,8 @@ export type BootProgress =
 	| { stage: "instantiate" }
 	| { stage: "start"; cmdline: string };
 
-export interface CreateKernelOptions {
+/** createKernel()'s options; the graphics ones (gpu, gl, vk, va) are GxOptions'. */
+export interface CreateKernelOptions extends GxOptions {
 	/**
 	 * Resume a snapshot (KernelInstance.snapshot()) instead of booting: the
 	 * same kernel build; initrd, cmdline, memoryMiB and codeCacheMiB are
@@ -317,21 +316,8 @@ export interface CreateKernelOptions {
 	 * where they can (WebUSB there), else on this thread.
 	 */
 	usb?: boolean | number | UsbOption;
-	/**
-	 * A virtio-gpu device (kwvirtio, virtio-gpu.ts): the guest gets
-	 * /dev/dri/card0 and renderD128 (driver virtio_gpu), and while a client
-	 * has a framebuffer on its scanout, frame() and `display` show that
-	 * instead of /dev/fb0's pixels. With `gl` too, where WebGL2 is (a
-	 * browser), the device has 3D: the guest's Mesa renders through its
-	 * virtio_gpu (virgl) driver on gl's renderer, and a GL client's scanout
-	 * is presented from its texture (`gl.gpu.drawFrame()`; gl-gpu.ts).
-	 * Otherwise it is 2D: KMS with dumb buffers. Implies `display` (whose
-	 * size the scanout offers) when that is not given. Default false: no
-	 * virtio device.
-	 */
-	gpu?: boolean;
-	/** @internal The virtio-gpu device's 3D side in the kernel's worker (worker-serve.ts); createKernel makes its own from `gl`. */
-	gpuBackend?: GpuBackend;
+	/** @internal The kernel's virtio devices in its worker (worker-serve.ts); createKernel makes its own from the graphics options. */
+	virtioDevices?: readonly VirtioDeviceFactory[];
 	/**
 	 * Host file systems to mount in the guest (mounts.ts): guest paths to a
 	 * file system (an Fs such as MemoryFs or nodeFs(), or a plain object
@@ -355,45 +341,6 @@ export interface CreateKernelOptions {
 	 * `restore`, the snapshot's links are replaced by these.
 	 */
 	commands?: CommandsOption;
-	/**
-	 * Guest GL (gl.ts, .agents/gl.md): the guest's Mesa renders through
-	 * virglrenderer compiled to wasm on one WebGL2 context of this thread
-	 * (an OffscreenCanvas; frames come back to the guest by readback). The
-	 * module (virgl.mjs and virgl.wasm next to the web entry) is fetched only
-	 * with `gl`, and only on the guest's first GL use (`gl.eager`: before the
-	 * boot); the host listens on vsock port 1019 and starts the guest's
-	 * forwarder (`kwbox vtest`) through kwtty, after which GL
-	 * programs run with GALLIUM_DRIVER=virpipe LIBGL_ALWAYS_SOFTWARE=1
-	 * (Debian: Mesa from apt). true, or options. Needs vsock and WebGL2:
-	 * where there is none (Node) it is ignored with a log line, unless
-	 * `renderer` gives one. With `gpu` the same renderer gives the virtio-gpu
-	 * device 3D (see gpu). Default false.
-	 */
-	gl?: GlOption;
-	/**
-	 * Guest Vulkan (vk.ts, vk/PROTOCOL.md): the guest's ICD
-	 * (/usr/lib/kw/libvulkan_kw.so, found by the Vulkan loader through
-	 * /usr/share/vulkan/icd.d/kw_icd.json) sends Vulkan over vsock port 1018
-	 * to a renderer on this thread's WebGPU device; SPIR-V is translated to
-	 * WGSL by kwvk-naga.wasm (next to the web entry). The device, the
-	 * renderer and the translator load only on the guest's first Vulkan
-	 * instance. true, or options. Needs vsock and WebGPU: where there is no
-	 * navigator.gpu (Node) it is ignored with a log line, unless `vk.device`
-	 * gives a device. Default false.
-	 */
-	vk?: VkOption;
-	/**
-	 * Guest VA-API (va.ts, va/PROTOCOL.md): the guest's libva driver
-	 * (kw_drv_video.so, which libva loads for the virtio-gpu device as
-	 * virtio_gpu_drv_video.so) sends each picture over vsock port 1024 to a
-	 * WebCodecs VideoDecoder on this thread and reads it back as NV12
-	 * (VP9 profile 0, H.264, AV1 Main and HEVC Main where WebCodecs decodes
-	 * them; decode only). Nothing is asked of WebCodecs before the
-	 * guest's first connection. true, or options. Needs vsock and
-	 * VideoDecoder: where there is none (Node) it is ignored with a log
-	 * line. Default false.
-	 */
-	va?: VaOption;
 	/** Initial console size (cols x rows); resize() changes it later. */
 	consoleSize?: { cols: number; rows: number };
 	/** Console output, from the first byte. */
@@ -490,7 +437,7 @@ export interface WorkerOption {
 	transferRestore?: boolean;
 }
 
-export interface InstanceStats extends KernelStats {
+export interface InstanceStats extends KernelStats, GxDeviceStats {
 	/** Milliseconds since kernel entry. */
 	uptimeMs: number;
 	/**
@@ -525,8 +472,6 @@ export interface InstanceStats extends KernelStats {
 	serial?: SerialStats;
 	bluetooth?: BluetoothStats;
 	usb?: UsbStats;
-	/** virtio-gpu (gpu option): commands, transfers, flushes. */
-	gpu?: VirtioGpuStats;
 }
 
 /** What the entry points supply. */
@@ -550,10 +495,8 @@ export interface Platform {
 	distroSpec?: (src: string | URL) => DiskSpec;
 	/** Start the profiler's time sampler thread (profile.ts); without it there are no time samples. */
 	spawnSampler?: (init: SamplerInit) => SamplerHandle;
-	/** The wasm GL renderer (virgl.mjs and its virgl.wasm, the `gl` option); without it `gl` needs a module or a renderer. */
-	glModule?: () => GlModuleSource;
-	/** The guest Vulkan renderer (the `vk` option): its modules and the translator's wasm (kwvk-naga.wasm); web entry only. */
-	vk?: () => VkPlatform;
+	/** The files of the graphics renderers (web entry only), loaded on the guest's first use of each. */
+	gx?: () => GxAssets;
 	/** The Tailscale client (`net.tailscale`), imported on demand (tailscale-load.ts); the entries have it, the kernel workers not (it runs on the owner). */
 	tailscale?: () => Promise<typeof import("./tailscale/client.ts")>;
 }
@@ -562,7 +505,7 @@ export interface Platform {
  * A running kernel, wherever it runs: KernelInstance (on this thread) and
  * WorkerKernel (in a worker) both have this surface.
  */
-export interface KernelHandle {
+export interface KernelHandle extends GxHosts {
 	/** The command line it booted with. */
 	readonly cmdline: string;
 	/** The distro image (the `distro` option) as the host read it, or undefined. */
@@ -601,7 +544,7 @@ export interface KernelHandle {
 	 * takes it at the next first open of /dev/fb0. The virtio-gpu device
 	 * (gpu option) offers it at once when it differs from the size the
 	 * guest's driver last read (fitted: 64 to 4095 a side, at most about
-	 * 3840x2400; virtio-gpu.ts fitGpuSize()): a display event, after which
+	 * 3840x2400; gx/js/virtio-gpu.ts fitGpuSize()): a display event, after which
 	 * the driver reads the display info and the EDID again and sends a
 	 * hotplug uevent. The guest decides whether to switch: a KMS client
 	 * that probes the connector finds the new preferred mode (X: `xrandr
@@ -725,12 +668,6 @@ export interface KernelHandle {
 	 * "messages" or "shared" (worker mode; see WorkerOption.shared).
 	 */
 	readonly transport: KernelTransport;
-	/** With the gl option, where it could start: the renderer's host side (ready, stats); it runs on this thread in both modes. */
-	readonly gl: GlHost | undefined;
-	/** With the vk option, where it could start: the Vulkan renderer's host side (status, stats); on this thread in both modes. */
-	readonly vk: VkHost | undefined;
-	/** With the va option, where it could start: the VA-API decoder's host side (status, stats); on this thread in both modes. */
-	readonly va: VaHost | undefined;
 	/** With `net.tailscale`: the guest's Tailscale node (status(), resolve(), logout()); on this thread in both modes, closed at exit. */
 	readonly tailscale: TailscaleClient | undefined;
 }
@@ -791,7 +728,7 @@ function isBackend(n: NetDevice | NetBackend): n is NetBackend {
 }
 
 /** A booted kernel: its console, its exit, and the low-level Kernel. */
-export class KernelInstance implements KernelHandle {
+export class KernelInstance extends GxHandle implements KernelHandle {
 	/** The low-level runtime object (imports, memory, IRQ bits). */
 	readonly kernel: Kernel;
 	readonly module: WebAssembly.Module;
@@ -819,13 +756,11 @@ export class KernelInstance implements KernelHandle {
 	usbWorker: UsbWorkerSide | undefined;
 	#mounts = new MountTable(undefined, () => {});
 	#commands = new CommandTable(undefined, () => {});
-	#gl: GlHost | undefined;
-	#vk: VkHost | undefined;
-	#va: VaHost | undefined;
 	#tailscale: TailscaleClient | undefined;
 
 	/** @internal Use createKernel(). */
 	constructor(kernel: Kernel, module: WebAssembly.Module, cmdline: string, net: NetDevice | undefined, compileMs: number) {
+		super();
 		this.kernel = kernel;
 		this.module = module;
 		this.cmdline = cmdline;
@@ -834,9 +769,7 @@ export class KernelInstance implements KernelHandle {
 		this.#out = new ConsoleOutput(() => !!kernel.result);
 		if (kernel.shm.enabled) this.#shm = inlineShm(kernel.shm);
 		this.exited = kernel.exited.then((res) => {
-			this.#gl?.shutdown();
-			this.#vk?.shutdown();
-			this.#va?.shutdown();
+			this.gx?.shutdown();
 			this.#commands.shutdown();
 			this.#mounts.shutdown();
 			this.#vsock?.shutdown();
@@ -890,17 +823,6 @@ export class KernelInstance implements KernelHandle {
 		this.#commands.addAll(list);
 	}
 
-	/** @internal createKernel's `gl`, once the kernel runs. */
-	attachGl(gl: GlHost | undefined): void {
-		this.#gl = gl;
-		if (gl && this.kernel.result) gl.shutdown();
-	}
-
-	/** With the gl option: the GL renderer's host side (gl.ts), or undefined. */
-	get gl(): GlHost | undefined {
-		return this.#gl;
-	}
-
 	/** @internal The node of `net.tailscale`, closed at exit. */
 	attachTailscale(ts: TailscaleClient | undefined): void {
 		this.#tailscale = ts;
@@ -910,28 +832,6 @@ export class KernelInstance implements KernelHandle {
 	/** With `net.tailscale`: the guest's Tailscale node, or undefined. */
 	get tailscale(): TailscaleClient | undefined {
 		return this.#tailscale;
-	}
-
-	/** @internal createKernel's `vk`, once the kernel runs. */
-	attachVk(vk: VkHost | undefined): void {
-		this.#vk = vk;
-		if (vk && this.kernel.result) vk.shutdown();
-	}
-
-	/** With the vk option: the Vulkan renderer's host side (vk.ts), or undefined. */
-	get vk(): VkHost | undefined {
-		return this.#vk;
-	}
-
-	/** @internal createKernel's `va`, once the kernel runs. */
-	attachVa(va: VaHost | undefined): void {
-		this.#va = va;
-		if (va && this.kernel.result) va.shutdown();
-	}
-
-	/** With the va option: the VA-API decoder's host side (va.ts), or undefined. */
-	get va(): VaHost | undefined {
-		return this.#va;
 	}
 
 	/** createKernel's `mounts` and `commands` first (see KernelHandle.spawn()). */
@@ -1165,7 +1065,7 @@ export class KernelInstance implements KernelHandle {
 			serial: this.#serial?.stats,
 			bluetooth: this.#bluetooth?.stats,
 			usb: this.#usb?.stats,
-			gpu: k.gpu ? { ...k.gpu.stats } : undefined,
+			...(k.virtio.deviceStats() as GxDeviceStats),
 		};
 	}
 
@@ -1218,7 +1118,7 @@ export class KernelInstance implements KernelHandle {
 		const k = this.kernel;
 		if (k.result || !k.display.enabled) return;
 		if (size) k.display.setSize({ width: size.width, height: size.height, dpi: size.dpi });
-		k.gpu?.displayChanged();
+		k.virtio.displayChanged();
 	}
 
 	/**
@@ -1237,8 +1137,9 @@ export class KernelInstance implements KernelHandle {
 	}
 
 	frame(out?: Uint8ClampedArray): DisplayFrame | null {
-		// A 3D resource on virtio-gpu's scanout: read back from the renderer.
-		if (this.#gl?.gpu?.scanout) return this.#gl.gpu.frame(out);
+		// A picture only the graphics renderer has: read back from there.
+		const rendered = this.gx?.frame(out);
+		if (rendered !== undefined) return rendered;
 		return this.kernel.display.enabled ? this.kernel.display.readRGBA(out) : null;
 	}
 
@@ -1298,8 +1199,8 @@ export function prepareKernelBoot<T extends CreateKernelOptions>(opts: T): BootC
 
 /** Inside the kernel worker, renderers and the vsock services are on its owner. */
 export async function bootWorkerKernel(
-	platform: Omit<Platform, "spawnWorker" | "glModule" | "vk">,
-	options: Omit<CreateKernelOptions, "gl" | "vk" | "va" | "mounts" | "commands">,
+	platform: Omit<Platform, "spawnWorker" | "gx">,
+	options: Omit<CreateKernelOptions, keyof GxOptions | "mounts" | "commands">,
 ): Promise<KernelInstance> {
 	const { options: opts, ...context } = prepareKernelBoot(options);
 	await prepareCamera(opts.camera, context.log);
@@ -1308,7 +1209,7 @@ export async function bootWorkerKernel(
 
 interface InlineGraphics {
 	cameraStore?: CameraFrameStore;
-	createGpuBackend?: () => GpuBackend;
+	gx: Gx;
 	attach(instance: KernelInstance): void;
 }
 
@@ -1407,15 +1308,14 @@ export async function bootLocalKernel(
 			profile: opts.profile === true ? {} : opts.profile || undefined,
 			spawnSampler: platform.spawnSampler,
 			restore: opts.restore,
-			display: opts.display ?? (opts.gpu ? true : undefined),
+			display: opts.display,
 			onDisplay: opts.onDisplay,
 			onInput: opts.onInput,
 			sound: opts.sound,
 			soundIn: opts.soundIn,
 			camera: opts.camera,
 			cameraStore: graphics?.cameraStore,
-			gpu: !!opts.gpu,
-			gpuBackend: opts.gpuBackend ?? graphics?.createGpuBackend?.(),
+			virtioDevices: opts.virtioDevices ?? graphics?.gx.devices,
 			vsock: !!vopt,
 			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
 			onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
@@ -1445,6 +1345,7 @@ export async function bootLocalKernel(
 		void tailscale?.close();
 		throw e;
 	}
+	instance.attachGx(graphics?.gx);
 	instance.attachTailscale(tailscale);
 	if (vsock) instance.attachVsock(vsock);
 	if (vsock && distro) watchDefaultUser(vsock, log);
@@ -1495,8 +1396,8 @@ export async function bootLocalKernel(
 		instance.stop({ code: 130, reason: "aborted" });
 		throw new BootError("boot", "aborted", { cause: signal.reason });
 	}
-	// A restored guest's virtio-gpu driver read a display size this host does not know: offer the current one.
-	if (opts.restore) kernel.gpu?.displayChanged(true);
+	// A restored guest's display driver read a size this host does not know: offer the current one.
+	if (opts.restore) kernel.virtio.displayChanged(true);
 	instance.startMounts(rest);
 	instance.startCommands(commands);
 	// The tailnet address in the guest (tailscale0), unless net.tailscale.guestAddress is false or there is no kwtty to set it up.

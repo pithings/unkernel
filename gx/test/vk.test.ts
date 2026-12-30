@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Guest Vulkan without a browser (vk/PROTOCOL.md, .agents/vk.md): VkHost
-// (js/core/vk.ts) on a fake vsock with a fake renderer module and device:
+// (gx/js/vk.ts) on a fake vsock with a fake renderer module and device:
 // nothing loads before the first connection, each connection gets its own
 // renderer connection, bytes go both ways, a close reaches the renderer; and
-// the vsock ports the host listens on do not collide; the SPIR-V translator (js/core/vk-shader.ts) on test/vk/guest/double.comp
+// the vsock ports the host listens on do not collide; the SPIR-V translator (gx/js/vk-shader.ts) on test/vk/guest/double.comp
 // when $KW_BUILD/vk/kwvk-naga.wasm exists (vk/build.sh naga).
 //
 //   node --test test/vk.test.ts
@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Conn, frame, readTexture, type VkRenderer } from "../js/vk-host.ts";
 import { loadVkShader } from "../js/vk-shader.ts";
 import { prepareVk, startVk, VK_PORT, type VkGpuDevice, type VkModules } from "../js/vk.ts";
-import type { Vsock, VsockConnection } from "../../js/core/vsock.ts";
+import type { GxConnection, GxVsock } from "../js/host.ts";
 import { P9_PORT } from "../../js/core/9p.ts";
 import { CMD_PORT } from "../../js/core/commands.ts";
 import { GL_PORT } from "../js/gl.ts";
@@ -41,13 +41,13 @@ function fakeConn() {
 		reset: () => void (resetCalled = true),
 		closed: new Promise<"closed" | "reset">(() => {}),
 	};
-	return { conn: conn as unknown as VsockConnection, push: (b: Uint8Array) => ctl.enqueue(b), end: () => ctl.close(), sent, wasReset: () => resetCalled };
+	return { conn: conn as unknown as GxConnection, push: (b: Uint8Array) => ctl.enqueue(b), end: () => ctl.close(), sent, wasReset: () => resetCalled };
 }
 
 test("VkHost: lazy load, one renderer connection per stream, bytes both ways", async () => {
-	let onConn: ((c: VsockConnection) => void) | undefined;
+	let onConn: ((c: GxConnection) => void) | undefined;
 	let port = 0;
-	const vsock = { listen: (p: number, h: (c: VsockConnection) => void) => ((port = p), (onConn = h), { close() {} }) } as unknown as Vsock;
+	const vsock = { listen: (p: number, h: (c: GxConnection) => void) => ((port = p), (onConn = h), { close() {} }) } as unknown as GxVsock;
 	let loads = 0;
 	const fed: string[] = [];
 	let closes = 0;
@@ -100,8 +100,8 @@ test("VkHost: lazy load, one renderer connection per stream, bytes both ways", a
 });
 
 test("VkHost: a stream the renderer ends is closed after its last frame (the reason) is written", async () => {
-	let onConn: ((c: VsockConnection) => void) | undefined;
-	const vsock = { listen: (_p: number, h: (c: VsockConnection) => void) => ((onConn = h), { close() {} }) } as unknown as Vsock;
+	let onConn: ((c: GxConnection) => void) | undefined;
+	const vsock = { listen: (_p: number, h: (c: GxConnection) => void) => ((onConn = h), { close() {} }) } as unknown as GxVsock;
 	class FakeRenderer {
 		connect(send: (b: Uint8Array) => void, close?: () => void) {
 			return {
@@ -131,8 +131,8 @@ test("VkHost: a stream the renderer ends is closed after its last frame (the rea
 });
 
 test("VkHost: a lost device cuts its programs off, the next one gets a new device and renderer", async () => {
-	let onConn: ((c: VsockConnection) => void) | undefined;
-	const vsock = { listen: (_p: number, h: (c: VsockConnection) => void) => ((onConn = h), { close() {} }) } as unknown as Vsock;
+	let onConn: ((c: GxConnection) => void) | undefined;
+	const vsock = { listen: (_p: number, h: (c: GxConnection) => void) => ((onConn = h), { close() {} }) } as unknown as GxVsock;
 	const renderers: { onLost: (i: object) => void; closers: (() => void)[] }[] = [];
 	class FakeRenderer {
 		onLost: (i: object) => void;

@@ -31,15 +31,14 @@
 // VideoDecoder (Node) `va` is ignored with a log line. State is not in
 // snapshots: a restore drops the connections.
 
-import { interleaveUvSimd, nv12ToBgrxSimd, rgbaToNv12VaSimd } from "../../js/core/camera-simd.ts";
+import { interleaveUvSimd, nv12ToBgrxSimd, rgbaToNv12VaSimd } from "./va-simd.ts";
 import { av1Adapter } from "./va-av1.ts";
 import { encodeStats, ENCODERS, encWebCodecs, probeEncoders, VaEncoders, type EncSource, type EncSupport, type VaEncodeContextStats, type VaEncodeStats } from "./va-enc.ts";
 import type { CodecAdapter, CodecChunk, CodecConfig, CodecMode, VaBuffer, VaPicture } from "./va-codec.ts";
 import { h264Adapter } from "./va-h264.ts";
 import { hevcAdapter } from "./va-hevc.ts";
 import { vp9Adapter } from "./va-vp9.ts";
-import type { Vsock, VsockConnection, VsockListener } from "../../js/core/vsock.ts";
-import type { CameraFrameStore, CameraStoreStats } from "../../js/core/camera.ts";
+import type { GxCameraFrames, GxCameraStats, GxConnection, GxListener, GxVsock } from "./host.ts";
 
 /** The vsock port the host's decoder listens on (the guest's driver connects to CID 2 there). */
 export const VA_PORT = 1024;
@@ -245,8 +244,8 @@ export interface VaStats {
 	contexts: VaContextStats[];
 	/** Encoding (va-enc.ts): pictures, chunks, where their pixels came from, recoveries; its contexts in `list`. */
 	encode: VaEncodeStats;
-	/** With a camera: the frames kept for encodes of camera buffers (camera.ts CameraFrameStore: ids made, kept, taken, missed). */
-	camera?: CameraStoreStats;
+	/** With a camera: the frames kept for encodes of camera buffers (GxCameraFrames: ids made, kept, taken, missed). */
+	camera?: GxCameraStats;
 }
 
 /** @internal VaHost.inject's test hooks. */
@@ -333,7 +332,7 @@ export function prepareVa(opt: VaOption | undefined, vsock: boolean, log: (msg: 
 }
 
 /** @internal createKernel's `va` once the kernel runs: a VaHost, or undefined. `gpu`: virtio-gpu 3D's renderer side, for zero-copy output. */
-export function startVa(prep: VaPrep | undefined, vsock: Vsock | undefined, log: (msg: string) => void, gpu?: VaGpu, camera?: CameraFrameStore): VaHost | undefined {
+export function startVa(prep: VaPrep | undefined, vsock: GxVsock | undefined, log: (msg: string) => void, gpu?: VaGpu, camera?: GxCameraFrames): VaHost | undefined {
 	if (!prep || !vsock) return undefined;
 	return new VaHost(vsock, prep.opts, log, gpu, camera);
 }
@@ -686,8 +685,8 @@ export interface VaShared {
 	/** encode contexts open, and the last few destroyed */
 	encOpen: Set<VaEncodeContextStats>;
 	encClosed: VaEncodeContextStats[];
-	/** the camera's frames by id (camera.ts), for encodes of camera buffers, or none */
-	camera?: CameraFrameStore;
+	/** the camera's frames by id (host.ts), for encodes of camera buffers, or none */
+	camera?: GxCameraFrames;
 }
 
 /**
@@ -2197,8 +2196,8 @@ export class VaHost {
 	readonly ready: Promise<string>;
 	#opts: VaOptions;
 	#log: (msg: string) => void;
-	#listener: VsockListener | undefined;
-	#conns = new Set<VsockConnection>();
+	#listener: GxListener | undefined;
+	#conns = new Set<GxConnection>();
 	#sessions = new Set<VaSession>();
 	#status: VaStatus = { state: "idle", profiles: [], hardware: null, support: {}, broken: [], encode: [], encodeModes: {}, error: null };
 	#probe: Promise<VaStatus> | undefined;
@@ -2222,7 +2221,7 @@ export class VaHost {
 	#down = false;
 
 	/** @internal Use createKernel({ va }). */
-	constructor(vsock: Vsock, opts: VaOptions, log: (msg: string) => void, gpu?: VaGpu, camera?: CameraFrameStore) {
+	constructor(vsock: GxVsock, opts: VaOptions, log: (msg: string) => void, gpu?: VaGpu, camera?: GxCameraFrames) {
 		this.#opts = opts;
 		this.#log = log;
 		this.#shared.gpu = gpu;
@@ -2330,7 +2329,7 @@ export class VaHost {
 		return this.#probe;
 	}
 
-	#serve(conn: VsockConnection): void {
+	#serve(conn: GxConnection): void {
 		const wc = webCodecs();
 		if (this.#down || !wc) {
 			conn.reset();

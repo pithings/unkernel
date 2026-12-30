@@ -47,7 +47,7 @@ import { ShmShareServer, type ShmInfo } from "./shm.ts";
 import { serialTransfer, type SerialDown } from "./serial.ts";
 import { btTransfer, type BtDown } from "./bluetooth.ts";
 import { usbTransfer, type UsbBackend, type UsbDeviceKey } from "./usb.ts";
-import { VirglGpuBackend, type GpuInit, type GpuLink, type GpuReply, type GpuRequest } from "../../gx/js/gl-gpu.ts";
+import { GxWorker } from "./gx.ts";
 import { SnapshotCommitError, awakeTimeout, receivedSnapshot, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotHoldDecision, type SnapshotOptions } from "./snapshot.ts";
 import { type FromWorker, type ToWorker, type WorkerBootSpec, type WorkerExit, type WorkerPort } from "./worker-protocol.ts";
 
@@ -239,27 +239,8 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 	const abort = new AbortController();
 	const post = (msg: FromWorker, transfer?: ArrayBuffer[]) => port.post(msg, transfer);
 
-	// virtio-gpu 3D: the renderer runs on the owner (gl-gpu.ts); commands go
-	// there as "gpu" messages (posted from inside the notify import), the
-	// guest's first 3D use asks it to load with "gpu-start", its capsets come
-	// in "gpu-init" once it is up and answers in "gpu-reply".
-	let gpuInitDone!: (init: GpuInit) => void, gpuInitFail!: (e: Error) => void;
-	const gpuInit = new Promise<GpuInit>((res, rej) => ((gpuInitDone = res), (gpuInitFail = rej)));
-	gpuInit.catch(() => {});
-	const gpuReplies = new Map<number, (r: GpuReply) => void>();
-	let gpuRid = 0;
-	const gpuTransfer = (req: GpuRequest) => (req.data ? [req.data.buffer as ArrayBuffer] : undefined);
-	const gpuLink: GpuLink = {
-		init: gpuInit,
-		call: (req) => new Promise<GpuReply>((resolve) => {
-			const rid = ++gpuRid;
-			gpuReplies.set(rid, resolve);
-			post({ t: "gpu", req, rid }, gpuTransfer(req));
-		}),
-		post: (req) => post({ t: "gpu", req }, gpuTransfer(req)),
-		start: () => post({ t: "gpu-start" }),
-		reset: () => post({ t: "gpu-reset" }),
-	};
+	// Graphics: its devices run here, next to the kernel, its renderers on the owner.
+	const gx = new GxWorker({ post: (data, transfer) => post({ t: "gx", data }, transfer) });
 
 	// Console output in one message per burst (the kernel writes in small pieces).
 	let pending: Uint8Array[] = [];
@@ -482,8 +463,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				serial: spec.serial ? { ports: spec.serial, raw: { send: onSerial } } : false,
 				bluetooth: spec.bluetooth ? { raw: { send: onBt } } : false,
 				usb: spec.usb ? { ports: spec.usb, bridge: { post: (m) => post({ t: "usb", m }, usbTransfer(m)), openLocal: options.openUsb } } : false,
-				gpu: !!spec.gpu,
-				gpuBackend: spec.gpu === "virgl" ? new VirglGpuBackend(gpuLink, (msg) => post({ t: "log", msg })) : undefined,
+				virtioDevices: gx.devices(spec.gx),
 				onOutput,
 				log: (msg) => post({ t: "log", msg }),
 				onProgress: (p) => post({ t: "progress", p }),
@@ -598,16 +578,9 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		case "input":
 			instance?.write(msg.data);
 			break;
-		case "gpu-init":
-			if (msg.init) gpuInitDone(msg.init);
-			else gpuInitFail(new Error(msg.error ?? "no renderer"));
+		case "gx":
+			gx.receive(msg.data);
 			break;
-		case "gpu-reply": {
-			const done = gpuReplies.get(msg.rid);
-			gpuReplies.delete(msg.rid);
-			done?.(msg.reply);
-			break;
-		}
 		case "resize":
 			instance?.resize(msg.cols, msg.rows);
 			break;
@@ -719,7 +692,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			// The kernel's display may have booted with `true`: from now on it asks for this size.
 			if (instance && !instance.kernel.result) {
 				instance.kernel.display.setSize(() => displaySize as DisplaySize);
-				if (msg.hotplug) instance.kernel.gpu?.displayChanged();
+				if (msg.hotplug) instance.kernel.virtio.displayChanged();
 			}
 			break;
 		case "frame-want":

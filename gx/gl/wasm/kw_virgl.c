@@ -681,7 +681,7 @@ EMSCRIPTEN_KEEPALIVE int kw_virgl_state(int id)
 // The second user of the renderer, next to the vtest clients: the control
 // commands of a virtio-gpu device, mapped to virglrenderer's API as QEMU's
 // hw/display/virtio-gpu-virgl.c maps them. The device model (the SDK's
-// js/core/virtio-gpu.ts and gx/js/gl-gpu.ts) runs elsewhere, with the guest's
+// gx/js/virtio-gpu.ts and gx/js/gl-gpu.ts) runs elsewhere, with the guest's
 // memory; what it hands over here:
 //
 // - commands as copies, header first (struct virtio_gpu_ctrl_hdr);

@@ -22,7 +22,6 @@ import type { ShmCall, ShmCallResult, ShmInfo, ShmPlace } from "./shm.ts";
 import type { SerialDown, SerialUp } from "./serial.ts";
 import type { BtDown, BtUp } from "./bluetooth.ts";
 import type { UsbFromWorker, UsbToWorker } from "./usb.ts";
-import type { GpuInit, GpuReply, GpuRequest } from "../../gx/js/gl-gpu.ts";
 import type { ExitKind } from "./kernel.ts";
 import type { FetchInit } from "./load.ts";
 import type { BootProgress, InstanceStats } from "./instance.ts";
@@ -115,14 +114,8 @@ export interface WorkerBootSpec {
 	 * both ways, usb.ts).
 	 */
 	usb?: number;
-	/**
-	 * virtio-gpu (gpu option): the device model runs in the worker, next to
-	 * the kernel; 2D frames come as the display's. "virgl": with 3D, whose
-	 * renderer is on the owner (gl-gpu.ts): the worker's VirglGpuBackend
-	 * sends "gpu-start" (the guest's first 3D use) and "gpu" requests, and
-	 * gets "gpu-init" (once the renderer is up) and "gpu-reply".
-	 */
-	gpu?: boolean | "virgl";
+	/** What graphics tells its half in the worker (gx.ts, Gx.workerSpec), unread here. */
+	gx?: unknown;
 	/**
 	 * The shared transport's control block (worker-shared.ts): console and
 	 * evdev input and frame requests go through it instead of "input",
@@ -184,7 +177,7 @@ export type ToWorker =
 	| { t: "disk"; id: number; index: number; op: "detach" | "export" }
 	/** Evdev calls, in order (EVDEV_OP triples). */
 	| { t: "evdev"; ops: number[] }
-	/** The display size wanted now (kwfb asks at the next first open); `hotplug`: virtio-gpu offers it (updateDisplaySize()). */
+	/** The display size wanted now (kwfb asks at the next first open); `hotplug`: the virtio-gpu device offers it (updateDisplaySize()). */
 	| { t: "display-size"; size: DisplaySize; hotplug?: boolean }
 	/**
 	 * A frame credit: send one "frame" (id = this id) once the picture may
@@ -219,10 +212,8 @@ export type ToWorker =
 	| { t: "bt"; ops: BtUp[] }
 	/** kwusb: the owner's UsbRemote to the worker's UsbHost, in order (data transferred). */
 	| { t: "usb"; m: UsbToWorker }
-	/** virtio-gpu 3D: the renderer's capsets and formats (or why there is none). */
-	| { t: "gpu-init"; init?: GpuInit; error?: string }
-	/** virtio-gpu 3D: the answer to a "gpu" request with that rid (a readback's bytes transferred). */
-	| { t: "gpu-reply"; rid: number; reply: GpuReply }
+	/** Graphics, the owner's half (Gx.connect()) to the worker's (GxWorker.receive()), in order; unread here. */
+	| { t: "gx"; data: unknown }
 	/**
 	 * Save the machine (KernelInstance.snapshot()); answered by
 	 * "snapshot-result" with the same id. With `commit` (SnapshotOptions)
@@ -290,12 +281,8 @@ export type FromWorker =
 	| { t: "tunnel"; packets: Uint8Array[] }
 	/** netTunnel: the guest set its network up again (a DHCP discover): the owner configures its tunnel address again. */
 	| { t: "tunnel-reset" }
-	/** virtio-gpu 3D: a command for the owner's renderer (data transferred), answered by "gpu-reply" when it has a rid. */
-	| { t: "gpu"; req: GpuRequest; rid?: number }
-	/** virtio-gpu 3D: the guest's first 3D use: load the renderer if it is not loaded or loading ("gpu-init" follows). */
-	| { t: "gpu-start" }
-	/** virtio-gpu 3D: the driver reset the device. */
-	| { t: "gpu-reset" }
+	/** Graphics, the worker's half (GxWorker) to the owner's (Gx.connect()), in order; unread here. */
+	| { t: "gx"; data: unknown }
 	/** The kernel's kwvsock started (VsockDevice onInit). */
 	| { t: "vsock-ready"; guestCid: number; rxMax: number }
 	/** kwserial, the kernel's requests (SerialDevice) to the owner's SerialHost.receive(), in order (write data transferred). */

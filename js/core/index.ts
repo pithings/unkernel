@@ -74,15 +74,13 @@ export type { FsTree, FsTreeFile, MemoryFsChange } from "./memfs.ts";
 export { MountError } from "./mounts.ts";
 export type { FsSource, Mount, MountErrorCode, MountOptions, MountSpec, MountStats, MountsOption } from "./mounts.ts";
 export { CMD_PORT, CommandError } from "./commands.ts";
-export { GL_FORWARDER, GL_PORT, GlHost } from "../../gx/js/gl.ts";
-export type { GlOption, GlOptions, GlRendererStatus, GlStats, VirglTotals } from "../../gx/js/gl.ts";
-export { VK_PORT, VkHost } from "../../gx/js/vk.ts";
-export type { VkExternalRef, VkGpuAdapter, VkGpuDevice, VkOption, VkOptions, VkRendererStatus, VkStats } from "../../gx/js/vk.ts";
-export { VA_PORT, VaHost } from "../../gx/js/va.ts";
-export type { VaContextStats, VaOption, VaOptions, VaStats, VaStatus } from "../../gx/js/va.ts";
-export { Deframer, MUX, StreamHost, frame } from "../../gx/js/gl-stream.ts";
-export type { StreamHostStats, VtestRenderer } from "../../gx/js/gl-stream.ts";
 export type { CommandErrorCode, CommandsOption, HostCommand, HostCommandContext, HostCommandResult } from "./commands.ts";
+// Guest graphics (gx.ts).
+export { Deframer, GL_FORWARDER, GL_PORT, GlHost, MUX, StreamHost, VA_PORT, VK_PORT, VaHost, VkHost, frame } from "../../gx/js/index.ts";
+export type {
+	GlOption, GlOptions, GlRendererStatus, GlStats, StreamHostStats, VaContextStats, VaOption, VaOptions, VaStats, VaStatus, VirglTotals,
+	VkExternalRef, VkGpuAdapter, VkGpuDevice, VkOption, VkOptions, VkRendererStatus, VkStats, VtestRenderer,
+} from "../../gx/js/index.ts";
 export { SHM_PAGE_SIZE, ShmClient, ShmDevice, ShmError, ShmInPlace, ShmShareServer, inlineShm } from "./shm.ts";
 export type { InlineShmFile, Shm, ShmBackend, ShmCall, ShmCallResult, ShmCloseReason, ShmDeviceOptions, ShmDeviceStats, ShmFile, ShmInfo, ShmLocal, ShmPlace, ShmStats } from "./shm.ts";
 export { FakeSerialBackend, IRQ_SERIAL, SERIAL_MAX_PORTS, SerialDevice, SerialHost, decodeSerialConfig, encodeSerialConfig } from "./serial.ts";

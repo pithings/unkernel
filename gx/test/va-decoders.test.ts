@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API's host (js/core/va.ts) against decoders that are not the one
+// Guest VA-API's host (gx/js/va.ts) against decoders that are not the one
 // its H.264 model describes (test/va-fake.ts): holding more pictures than
 // declared or up to the DPB, ignoring the declared reorder depth, dropping
 // late pictures or not, sorted timestamps, refusing Annex B or the VUI. Each

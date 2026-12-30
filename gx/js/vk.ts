@@ -20,7 +20,7 @@
 // state is not in snapshots: a restore drops the connections (the guest's
 // Vulkan programs see their link reset).
 
-import type { Vsock, VsockConnection, VsockListener } from "../../js/core/vsock.ts";
+import type { GxConnection, GxListener, GxVsock } from "./host.ts";
 
 /** The vsock port the host's renderer listens on (the guest's ICD connects to CID 2 there). */
 export const VK_PORT = 1018;
@@ -115,16 +115,24 @@ export interface VkExternalRef {
 	flags: number;
 }
 
-/** The renderer's modules (vk-host.ts, vk-shader.ts), as the entry that bundles them loads them. */
+/** The renderer's modules (vk-host.ts, vk-shader.ts). */
 export interface VkModules {
 	VkRenderer: unknown;
 	loadVkShader: (wasm: never) => Promise<unknown>;
 }
 
-/** @internal An entry's Vulkan renderer (Platform.vk): the translator's wasm and the modules, imported on first use. */
+/** The Vulkan renderer's files where the embedder has them (GxAssets.vk). */
 export interface VkPlatform {
+	/** The translator's wasm (kwvk-naga.wasm), fetched on first use. */
 	shaderWasm: URL;
-	load(): Promise<VkModules>;
+	/** The renderer's modules in place of gx's own (loadVkModules()), for tests. */
+	load?(): Promise<VkModules>;
+}
+
+/** The renderer's modules, imported on the guest's first Vulkan instance: a bundler makes them chunks of their own. */
+async function loadVkModules(): Promise<VkModules> {
+	const [host, shader] = await Promise.all([import("./vk-host.ts"), import("./vk-shader.ts")]);
+	return { VkRenderer: host.VkRenderer, loadVkShader: shader.loadVkShader as (wasm: never) => Promise<unknown> };
 }
 
 /** @internal What createKernel({ vk }) prepared before the boot. */
@@ -155,7 +163,7 @@ export function prepareVk(opt: VkOption | undefined, vsock: boolean, platform: V
 		log("[host] vk: this entry bundles no Vulkan renderer (the web entry does), so it is ignored");
 		return undefined;
 	}
-	return { opts, shaderWasm: opts.shaderWasm ?? platform.shaderWasm, load: () => platform.load() };
+	return { opts, shaderWasm: opts.shaderWasm ?? platform.shaderWasm, load: () => platform.load?.() ?? loadVkModules() };
 }
 
 /**
@@ -201,7 +209,7 @@ export async function probeCanvas(gpu: { requestAdapter(o?: object): Promise<VkG
 }
 
 /** @internal createKernel's `vk` once the kernel runs: a VkHost, or undefined. */
-export function startVk(prep: VkPrep | undefined, vsock: Vsock | undefined, log: (msg: string) => void): VkHost | undefined {
+export function startVk(prep: VkPrep | undefined, vsock: GxVsock | undefined, log: (msg: string) => void): VkHost | undefined {
 	if (!prep || !vsock) return undefined;
 	return new VkHost(vsock, prep, log);
 }
@@ -214,8 +222,8 @@ export class VkHost {
 	readonly loaded: Promise<string>;
 	#prep: VkPrep;
 	#log: (msg: string) => void;
-	#listener: VsockListener | undefined;
-	#conns = new Set<VsockConnection>();
+	#listener: GxListener | undefined;
+	#conns = new Set<GxConnection>();
 	#renderer: Promise<VkRendererLike> | undefined;
 	#current: VkRendererLike | undefined;
 	#device: VkGpuDevice | undefined;
@@ -226,7 +234,7 @@ export class VkHost {
 	#down = false;
 
 	/** @internal Use createKernel({ vk }). */
-	constructor(vsock: Vsock, prep: VkPrep, log: (msg: string) => void) {
+	constructor(vsock: GxVsock, prep: VkPrep, log: (msg: string) => void) {
 		this.#prep = prep;
 		this.#log = log;
 		this.loaded = new Promise<string>((res, rej) => ((this.#loadedResolve = res), (this.#loadedReject = rej)));
@@ -354,7 +362,7 @@ export class VkHost {
 		}
 	}
 
-	#serve(conn: VsockConnection): void {
+	#serve(conn: GxConnection): void {
 		if (this.#down) {
 			conn.reset();
 			return;

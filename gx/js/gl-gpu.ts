@@ -17,8 +17,7 @@
 //                    presents the scanout.
 //
 // Between them a GpuLink: direct calls inline (inlineGpuLink), messages in
-// worker mode (worker-serve.ts and worker-host.ts post "gpu" and
-// "gpu-reply").
+// worker mode (worker.ts).
 //
 // Memory: the guest's pages are in the kernel's memory, the renderer has
 // its own; nothing is shadowed. TRANSFER_TO_HOST_3D gathers exactly the
@@ -55,9 +54,8 @@
 // answered ERR_UNSPEC (the driver then caches a zeroed capset; gl.md, The
 // DRM path, for what Mesa makes of that).
 
-import { FORMATS, GPU_CMD, GPU_RESP, VIRTIO_GPU_F_VIRGL, type GpuBackend, type GpuBackendContext } from "../../js/core/virtio-gpu.ts";
-import type { VirtqBuffer } from "../../js/core/virtio.ts";
-import type { DisplayFrame } from "../../js/core/display.ts";
+import { FORMATS, GPU_CMD, GPU_RESP, VIRTIO_GPU_F_VIRGL, type GpuBackend, type GpuBackendContext } from "./virtio-gpu.ts";
+import type { GxFrame, GxVirtqBuffer } from "./host.ts";
 
 const HDR = 24;
 const FLAG_FENCE = 1;
@@ -126,7 +124,7 @@ interface Resource3d {
 	width: number;
 	height: number;
 	/** The guest pages behind it (ATTACH_BACKING), with each entry's start offset. */
-	backing: VirtqBuffer[] | null;
+	backing: GxVirtqBuffer[] | null;
 	starts: number[];
 }
 
@@ -342,7 +340,7 @@ export class VirglGpuBackend implements GpuBackend {
 				const n = dv.getUint32(HDR + 4, true);
 				need(8 + 16 * n);
 				const size = ctx.memory().buffer.byteLength;
-				const backing: VirtqBuffer[] = [], starts: number[] = [];
+				const backing: GxVirtqBuffer[] = [], starts: number[] = [];
 				let total = 0;
 				for (let i = 0; i < n; i++) {
 					const at = HDR + 8 + 16 * i;
@@ -793,7 +791,7 @@ export class GpuRenderer {
 				// caches that size, so a capset of another size or version cannot be given.
 				if (!cs || cs.version !== version || cs.data.length !== size)
 					throw new Error(`the renderer's capset ${id} is ${cs ? `version ${cs.version}, ${cs.data.length} bytes` : "missing"}, not version ${version}, ${size} bytes as offered ` +
-						"(VIRGL_CAPSETS in js/core/gl-gpu.ts and KW_VGPU_CAPSET* in gl/wasm/kw_virgl.h must match the module's virglrenderer)");
+						"(VIRGL_CAPSETS in gx/js/gl-gpu.ts and KW_VGPU_CAPSET* in gx/gl/wasm/kw_virgl.h must match the module's virglrenderer)");
 				capsets.push({ id, version, data: cs.data });
 			}
 			const formats = new Uint32Array(512);
@@ -904,7 +902,7 @@ export class GpuRenderer {
 	}
 
 	/** The scanout as RGBA, read back from the GPU (for screenshots, not every frame), or null. */
-	frame(out?: Uint8ClampedArray): DisplayFrame | null {
+	frame(out?: Uint8ClampedArray): GxFrame | null {
 		const s = this.#scanout, c = this.#core;
 		if (!s || !c) return null;
 		const info = c.gpu.info(s.resource);

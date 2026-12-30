@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API's HEVC (the CodecAdapter of js/core/va.ts for the VA profile
+// Guest VA-API's HEVC (the CodecAdapter of va.ts for the VA profile
 // "hevc.main": Main, 8-bit 4:2:0; .agents/va.md, HEVC). The WebCodecs leg
 // is unverified: no decoder here takes HEVC; the access units are checked
 // by decoding them natively (test/va/relay.mjs --dump).

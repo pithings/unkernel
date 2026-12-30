@@ -23,7 +23,7 @@
 // B-frames, no hidden frames) so apps stay on what can be honoured.
 
 import type { VaBuffer, VaPicture } from "./va-codec.ts";
-import type { CameraStoredFrame } from "../../js/core/camera.ts";
+import type { GxCameraFrame } from "./host.ts";
 
 /** VA buffer types (va.h VABufferType) of encoding. */
 export const VA_ENC_BUF = { coded: 21, sequence: 22, picture: 23, slice: 24, packedHeaderParameter: 25, packedHeaderData: 26, misc: 27 } as const;
@@ -348,7 +348,7 @@ export interface EncHost {
 	/** a decoded picture of this surface: `use` runs when it is done (synchronously then: its frame is open only during the call), null where there is none */
 	source(pic: number, surface: number, use: (s: EncSource | null) => void): void;
 	/** the camera frame `id` names, NV12 of that size (its VideoFrame, if any, valid during the call), or why not; absent: none kept here */
-	camera?: (id: unknown, width: number, height: number) => CameraStoredFrame | string;
+	camera?: (id: unknown, width: number, height: number) => GxCameraFrame | string;
 }
 
 /** The pixels a picture is encoded from. */

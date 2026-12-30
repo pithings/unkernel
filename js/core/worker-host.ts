@@ -30,10 +30,7 @@ import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, 
 import { fetchOver } from "./http.ts";
 import { CommandTable, type HostCommand, type parseCommands } from "./commands.ts";
 import { MountTable, type FsSource, type Mount, type MountOptions, type parseMounts } from "./mounts.ts";
-import type { GlHost } from "../../gx/js/gl.ts";
-import type { VkHost } from "../../gx/js/vk.ts";
-import type { VaHost } from "../../gx/js/va.ts";
-import type { GpuRenderer } from "../../gx/js/gl-gpu.ts";
+import { GxHandle, type Gx } from "./gx.ts";
 import { CameraBridge, FrameClient, RemoteEvdev, SoundBridge, SoundInBridge } from "./worker-devices.ts";
 import { SharedOwner, newSharedControl, sharedMemoryAvailable, type KernelTransport } from "./worker-shared.ts";
 import type { CreateKernelOptions, InstanceStats, KernelHandle, Platform, BootProgress, VsockOption } from "./instance.ts";
@@ -187,8 +184,8 @@ export interface WorkerKernelOptions {
 	console?: SharedArrayBuffer;
 	/** The sound ring (sound-ring.ts), also sent in the boot spec: read here or by sink.onRing. */
 	soundRing?: SharedArrayBuffer;
-	/** virtio-gpu 3D: the renderer side here (gl-gpu.ts), serving the worker's "gpu" requests. */
-	gpu?: GpuRenderer;
+	/** Graphics: the renderers here, serving the devices in the worker ("gx" messages). */
+	gx?: Gx;
 }
 
 /**
@@ -202,7 +199,7 @@ export interface WorkerKernelOptions {
  * state and return values are this thread's mirror, and a `display`
  * function is asked here, at boot, on resize() and on updateDisplaySize().
  */
-export class WorkerKernel implements KernelHandle {
+export class WorkerKernel extends GxHandle implements KernelHandle {
 	/** The command line it booted with. */
 	cmdline = "";
 	/** The distro image (the `distro` option) as the worker read it, or undefined. */
@@ -260,12 +257,10 @@ export class WorkerKernel implements KernelHandle {
 	#mountsLeft: ReturnType<typeof parseMounts> | undefined;
 	#mounts: MountTable;
 	#commands: CommandTable;
-	#gl: GlHost | undefined;
-	#vk: VkHost | undefined;
-	#va: VaHost | undefined;
+	/** Graphics' receiver of the worker's "gx" messages. */
+	#gxReceive: ((data: unknown) => void) | undefined;
 	#tailscale: TailscaleClient | undefined;
 	#tunnelOut: Uint8Array[] = [];
-	#gpu: GpuRenderer | undefined;
 	#shm: ShmClient | undefined;
 	#serial: SerialHost | undefined;
 	#bluetooth: BluetoothHost | undefined;
@@ -299,6 +294,7 @@ export class WorkerKernel implements KernelHandle {
 
 	/** @internal Use createKernel({ worker: true }). */
 	constructor(endpoint: WorkerEndpoint, opts: WorkerKernelOptions) {
+		super();
 		this.#endpoint = endpoint;
 		this.#onDiskError = opts.onDiskError;
 		this.#onOutput = opts.onOutput;
@@ -360,12 +356,8 @@ export class WorkerKernel implements KernelHandle {
 		}
 		this.#mounts = new MountTable(this.#vsock, opts.log);
 		this.#commands = new CommandTable(this.#vsock, opts.log);
-		if (opts.gpu) {
-			const gpu = opts.gpu;
-			this.#gpu = gpu;
-			gpu.init.then((init) => post({ t: "gpu-init", init }),
-				(e: unknown) => post({ t: "gpu-init", error: (e as Error)?.message ?? String(e) }));
-		}
+		this.attachGx(opts.gx);
+		this.#gxReceive = opts.gx?.connect({ post: (data, transfer) => post({ t: "gx", data }, transfer) });
 		if (opts.shm) {
 			// Reads in place where the worker shared the kernel's memory ("shm-share"); other
 			// reads through the shared transport's ring (served at the kernel's next clock read);
@@ -538,24 +530,8 @@ export class WorkerKernel implements KernelHandle {
 		case "usb":
 			this.#usb?.receive(m.m);
 			break;
-		case "gpu": {
-			const gpu = this.#gpu;
-			if (!gpu) break;
-			if (m.rid === undefined) {
-				gpu.post(m.req);
-				break;
-			}
-			const rid = m.rid;
-			void Promise.resolve(gpu.call(m.req)).then((reply) => {
-				if (!this.#result) this.#endpoint.post({ t: "gpu-reply", rid, reply }, reply.data ? [reply.data.buffer as ArrayBuffer] : undefined);
-			});
-			break;
-		}
-		case "gpu-start":
-			this.#gpu?.start();
-			break;
-		case "gpu-reset":
-			this.#gpu?.reset();
+		case "gx":
+			this.#gxReceive?.(m.data);
 			break;
 		case "shm-result": {
 			const c = this.#shmCalls.get(m.rid);
@@ -700,9 +676,7 @@ export class WorkerKernel implements KernelHandle {
 		this.#shared?.close(() => new ShmError("ECONNABORTED", "read: the kernel exited"));
 		this.#shmInPlace?.close();
 		this.#shmLocal = undefined;
-		this.#gl?.shutdown();
-		this.#vk?.shutdown();
-		this.#va?.shutdown();
+		this.gx?.shutdown();
 		void this.#tailscale?.close();
 		this.#commands.shutdown();
 		this.#mounts.shutdown();
@@ -791,7 +765,7 @@ export class WorkerKernel implements KernelHandle {
 	 * See KernelHandle.updateDisplaySize(): a `display` function is asked
 	 * here (inline the kernel calls it itself when it needs a size; the
 	 * worker cannot), and the size goes to the worker, which answers kwfb's
-	 * next first open with it and lets virtio-gpu offer it. resize() sends a
+	 * next first open with it and lets the virtio-gpu device offer it. resize() sends a
 	 * function's new size too, for kwfb only.
 	 */
 	updateDisplaySize(size?: DisplaySize): void {
@@ -838,8 +812,9 @@ export class WorkerKernel implements KernelHandle {
 	 * changed). Compare frameSeq to skip repainting an unchanged frame.
 	 */
 	frame(out?: Uint8ClampedArray): DisplayFrame | null {
-		// A 3D resource on virtio-gpu's scanout: read back from the renderer, which is here.
-		if (this.#gpu?.scanout) return this.#gpu.frame(out);
+		// A picture only the graphics renderer has: read back from there, on this thread.
+		const rendered = this.gx?.frame(out);
+		if (rendered !== undefined) return rendered;
 		return this.#frames?.frame(out) ?? null;
 	}
 
@@ -855,7 +830,8 @@ export class WorkerKernel implements KernelHandle {
 
 	/** A fresh frame: a round trip to the worker (with messages at most about 20 ms while the guest is busy; shared, about a millisecond). */
 	readFrame(out?: Uint8ClampedArray): Promise<DisplayFrame | null> {
-		if (this.#gpu?.scanout) return Promise.resolve(this.#gpu.frame(out));
+		const rendered = this.gx?.frame(out);
+		if (rendered !== undefined) return Promise.resolve(rendered);
 		return this.#frames?.read(out) ?? Promise.resolve(null);
 	}
 
@@ -954,39 +930,6 @@ export class WorkerKernel implements KernelHandle {
 	/** @internal createKernel's `commands`, once the kernel runs. */
 	startCommands(list: ReturnType<typeof parseCommands>): void {
 		this.#commands.addAll(list);
-	}
-
-	/** @internal createKernel's `gl`, once the kernel runs: served on this thread, as vsock is. */
-	attachGl(gl: GlHost | undefined): void {
-		this.#gl = gl;
-		if (gl && this.#result) gl.shutdown();
-	}
-
-	/** With the gl option: the GL renderer's host side (gl.ts), on this thread as inline. */
-	get gl(): GlHost | undefined {
-		return this.#gl;
-	}
-
-	/** @internal createKernel's `vk`, once the kernel runs: served on this thread, as vsock is. */
-	attachVk(vk: VkHost | undefined): void {
-		this.#vk = vk;
-		if (vk && this.#result) vk.shutdown();
-	}
-
-	/** With the vk option: the Vulkan renderer's host side (vk.ts), on this thread as inline. */
-	get vk(): VkHost | undefined {
-		return this.#vk;
-	}
-
-	/** @internal createKernel's `va`, once the kernel runs: served on this thread, as vsock is. */
-	attachVa(va: VaHost | undefined): void {
-		this.#va = va;
-		if (va && this.#result) va.shutdown();
-	}
-
-	/** With the va option: the VA-API decoder's host side (va.ts), on this thread as inline. */
-	get va(): VaHost | undefined {
-		return this.#va;
 	}
 
 	/**
@@ -1248,7 +1191,7 @@ export class WorkerKernel implements KernelHandle {
  * on 2026-11-14 (.agents/js.md, Worker mode), compiling here started the
  * kernel about 20 ms sooner on Node.
  */
-export async function createKernelInWorker(platform: Platform, opts: CreateKernelOptions & { compileInWorker?: boolean; shared?: boolean; transferRestore?: boolean }, progress: (p: BootProgress) => void, gpu?: GpuRenderer, mounts: ReturnType<typeof parseMounts> = [], cameraStore?: CameraFrameStore): Promise<WorkerKernel> {
+export async function createKernelInWorker(platform: Platform, opts: CreateKernelOptions & { compileInWorker?: boolean; shared?: boolean; transferRestore?: boolean }, progress: (p: BootProgress) => void, gx?: Gx, mounts: ReturnType<typeof parseMounts> = [], cameraStore?: CameraFrameStore): Promise<WorkerKernel> {
 	const { signal } = opts;
 	const src = opts.kernel ?? platform.defaultKernel();
 	const compileHere = !opts.compileInWorker && !(src instanceof WebAssembly.Module);
@@ -1272,8 +1215,8 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 	const endpoint = platform.spawnWorker!();
 	const vm = new WorkerKernel(endpoint, {
 		onOutput: opts.onOutput, onProgress: progress, log, onDiskError: opts.onDiskError,
-		display: opts.display ?? (opts.gpu ? true : undefined), onDisplay: opts.onDisplay, onInput: opts.onInput, sound: opts.sound, soundRing, soundIn: opts.soundIn, soundInRing, camera: opts.camera, cameraFrames, cameraStore, cameraChunks, vsock: opts.vsock ?? true, shm: opts.shm, serial: opts.serial, bluetooth: opts.bluetooth, usb: opts.usb, shared,
-		console: consoleRing, gpu,
+		display: opts.display, onDisplay: opts.onDisplay, onInput: opts.onInput, sound: opts.sound, soundRing, soundIn: opts.soundIn, soundInRing, camera: opts.camera, cameraFrames, cameraStore, cameraChunks, vsock: opts.vsock ?? true, shm: opts.shm, serial: opts.serial, bluetooth: opts.bluetooth, usb: opts.usb, shared,
+		console: consoleRing, gx,
 	});
 	// A snapshot's host file systems are served here again before the worker resumes the kernel.
 	let vsockKeep: string[] | undefined;
@@ -1344,7 +1287,7 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 			serial: serialPorts(opts.serial) || undefined,
 			bluetooth: !!opts.bluetooth || undefined,
 			usb: usbPorts(opts.usb) || undefined,
-			gpu: gpu ? "virgl" : !!opts.gpu,
+			gx: gx?.workerSpec,
 			shared,
 			console: consoleRing,
 			restore,

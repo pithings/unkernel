@@ -15,7 +15,7 @@
 // command line, initrd) are a WASI preview 1 subset (wasi.ts); task
 // switching, kwblk, kwnet, kwfb (display.ts), kwinput (input.ts), kwsnd
 // (sound.ts), kwcam (camera.ts), kwvsock (vsock.ts), kwshm (shm.ts), kwvirtio (virtio.ts: virtio-gpu,
-// virtio-gpu.ts), kwserial (serial.ts), kwbt (bluetooth.ts), kwusb (usb.ts), the console window size, the host stack
+// gx/js), kwserial (serial.ts), kwbt (bluetooth.ts), kwusb (usb.ts), the console window size, the host stack
 // trace and kwemu's JIT tier (kw_host_jit_*, jit.ts) are module "unkernel".
 // Every
 // import except the suspending ones (wasm_switch_to, poll_oneoff,
@@ -47,8 +47,7 @@ import { BluetoothDevice, IRQ_BT, type BtDown } from "./bluetooth.ts";
 import { IRQ_USB, UsbDevice } from "./usb.ts";
 import { HOLD_CLOCK_LAG_MS, SNAPSHOT_BUSY_RETRIES, SNAPSHOT_BUSY_RETRY_MS, SNAPSHOT_COMMIT_TIMEOUT_MS, SnapshotCommitError, awakeTimeout, copySnapshotMemory, restoreSnapshotMemory, snapshotCpuMismatch, snapshotDeviceMismatch, snapshotDiskMismatch, type DeviceSnapshots, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
 import { SMP_PATCH_SECTION } from "./kpatch.ts";
-import { VirtioHost } from "./virtio.ts";
-import { VirtioGpu, type GpuBackend } from "./virtio-gpu.ts";
+import { VirtioHost, type VirtioDeviceFactory, type VirtioDeviceModel } from "./virtio.ts";
 import { VsockDevice } from "./vsock.ts";
 import { STACK_DROPPED, WasiHost, dropStack, stackDropped } from "./wasi.ts";
 import { errorText } from "./output.ts";
@@ -210,14 +209,11 @@ export interface KernelConfig {
 	 */
 	shm?: boolean;
 	/**
-	 * Offer a virtio-gpu device (kwvirtio, virtio-gpu.ts): the guest's
-	 * /dev/dri/card0 (driver virtio_gpu, 2D KMS), whose scanout the display
-	 * shows instead of kwfb's pixels while one is set. Its size is the
-	 * display option's. Default false: no virtio device.
+	 * The devices of kwvirtio (virtio.ts), made with the kernel and added in
+	 * this order: createKernel's `gpu` gives the virtio-gpu device (gx.ts).
+	 * Default none: no virtio device.
 	 */
-	gpu?: boolean;
-	/** The device's 3D side (gl-gpu.ts VirglGpuBackend), with `gpu`; without one it is 2D. */
-	gpuBackend?: GpuBackend;
+	virtioDevices?: readonly VirtioDeviceFactory[];
 	/**
 	 * Offer kwserial (serial.ts): this many ports (1..4, /dev/ttyACM0..).
 	 * Default 0: wasm_driver_serial_init answers -ENODEV and the kernel
@@ -435,8 +431,6 @@ export class Kernel {
 	shm: ShmDevice;
 	/** kwvirtio's host side (virtio.ts): the transport and its queues. */
 	virtio: VirtioHost;
-	/** The virtio-gpu device model (gpu option), else undefined. */
-	gpu: VirtioGpu | undefined;
 	/** kwserial's kernel end (serial.ts): RX and TX in flight, levels and events; the ports are SerialHost's. */
 	serial: SerialDevice;
 	/** kwbt's kernel end (bluetooth.ts): packets in flight, the attached id, events; the controller is BluetoothHost's. */
@@ -597,11 +591,9 @@ export class Kernel {
 		this.serial = new SerialDevice({ ports: opts.serialPorts, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_SERIAL), send: opts.onSerial });
 		this.bluetooth = new BluetoothDevice({ enabled: opts.bluetooth, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_BT), send: opts.onBluetooth });
 		this.usb = new UsbDevice({ ports: opts.usbPorts, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_USB) });
-		if (opts.gpu) {
-			const gpu = new VirtioGpu({ memory: () => this.memory, display: this.display, backend: opts.gpuBackend, log: this.log });
-			this.virtio.add(gpu);
-			gpu.configNotifier = () => this.virtio.configChanged(gpu);
-			this.gpu = gpu;
+		for (const make of opts.virtioDevices ?? []) {
+			const model: VirtioDeviceModel = make({ memory: () => this.memory, display: this.display, configChanged: () => this.virtio.configChanged(model), log: this.log });
+			this.virtio.add(model);
 		}
 		void this.exited.then(() => {
 			this.vsock.close();
@@ -1132,9 +1124,14 @@ export class Kernel {
 		this.restoreDevices(s.devices ?? {});
 	}
 
-	/** Which devices this machine has, as a snapshot records them (DeviceSnapshots keys). */
+	/** The virtio-gpu device model (createKernel's gpu option), or undefined. */
+	get gpu(): VirtioDeviceModel | undefined {
+		return this.virtio.device("gpu");
+	}
+
+	/** Which devices this machine has, as a snapshot records them (DeviceSnapshots keys; "gpu": the virtio devices). */
 	devicesPresent(): Record<"display" | "sound" | "soundIn" | "camera" | "vsock" | "shm" | "network" | "gpu", boolean> {
-		return { display: this.display.enabled, sound: this.sound.enabled, soundIn: this.sound.captureEnabled, camera: this.camera.enabled, vsock: this.vsock.enabled, shm: this.shm.enabled, network: !!this.opts.net, gpu: !!this.gpu };
+		return { display: this.display.enabled, sound: this.sound.enabled, soundIn: this.sound.captureEnabled, camera: this.camera.enabled, vsock: this.vsock.enabled, shm: this.shm.enabled, network: !!this.opts.net, gpu: this.virtio.enabled };
 	}
 
 	/** The host side of each configured device, at the snapshot point (null: its driver had not started). */
@@ -1148,7 +1145,7 @@ export class Kernel {
 		if (this.vsock.enabled) d.vsock = this.vsock.probed ? this.vsock.saveState() : null;
 		if (this.shm.enabled) d.shm = this.shm.probed ? this.shm.saveState() : null;
 		if (this.opts.net) d.network = this.netMac ? { mac: [...this.netMac] } : null;
-		if (this.gpu) d.gpu = this.virtio.probed ? { transport: this.virtio.saveState() } : null;
+		if (this.virtio.enabled) d.gpu = this.virtio.probed ? { transport: this.virtio.saveState() } : null;
 		if (this.serial.enabled) d.serial = this.serial.probed ? this.serial.saveState() : null;
 		if (this.bluetooth.enabled) d.bluetooth = this.bluetooth.probed ? this.bluetooth.saveState() : null;
 		if (this.usb.enabled) d.usb = this.usb.probed ? this.usb.saveState() : null;
