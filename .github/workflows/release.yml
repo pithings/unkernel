@@ -4,8 +4,8 @@
 # Release: build everything from source (patched wasm-ld, the UP and SMP
 # kernels, the data disk template, the base bundle unkernel.wasm with its
 # SMP patch, the distro images alpine.erofs and debian.erofs and their
-# index distros.json), the guest GL renderer (gl/wasm, virgl.wasm) and
-# the guest Vulkan renderer's translator (vk/naga, kwvk-naga.wasm),
+# index distros.json), the guest GL renderer (gx/gl/wasm, virgl.wasm)
+# and the guest Vulkan renderer's translator (gx/vk/naga, kwvk-naga.wasm),
 # smoke-test it, build and pack the npm package (the base bundle, the
 # GL renderer and the translator, no distro image), and for a release publish it to npm
 # (trusted publishing, with provenance) and publish a GitHub release (a
@@ -216,7 +216,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/downloads
-          key: downloads-${{ hashFiles('kernel/tools/env.sh', 'kernel/build.sh', 'guest/**/pins.sh', 'gl/wasm/pins.sh', 'vk/pins.sh') }}
+          key: downloads-${{ hashFiles('kernel/tools/env.sh', 'kernel/build.sh', 'guest/**/pins.sh', 'gx/**/pins.sh') }}
           restore-keys: downloads-
 
       # Exact key only: build.sh never re-applies the series on an existing
@@ -326,22 +326,22 @@ jobs:
           '
 
       # The guest GL renderer the package carries (dist/virgl.mjs and
-      # virgl.wasm): emscripten and virglrenderer, both pinned (gl/wasm/pins.sh;
+      # virgl.wasm): emscripten and virglrenderer, both pinned (gx/gl/wasm/pins.sh;
       # emscripten goes into the downloads cache).
       - name: Build the GL renderer
         run: |
-          gl/wasm/build.sh
+          gx/gl/wasm/build.sh
           ls -l vendor/build/gl-wasm/virgl.mjs vendor/build/gl-wasm/virgl.wasm
 
       # The guest Vulkan renderer's SPIR-V to WGSL translator the package
       # carries (dist/kwvk-naga.wasm): naga for wasm32, its crates pinned by
-      # vk/naga/Cargo.lock (the runner's rustup). The base above carries the
-      # ICD (vk/build.sh icd: zig and the Vulkan headers pinned in vk/pins.sh,
-      # which go into the downloads cache).
+      # gx/vk/naga/Cargo.lock (the runner's rustup). The base above carries the
+      # ICD (gx/vk/icd/build.sh: zig and the Vulkan headers pinned in
+      # gx/vk/pins.sh, which go into the downloads cache).
       - name: Build the Vulkan translator
         run: |
           rustup target add wasm32-unknown-unknown
-          vk/build.sh naga
+          gx/vk/build.sh naga
           ls -l vendor/build/vk/kwvk-naga.wasm
 
       - name: Save downloads

@@ -28,12 +28,12 @@
 // steps: [{ name, cmd, timeout, shotAt, get: [GUEST PATH] }] }; each file of
 // `get` is written to --out as STEP.BASENAME, and the check ends when a step
 // is a minute over its time. --sound: a sound card whose output goes nowhere.
-// --tree: another worktree whose js/ and vendor/build to test (its ICDs and
+// --tree: another worktree whose js/, gx/js/ and vendor/build to test (its ICDs and
 // kernel, but this one's scripts and Wine disks). --port: of its HTTP server on 127.0.0.1 (default a free one). Writes a .log and a .png
 // (the X screen, every 20 s while it runs: the last) per step to --out (default
 // vendor/build/wine/browser). The disks are read over HTTP and never
 // written. --profile: host-profile.mjs, once the program of the first step
-// (of a steps file: the second) draws, to --out/profile.*. The ICDs of vendor/build/vk (vk/icd/build.sh, also x86_64 and
+// (of a steps file: the second) draws, to --out/profile.*. The ICDs of vendor/build/vk (gx/vk/icd/build.sh, also x86_64 and
 // i386) replace the image's. Exit 0 when every step's program passed.
 import { spawn } from "node:child_process";
 import { appendFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -178,7 +178,7 @@ const server = createServer(async (req, res) => {
 	if (p === "/js/kwvk-naga.wasm") return sendFile(req, res, join(build, "vk/kwvk-naga.wasm"), "application/wasm");
 	if (p === "/browser.html" || p === "/browser-page.js") return sendFile(req, res, join(here, p.slice(1)), p.endsWith(".js") ? "text/javascript" : "text/html");
 	const rel = normalize(p.slice(1)), file = join(root, rel);
-	if (rel.startsWith("js/") && !relative(root, file).startsWith("..") && existsSync(file) && statSync(file).isFile()) {
+	if (/^(gx\/)?js\//.test(rel) && !relative(root, file).startsWith("..") && existsSync(file) && statSync(file).isFile()) {
 		if (!file.endsWith(".ts")) return sendFile(req, res, file, file.endsWith(".wasm") ? "application/wasm" : "text/javascript");
 		res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store", ...isolated });
 		return res.end(stripTypeScriptTypes(readFileSync(file, "utf8"), { mode: "strip", sourceUrl: rel }));

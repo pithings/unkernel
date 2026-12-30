@@ -18,10 +18,9 @@
 #                           every distro has it (RAM-resident: keep it
 #                           small): usr/bin/kwbox (guest/src/kwbox.c: the
 #                           guest tools kwtty, kw9p, kwvsock, kwshm, kwwasi,
-#                           kwcmd, kwhotplug (guest/src/) and vtest-bridge
-#                           (gl/bridge/vtest-bridge.c, stream link only, the
-#                           guest GL forwarder that the SDK's `gl` option
-#                           starts) as one program), usr/sbin/kw-overlay,
+#                           kwcmd, kwhotplug (guest/src/) and the
+#                           graphics layer's, as one program),
+#                           usr/sbin/kw-overlay,
 #                           usr/lib/kw/ (rc, welcome, net, udhcpc, shutdown,
 #                           data-stop: the runtime a distro's init calls; shrc: the kw-*.sh profile files for
 #                           interactive shells that are not login shells;
@@ -29,20 +28,18 @@
 #                           shim and bin/: fx, claude, opencode, node,
 #                           npm, npx, bun, bunx, uv, uvx on first use;
 #                           bin/wland: Wayland apps in the page, through
-#                           the relay the Debian image carries;
-#                           libvulkan_kw.so: guest Vulkan's ICD, vk/icd,
-#                           with usr/share/vulkan/icd.d/kw_icd.json),
-#                           usr/lib/aarch64-linux-gnu/dri/kw_drv_video.so
-#                           (guest VA-API's driver, va/, linked as
-#                           virtio_gpu_drv_video.so),
-#                           etc/profile.d/{kw-path.sh,kw-term.sh,kw-gl.sh,kw-wayland.sh},
+#                           the relay the Debian image carries),
+#                           etc/profile.d/{kw-path.sh,kw-term.sh,kw-wayland.sh},
 #                           etc/chromium.d/kw-wayland,
 #                           usr/local/bin/Xwayland (the distro's, with a
 #                           pointer on its root window), the X.Org
 #                           fbdev/evdev config, usr/share/licenses/unkernel,
-#                           usr/lib/kw-base (the base's id), and an empty
-#                           /data mount point. Its scripts run the base's
-#                           busybox (#!/run/kw-lower/bin/busybox sh)
+#                           usr/lib/kw-base (the base's id), an empty
+#                           /data mount point, and the graphics layer's
+#                           files (gx/guest/build.sh lists them; KW_VK=0 and
+#                           KW_VA=0 leave its drivers out). Its scripts run
+#                           the base's busybox
+#                           (#!/run/kw-lower/bin/busybox sh)
 #   /etc, /usr              the base shell's inittab, profile and passwd,
 #                           and links into /kw/layer
 #
@@ -55,7 +52,7 @@
 set -euo pipefail
 
 . "$(dirname "$0")/../lib/env.sh"     # root, zig, dl, base_out, cc_guest, fetch_verified, need_zig
-. "$guest/lib/stage.sh"               # install_tree
+. "$guest/lib/stage.sh"               # install_tree, install_gx
 . "$guest/base/pins.sh"               # BUSYBOX_STATIC_*
 need_zig
 umask 022
@@ -114,10 +111,11 @@ layer="$stage/kw/layer"
 mkdir -p "$layer"/{data,etc/profile.d,usr/bin,usr/sbin,usr/lib/kw}
 # The guest tools as one program, usr/bin/kwbox (guest/src/kwbox.c: one
 # libc for all; `kwbox TOOL ARGS`), each tool's source an object with its
-# main renamed. vtest-bridge is the guest GL forwarder (.agents/gl.md):
-# vtest clients to the host's renderer over kwvsock. binfmt_misc cannot
-# pass a TOOL, so kwwasi has a link of its own (relative: the layer is at
-# / in a distro's root).
+# main renamed; the graphics layer's come as objects, with the header that
+# lists them ($out/gx/kwbox, gx/guest/build.sh). binfmt_misc cannot pass a
+# TOOL, so kwwasi has a link of its own (relative: the layer is at / in a
+# distro's root).
+install_gx layer "$out/gx" "$layer"
 tools=(kwvsock kwshm kwtty kw9p kwwasi kwcmd kwhotplug)
 obj="$out/kwbox-obj"
 objs=()
@@ -127,38 +125,11 @@ for t in "${tools[@]}"; do
 	"${cc_guest[@]}" -c "-Dmain=${t}_main" -o "$obj/$t.o" "$guest/src/$t.c"
 	objs+=("$obj/$t.o")
 done
-"${cc_guest[@]}" -c -DVTEST_BRIDGE_STREAM_ONLY -Dmain=vtest_bridge_main -o "$obj/vtest-bridge.o" "$root/gl/bridge/vtest-bridge.c"
-"${cc_guest[@]}" -o "$layer/usr/bin/kwbox" "$guest/src/kwbox.c" "${objs[@]}" "$obj/vtest-bridge.o"
+"${cc_guest[@]}" -include "$out/gx/kwbox/tools.h" -o "$layer/usr/bin/kwbox" "$guest/src/kwbox.c" "${objs[@]}" "$out/gx/kwbox"/*.o
 rm -rf "$obj"
 ln -s /kw/layer/usr/bin/kwbox "$stage/usr/bin/kwbox"   # for the base shell
 ln -s ../../bin/kwbox "$layer/usr/lib/kw/kwwasi"
 install_tree "$src/rootfs" "$layer"
-# Guest Vulkan's ICD (vk/icd/build.sh, .agents/vk.md): the Vulkan loader's
-# driver for the SDK's `vk` option, in the layer for the reason vtest-bridge
-# is (its link protocol belongs to the SDK). Its manifest is in the
-# loader's default search path, so a distro's loader (Debian: libvulkan1)
-# finds it with no environment variables. Needs the Vulkan headers on this
-# host; KW_VK=0 leaves it out.
-if [ "${KW_VK:-1}" != 0 ]; then
-	"$root/vk/icd/build.sh" guest >/dev/null
-	install -m 755 "$build/vk/libvulkan_kw.so" "$layer/usr/lib/kw/libvulkan_kw.so"
-	mkdir -p "$layer/usr/share/vulkan/icd.d"
-	install -m 644 "$build/vk/kw_icd.json" "$layer/usr/share/vulkan/icd.d/kw_icd.json"
-fi
-# Guest VA-API's driver (va/build.sh, .agents/va.md): libva's driver for the
-# SDK's `va` option, in the layer for the same reason. libva names the
-# driver after the DRM device's kernel driver (virtio_gpu), so the layer
-# links that name to it: Debian's libva2 loads it with no environment
-# variables (LIBVA_DRIVER_NAME=kw names it directly). The link shadows
-# mesa-va-drivers' file of that name, which the image does not carry; an
-# installed mesa-va-drivers replaces it. KW_VA=0 leaves it out.
-if [ "${KW_VA:-1}" != 0 ]; then
-	"$root/va/build.sh" guest >/dev/null
-	dri="$layer/usr/lib/aarch64-linux-gnu/dri"
-	mkdir -p "$dri"
-	install -m 755 "$build/va/kw_drv_video.so" "$dri/kw_drv_video.so"
-	ln -s kw_drv_video.so "$dri/virtio_gpu_drv_video.so"
-fi
 ln -s /kw/layer/usr/sbin/kw-overlay "$stage/usr/sbin/kw-overlay"
 ln -s /kw/layer/usr/lib/kw "$stage/usr/lib/kw"
 find "$stage" -type d -exec chmod go+rx {} +
