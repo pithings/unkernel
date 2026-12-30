@@ -3,7 +3,7 @@
 // Guest VA-API's HEVC (the CodecAdapter of va.ts for the VA profile
 // "hevc.main": Main, 8-bit 4:2:0; graphics/.agents/va.md, HEVC). The WebCodecs leg
 // is unverified: no decoder here takes HEVC; the access units are checked
-// by decoding them natively (graphics/test/va/relay.mjs --dump).
+// by decoding them natively (graphics/test/kwva/relay.mjs --dump).
 //
 // VA-API hands the driver VAPictureParameterBufferHEVC, VAIQMatrixBufferHEVC
 // and VASliceParameterBufferHEVC, and the slice NAL units; WebCodecs wants

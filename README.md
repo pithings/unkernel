@@ -930,7 +930,7 @@ Nothing loads before the guest's first Vulkan program (`vm.vk.status`).
 Vulkan 1.2 with Wayland, X11 and headless presentation (frames come back
 by readback); vkcube, vkmark, SDL's GPU API and GTK 4's Vulkan renderer run
 on it. Node has no WebGPU, so there `vk` is ignored with a log line.
-[graphics/vk/PROTOCOL.md](graphics/vk/PROTOCOL.md) has the design.
+[graphics/kwvk/PROTOCOL.md](graphics/kwvk/PROTOCOL.md) has the design.
 
 ### Video in the guest (browsers with WebCodecs)
 
@@ -948,7 +948,7 @@ one), and ffmpeg's `vp9_vaapi` encodes on a `VideoEncoder`. Pictures come
 back as NV12, or with `gl` as dmabufs filled on the GPU (mpv's
 `--hwdec=vaapi --vo=dmabuf-wayland`). `vm.va.status` lists what is offered.
 Node has no WebCodecs, so there `va` is ignored with a log line.
-[graphics/va/PROTOCOL.md](graphics/va/PROTOCOL.md) has the design.
+[graphics/kwva/PROTOCOL.md](graphics/kwva/PROTOCOL.md) has the design.
 
 ### Save and restore a machine
 

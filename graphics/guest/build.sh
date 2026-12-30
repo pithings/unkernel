@@ -12,14 +12,14 @@
 #     /etc/profile.d/kw-gl.sh, /etc/X11/kw-kms.conf   rootfs/ here (a mirror
 #                           tree, guest/README.md, Conventions)
 #     /usr/lib/kw/libvulkan_kw.so, /usr/share/vulkan/icd.d/kw_icd.json
-#                           guest Vulkan's ICD (graphics/vk/icd, graphics/.agents/vk.md):
+#                           guest Vulkan's ICD (graphics/kwvk/icd, graphics/.agents/vk.md):
 #                           the Vulkan loader's driver for the SDK's `vk`
 #                           option. Its manifest is in the loader's default
 #                           search path, so a distro's loader (Debian:
 #                           libvulkan1) finds it with no environment
 #                           variables
 #     /usr/lib/aarch64-linux-gnu/dri/kw_drv_video.so
-#                           guest VA-API's driver (graphics/va, graphics/.agents/va.md):
+#                           guest VA-API's driver (graphics/kwva, graphics/.agents/va.md):
 #                           libva's driver for the SDK's `va` option. libva
 #                           names the driver after the DRM device's kernel
 #                           driver (virtio_gpu), so virtio_gpu_drv_video.so
@@ -45,7 +45,7 @@
 # All of it is in the base, not in the distro images, because its link
 # protocols belong to the SDK shipped with the kernel. KW_VK=0 leaves
 # the ICDs out, KW_VA=0 the VA-API driver. The headers the drivers need are
-# pinned (graphics/vk/pins.sh, graphics/va/pins.sh).
+# pinned (graphics/kwvk/pins.sh, graphics/kwva/pins.sh).
 set -euo pipefail
 
 . "$(cd "$(dirname "$0")/../.." && pwd)/tools/env.sh"   # root, build, zig, cc_guest, need_zig
@@ -57,12 +57,12 @@ out="$(realpath -m "${1:-$build/graphics-guest}")"
 rm -rf "${out:?}/root" "${out:?}/kwbox"
 mkdir -p "$out/root"
 
-# install_icd MODE LIBDIR MANIFESTDIR: graphics/vk/icd/build.sh's MODE, its output
+# install_icd MODE LIBDIR MANIFESTDIR: graphics/kwvk/icd/build.sh's MODE, its output
 # in $build/vk/ (guest) or $build/vk/MODE/.
 install_icd() {
 	local from="$build/vk"
 	[ "$1" = guest ] || from="$from/$1"
-	"$gx/vk/icd/build.sh" "$1" >/dev/null
+	"$gx/kwvk/icd/build.sh" "$1" >/dev/null
 	install -D -m 755 "$from/libvulkan_kw.so" "$out/root$2/libvulkan_kw.so"
 	install -D -m 644 "$from/kw_icd.json" "$out/root$3/kw_icd.json"
 }
@@ -73,11 +73,11 @@ if [ "${KW_VK:-1}" != 0 ]; then
 	for a in x86_64 i386; do install_icd "$a" "/usr/lib/kw/$a" "/usr/lib/kw/$a"; done
 fi
 if [ "${KW_VA:-1}" != 0 ]; then
-	"$gx/va/build.sh" guest >/dev/null
+	"$gx/kwva/build.sh" guest >/dev/null
 	dri="$out/root/usr/lib/aarch64-linux-gnu/dri"
 	install -D -m 755 "$build/va/kw_drv_video.so" "$dri/kw_drv_video.so"
 	ln -s kw_drv_video.so "$dri/virtio_gpu_drv_video.so"
 fi
 mkdir -p "$out/kwbox"
 install -m 644 "$gx/guest/kwbox-tools.h" "$out/kwbox/tools.h"
-"${cc_guest[@]}" -c -DVTEST_BRIDGE_STREAM_ONLY -Dmain=vtest_bridge_main -o "$out/kwbox/vtest-bridge.o" "$gx/gl/bridge/vtest-bridge.c"
+"${cc_guest[@]}" -c -DVTEST_BRIDGE_STREAM_ONLY -Dmain=vtest_bridge_main -o "$out/kwbox/vtest-bridge.o" "$gx/virgl/bridge/vtest-bridge.c"

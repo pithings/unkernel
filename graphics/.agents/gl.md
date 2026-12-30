@@ -52,35 +52,35 @@ textures; GL 3.3 further lacks timer queries.
 
 | Path | What |
 | --- | --- |
-| `gl/patches/virglrenderer/` | the one series on virglrenderer 1.3.0 (tag commit ca50e00), both builds; see Patches |
-| `gl/wasm/` | the wasm module: `build.sh` (emscripten pinned in `pins.sh`; also the `native` build), `kw_virgl.c`/`.h` (C API, GL context hooks, vtest I/O, the virtio-gpu entry `kw_vgpu_*`), `kw_gl.js` (GL entry points made from WebGL2), `gl-missing.txt` (the stubs), `epoxy/` (libepoxy stand-in), `post.js` (`Module.virgl`, the page's renderer, `Module.virgl.gpu`); see WebGL2 |
-| `gl/wasm/test/check.mjs` | loads the module in headless Chromium: init on WebGL2, caps, busy waits (one answered ahead of its fence, one parked), two inline clients, `Module.virgl.Renderer`, `Module.virgl.gpu` (capset, the capsets' versions and sizes against the SDK's `VIRGL_CAPSETS`, a packed transfer each way, present, a fence) |
-| `gl/bridge/` | `vtest-bridge.c` (vtest socket to WebSocket or byte stream, fd termination) and the page that hosts a renderer: the wasm module or the relay to a native server; `../README.md` has the wire dialect and the renderer interface |
-| `test/gl/vtest-check.sh` | the check suite on this host; see Testing |
-| `test/gl/bridge-check.sh` | the same suite with every byte through the page in headless Chromium; `--wasm` against the wasm renderer |
-| `test/gl/kwgl-state.c` | the stale-state check run by `vtest-check.sh state` (surfaceless EGL clients taking turns) |
-| `test/gl/kwgl-ubo12.c` | `vtest-check.sh ubo12`: a GLES 3 context, twelve uniform blocks in each stage, each from its own buffer (patch 21) |
+| `virgl/patches/virglrenderer/` | the one series on virglrenderer 1.3.0 (tag commit ca50e00), both builds; see Patches |
+| `virgl/wasm/` | the wasm module: `build.sh` (emscripten pinned in `pins.sh`; also the `native` build), `kw_virgl.c`/`.h` (C API, GL context hooks, vtest I/O, the virtio-gpu entry `kw_vgpu_*`), `kw_gl.js` (GL entry points made from WebGL2), `gl-missing.txt` (the stubs), `epoxy/` (libepoxy stand-in), `post.js` (`Module.virgl`, the page's renderer, `Module.virgl.gpu`); see WebGL2 |
+| `virgl/wasm/test/check.mjs` | loads the module in headless Chromium: init on WebGL2, caps, busy waits (one answered ahead of its fence, one parked), two inline clients, `Module.virgl.Renderer`, `Module.virgl.gpu` (capset, the capsets' versions and sizes against the SDK's `VIRGL_CAPSETS`, a packed transfer each way, present, a fence) |
+| `virgl/bridge/` | `vtest-bridge.c` (vtest socket to WebSocket or byte stream, fd termination) and the page that hosts a renderer: the wasm module or the relay to a native server; `virgl/bridge/README.md` has the wire dialect and the renderer interface |
+| `test/virgl/vtest-check.sh` | the check suite on this host; see Testing |
+| `test/virgl/bridge-check.sh` | the same suite with every byte through the page in headless Chromium; `--wasm` against the wasm renderer |
+| `test/virgl/kwgl-state.c` | the stale-state check run by `vtest-check.sh state` (surfaceless EGL clients taking turns) |
+| `test/virgl/kwgl-ubo12.c` | `vtest-check.sh ubo12`: a GLES 3 context, twelve uniform blocks in each stage, each from its own buffer (patch 21) |
 | `js/gl.ts`, `gl-stream.ts` | the SDK's host side: `createKernel({ gl })`, `GlHost` (`vm.gl`), `StreamHost`; see unkernel |
 | `js/gl-gpu.ts` | virtio-gpu 3D: `VirglGpuBackend` (device side), `GpuRenderer` (`vm.gl.gpu`); see The DRM path |
-| `test/gl/drm-page.js`, `drm.html`, `test/gpu/prime.c`, `test/gpu/window-image.c`, `test/gpu/int-attrib.c`, `test/gpu/msaa.c`, `test/gpu/feedback.c` | `unkernel-check.mjs --drm`: the DRM path in headless Chromium |
+| `test/virgl/drm-page.js`, `drm.html`, `test/gpu/prime.c`, `test/gpu/window-image.c`, `test/gpu/int-attrib.c`, `test/gpu/msaa.c`, `test/gpu/feedback.c` | `unkernel-check.mjs --drm`: the DRM path in headless Chromium |
 | `test/gl-gpu.test.ts` | `VirglGpuBackend` against a fake link: the snapshot blocker, contexts made again after a restore; `GpuRenderer` against fake renderers: a lost context, stale ids, new renderers (`pnpm test:gl-gpu`) |
-| `test/gl/debian-disk.mjs` | makes the prepared data disk once (Mesa and the test programs installed in Debian's upper layer) |
-| `test/gl/unkernel-check.mjs`, `unkernel.html`, `unkernel-page.js` | the whole path in unkernel in headless Chromium; see Testing |
-| `test/gl/page-check.mjs` | the page's GL option in headless Chromium (the dev server, the default URL); see The page |
+| `test/virgl/debian-disk.mjs` | makes the prepared data disk once (Mesa and the test programs installed in Debian's upper layer) |
+| `test/virgl/unkernel-check.mjs`, `unkernel.html`, `unkernel-page.js` | the whole path in unkernel in headless Chromium; see Testing |
+| `test/virgl/page-check.mjs` | the page's GL option in headless Chromium (the dev server, the default URL); see The page |
 | `guest/rootfs/etc/profile.d/kw-gl.sh` | the guest's shells' `GALLIUM_DRIVER=virpipe LIBGL_ALWAYS_SOFTWARE=1` when the command line has `kw.gl=1` and there is no DRM render node |
 | `../web/` (`config.ts`, `boot.ts` `showGl()`, `scripts/kernel.ts`, `vite.config.ts`) | the page's Guest GL option and how the page gets `virgl.*` (../.agents/web.md, Guest GL) |
-| `test/gl/build-guest-state.sh` | `kwgl-state.c` (or another GL test program, `window-image.c`) for the Debian guest (aarch64 glibc, linked against stand-ins for libEGL, libGLESv2 and libgbm) |
+| `test/virgl/build-guest-state.sh` | `kwgl-state.c` (or another GL test program, `window-image.c`) for the Debian guest (aarch64 glibc, linked against stand-ins for libEGL, libGLESv2 and libgbm) |
 | `../vendor/src/virglrenderer-wasm` (gitignored) | the source of both builds: branch `kw-wasm` = 1.3.0 + the series |
 | `../vendor/build/gl-wasm`, `../vendor/build/gl-native` | `virgl.{mjs,wasm}`; `vtest/virgl_test_server` |
 | `../vendor/build/gl/` | `debian-gl.img` (the prepared disk), `kwgl-state-aarch64`, `vtest-bridge` (`build-guest.sh`) |
 
 `../vendor/` is not a record: commit on `kw-wasm` and re-export the series
-(`gl/wasm/build.sh` has the command). `build.sh` never re-applies an
+(`virgl/wasm/build.sh` has the command). `build.sh` never re-applies an
 existing `kw-wasm`; it warns when its commit count and the series differ.
 
 ```sh
-gl/wasm/build.sh             # toolchain, source, the module (a few min the first time)
-gl/wasm/build.sh native      # virgl_test_server of the same source for vtest-check.sh
+virgl/wasm/build.sh             # toolchain, source, the module (a few min the first time)
+virgl/wasm/build.sh native      # virgl_test_server of the same source for vtest-check.sh
 ```
 
 The native build needs (Fedora 44) `libepoxy-devel mesa-libgbm-devel
@@ -238,7 +238,7 @@ In order, each with its reason in the commit message:
     plain uniforms, set per program when they change (the program's
     cookie), and the caps give 13 blocks. SwiftShader has 14 per stage, so
     the patch is off on it; `bridge-check.sh --wasm --ubo 12` has the
-    page cap the limits (`?ubo=12`) and `test/gl/kwgl-ubo12.c` (test
+    page cap the limits (`?ubo=12`) and `test/virgl/kwgl-ubo12.c` (test
     `ubo12`) draws with twelve blocks in each stage, each from its own
     buffer. Without the patch, under the cap: `info` ES 2.0, `ubo12` no
     GLES 3 config; with it the whole suite passes, and `state`'s frames
@@ -669,23 +669,23 @@ GPU). One run each, on the shared host:
 ## Work packages
 
 1. **Single context, hardened (native).** Done: Single GL context. Check:
-   `test/gl/vtest-check.sh --single`.
-2. **Emscripten build.** Done: `gl/wasm`. Check: `node gl/wasm/test/check.mjs`.
+   `test/virgl/vtest-check.sh --single`.
+2. **Emscripten build.** Done: `virgl/wasm`. Check: `node virgl/wasm/test/check.mjs`.
 3. **WebGL2 gaps.** Done for everything the check suite exercises: WebGL2.
    Next, by what real programs would hit: timer queries, clip and cull
    distances, polygon mode through the WEBGL extensions; dEQP and piglit
    (below) would find the rest.
-4. **Bridge and browser harness.** Done: `gl/bridge`, `bridge-check.sh`
+4. **Bridge and browser harness.** Done: `virgl/bridge`, `bridge-check.sh`
    (relay or `--wasm`).
-5. **unkernel.** Done: unkernel, below. Check: `node test/gl/unkernel-check.mjs`.
-   The page's option: done (The page). Check: `node test/gl/page-check.mjs`.
+5. **unkernel.** Done: unkernel, below. Check: `node test/virgl/unkernel-check.mjs`.
+   The page's option: done (The page). Check: `node test/virgl/page-check.mjs`.
    Next: frames to the page's display under X on kwfb (unverified); Wayland
    clients show on the page through wland (item 6). Busy waits: done (Busy
    waits).
 6. **virtio-gpu 3D.** Done: The DRM path, in the page by default (The
    page), the renderer loaded on first use, window images (`image()`) for
    wland's relay mode, which the page uses (../.agents/web.md, Wayland desktop). Check:
-   `node test/gl/unkernel-check.mjs --drm`; the page's Wayland GL windows:
+   `node test/virgl/unkernel-check.mjs --drm`; the page's Wayland GL windows:
    `node ../test/wland/page-check.mjs --built --gpu`.
 
 ## unkernel
@@ -992,7 +992,7 @@ before the boot instead (the page's `?glload=eager`).
   virgl_renderer_init"). Kept in step three ways: `kw_virgl.h` has the
   same numbers and `kw_virgl.c` `_Static_assert`s the sizes against
   virglrenderer's structs (a virglrenderer whose caps grew fails to build);
-  `gl/wasm/test/check.mjs` checks the module's capsets against the SDK's
+  `virgl/wasm/test/check.mjs` checks the module's capsets against the SDK's
   table; `GpuRenderer` checks them when it loads the module and refuses a
   mismatch (no 3D, logged) rather than give a capset of another size than
   the driver cached.
@@ -1203,7 +1203,7 @@ the last one's text; a lost WebGL2 context is a warning row, Context loss); `?gl
 waits as vtest does. The browser console has `[unkernel] guest GL: WebGL2
 renderer ...`.
 
-Checked 2026-11-21, `test/gl/page-check.mjs --suspend` (the dev server,
+Checked 2026-11-21, `test/virgl/page-check.mjs --suspend` (the dev server,
 the default URL with `?data=0&cpus=1`, worker mode): GL on, `vm.gl.ready`
 1.1 s after the page was opened with the renderer not loaded, the row
 "on, not loaded yet" and no request for `virgl.*`; Suspend and a plain
@@ -1238,39 +1238,39 @@ in Chrome, Safari and Firefox.
 ## Testing
 
 ```sh
-gl/wasm/build.sh && gl/wasm/build.sh native
-node gl/wasm/test/check.mjs                  # the module alone, a few s
-test/gl/bridge-check.sh --wasm               # the suite on the wasm renderer, about 5 min
-test/gl/bridge-check.sh --wasm --keep state  # one test, keep the logs and frames
-test/gl/bridge-check.sh --wasm --strict-waits es2  # busy waits as vtest answers them
-test/gl/bridge-check.sh --wasm --ubo 12      # the suite with WebGL2's uniform block limits capped as on D3D11 (patch 21)
-test/gl/bridge-check.sh --single             # the suite through the page to the native server
-test/gl/vtest-check.sh --single              # the native server alone, about 2 min
-test/gl/vtest-check.sh --fork                # a server process per client
-test/gl/vtest-check.sh --server "$(command -v virgl_test_server)" info es2
-test/gl/stream-check.sh state                # the stream link (unix socket) to the relay
-test/gl/stream-check.sh --guest state        # the same through the guest's build under qemu-aarch64
-node test/gl/debian-disk.mjs                 # the prepared disk, once (skipped when it exists)
-node test/gl/unkernel-check.mjs              # unkernel in headless Chromium, about 4 min
-node test/gl/unkernel-check.mjs --worker --skip c   # worker mode, without the benchmark
-node test/gl/unkernel-check.mjs --drm        # the DRM path (gl and gpu; a bundle with kwvirtio), about 2 min
-node test/gl/unkernel-check.mjs --drm --skip c,d --cmd 'modetest -c'   # a command of yours first (as root), its output printed
-node test/gl/unkernel-check.mjs --drm --gl-flags ""   # the browser's own WebGL2 (a host with a GPU) instead of SwiftShader
-node test/gl/unkernel-check.mjs --drm --eager --skip c   # the renderer loaded before the boot (gl.eager)
-node test/gl/unkernel-check.mjs --drm --fail --glfail module   # the renderer fails at first use: what Mesa does, a dumb-buffer KMS client
-node test/gl/unkernel-check.mjs --drm --fail --gl-flags "--disable-gpu --disable-software-rasterizer"   # no WebGL2 context: the 2D device
-node test/gl/unkernel-check.mjs --drm --skip b,c,d,e --gl-delay 8   # virgl.mjs served 8 s late: the first GET_CAPS waits
-node test/gl/unkernel-check.mjs --drm --snapshot --skip a,b,c,d,e,g   # step s: a snapshot with an idle 3D context, restored, the context used again
-node test/gl/unkernel-check.mjs --drm --skip a,b,c,d,e,g,h   # step r: a display size change (--resize WxH): the hotplug, kmscube and glmark2-es2-drm at the new mode, the canvas (Display size)
-node test/gl/unkernel-check.mjs --drm --lose --skip a,b,c,d,e,g,h,r   # step l: the WebGL2 context lost four ways, new programs after each (Context loss)
+virgl/wasm/build.sh && virgl/wasm/build.sh native
+node virgl/wasm/test/check.mjs                  # the module alone, a few s
+test/virgl/bridge-check.sh --wasm               # the suite on the wasm renderer, about 5 min
+test/virgl/bridge-check.sh --wasm --keep state  # one test, keep the logs and frames
+test/virgl/bridge-check.sh --wasm --strict-waits es2  # busy waits as vtest answers them
+test/virgl/bridge-check.sh --wasm --ubo 12      # the suite with WebGL2's uniform block limits capped as on D3D11 (patch 21)
+test/virgl/bridge-check.sh --single             # the suite through the page to the native server
+test/virgl/vtest-check.sh --single              # the native server alone, about 2 min
+test/virgl/vtest-check.sh --fork                # a server process per client
+test/virgl/vtest-check.sh --server "$(command -v virgl_test_server)" info es2
+test/virgl/stream-check.sh state                # the stream link (unix socket) to the relay
+test/virgl/stream-check.sh --guest state        # the same through the guest's build under qemu-aarch64
+node test/virgl/debian-disk.mjs                 # the prepared disk, once (skipped when it exists)
+node test/virgl/unkernel-check.mjs              # unkernel in headless Chromium, about 4 min
+node test/virgl/unkernel-check.mjs --worker --skip c   # worker mode, without the benchmark
+node test/virgl/unkernel-check.mjs --drm        # the DRM path (gl and gpu; a bundle with kwvirtio), about 2 min
+node test/virgl/unkernel-check.mjs --drm --skip c,d --cmd 'modetest -c'   # a command of yours first (as root), its output printed
+node test/virgl/unkernel-check.mjs --drm --gl-flags ""   # the browser's own WebGL2 (a host with a GPU) instead of SwiftShader
+node test/virgl/unkernel-check.mjs --drm --eager --skip c   # the renderer loaded before the boot (gl.eager)
+node test/virgl/unkernel-check.mjs --drm --fail --glfail module   # the renderer fails at first use: what Mesa does, a dumb-buffer KMS client
+node test/virgl/unkernel-check.mjs --drm --fail --gl-flags "--disable-gpu --disable-software-rasterizer"   # no WebGL2 context: the 2D device
+node test/virgl/unkernel-check.mjs --drm --skip b,c,d,e --gl-delay 8   # virgl.mjs served 8 s late: the first GET_CAPS waits
+node test/virgl/unkernel-check.mjs --drm --snapshot --skip a,b,c,d,e,g   # step s: a snapshot with an idle 3D context, restored, the context used again
+node test/virgl/unkernel-check.mjs --drm --skip a,b,c,d,e,g,h   # step r: a display size change (--resize WxH): the hotplug, kmscube and glmark2-es2-drm at the new mode, the canvas (Display size)
+node test/virgl/unkernel-check.mjs --drm --lose --skip a,b,c,d,e,g,h,r   # step l: the WebGL2 context lost four ways, new programs after each (Context loss)
 pnpm test:gl-gpu                                # VirglGpuBackend's snapshot blocker and contexts made again, GpuRenderer's context loss, no browser
-node test/gl/page-check.mjs                  # the page's option (dev server, port 8091, the default URL), about 1 min; needs the internet
-node test/gl/page-check.mjs --suspend        # plus suspend and resume before GL use, the refusal while kmscube runs, a session saved without GL
-node test/gl/page-check.mjs --lose           # plus the WebGL2 context lost under kmscube: the row's warning, a new kmscube, the row after (Context loss)
-node test/gl/page-check.mjs --gpu0           # the same with ?gpu=0 (the vtest link alone)
-node test/gl/page-check.mjs --xorg           # plus X.Org's modesetting driver with glamor on the device (reported)
-node test/gl/page-check.mjs --no-apt         # without Mesa: GL up, the guest's environment and the display resize (R)
-node test/gl/page-check.mjs --no-apt --server http://127.0.0.1:8080   # against a dev server that runs (only read from); --inline for ?worker=0
+node test/virgl/page-check.mjs                  # the page's option (dev server, port 8091, the default URL), about 1 min; needs the internet
+node test/virgl/page-check.mjs --suspend        # plus suspend and resume before GL use, the refusal while kmscube runs, a session saved without GL
+node test/virgl/page-check.mjs --lose           # plus the WebGL2 context lost under kmscube: the row's warning, a new kmscube, the row after (Context loss)
+node test/virgl/page-check.mjs --gpu0           # the same with ?gpu=0 (the vtest link alone)
+node test/virgl/page-check.mjs --xorg           # plus X.Org's modesetting driver with glamor on the device (reported)
+node test/virgl/page-check.mjs --no-apt         # without Mesa: GL up, the guest's environment and the display resize (R)
+node test/virgl/page-check.mjs --no-apt --server http://127.0.0.1:8080   # against a dev server that runs (only read from); --inline for ?worker=0
 ```
 
 `unkernel-check.mjs` builds what it needs and skips what exists: `pnpm

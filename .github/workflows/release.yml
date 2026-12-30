@@ -4,8 +4,8 @@
 # Release: build everything from source (patched wasm-ld, the UP and SMP
 # kernels, the data disk template, the base bundle unkernel.wasm with its
 # SMP patch, the distro images alpine.erofs and debian.erofs and their
-# index distros.json), the guest GL renderer (graphics/gl/wasm, virgl.wasm)
-# and the guest Vulkan renderer's translator (graphics/vk/naga, kwvk-naga.wasm),
+# index distros.json), the guest GL renderer (graphics/virgl/wasm, virgl.wasm)
+# and the guest Vulkan renderer's translator (graphics/kwvk/naga, kwvk-naga.wasm),
 # smoke-test it, build and pack the npm package (the base bundle, the
 # GL renderer and the translator, no distro image), and for a release publish it to npm
 # (trusted publishing, with provenance) and publish a GitHub release (a
@@ -326,22 +326,22 @@ jobs:
           '
 
       # The guest GL renderer the package carries (dist/virgl.mjs and
-      # virgl.wasm): emscripten and virglrenderer, both pinned (graphics/gl/wasm/pins.sh;
+      # virgl.wasm): emscripten and virglrenderer, both pinned (graphics/virgl/wasm/pins.sh;
       # emscripten goes into the downloads cache).
       - name: Build the GL renderer
         run: |
-          graphics/gl/wasm/build.sh
+          graphics/virgl/wasm/build.sh
           ls -l vendor/build/gl-wasm/virgl.mjs vendor/build/gl-wasm/virgl.wasm
 
       # The guest Vulkan renderer's SPIR-V to WGSL translator the package
       # carries (dist/kwvk-naga.wasm): naga for wasm32, its crates pinned by
-      # graphics/vk/naga/Cargo.lock (the runner's rustup). The base above carries the
-      # ICD (graphics/vk/icd/build.sh: zig and the Vulkan headers pinned in
-      # graphics/vk/pins.sh, which go into the downloads cache).
+      # graphics/kwvk/naga/Cargo.lock (the runner's rustup). The base above carries the
+      # ICD (graphics/kwvk/icd/build.sh: zig and the Vulkan headers pinned in
+      # graphics/kwvk/pins.sh, which go into the downloads cache).
       - name: Build the Vulkan translator
         run: |
           rustup target add wasm32-unknown-unknown
-          graphics/vk/build.sh naga
+          graphics/kwvk/build.sh naga
           ls -l vendor/build/vk/kwvk-naga.wasm
 
       - name: Save downloads

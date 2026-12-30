@@ -148,10 +148,10 @@ export function kernelPlugin(options: KernelPluginOptions = {}): Plugin {
 
 /**
  * The dev server's /_gl/virgl.mjs and /_gl/virgl.wasm: the page's GL
- * renderer files (kernel.ts), as they are on disk (graphics/gl/wasm/build.sh
+ * renderer files (kernel.ts), as they are on disk (graphics/virgl/wasm/build.sh
  * rewrites them in place, so revalidated: no-cache), with the isolation
  * headers. 404 without a GL renderer. Likewise /_vk/kwvk-naga.wasm, the
- * Vulkan renderer's translator (graphics/vk/naga/build.sh), and
+ * Vulkan renderer's translator (graphics/kwvk/naga/build.sh), and
  * /_wine/wine-programs.bin, the Wine apps' programs (guest/wine/programs.sh).
  */
 function serveFiles(req: IncomingMessage, res: ServerResponse, next: () => void): void {

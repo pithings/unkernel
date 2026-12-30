@@ -4,7 +4,7 @@
 // The prepared data disk of the wland tests (page-check.mjs):
 // a data disk (.agents/data-disk.md) whose Debian upper layer has the Wayland
 // clients below installed, so that test runs download nothing. Made once, as
-// graphics/test/gl/debian-disk.mjs makes the GL one: boots the Debian image on Node
+// graphics/test/virgl/debian-disk.mjs makes the GL one: boots the Debian image on Node
 // with the guest network (the SDK's direct backend), apt-installs the
 // packages as root, powers off cleanly and renames the image into place;
 // then writes the same disk as a gzipped kwsparse image next to it, which

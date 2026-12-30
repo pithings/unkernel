@@ -8,7 +8,7 @@
 // (ddnet.org, https only and no CORS headers, so the guest fetches it: 42 MiB,
 // pinned SHA-256; SPIR-V is the same on every CPU) into ./shader/vulkan,
 // where the client looks ($CURRENTDIR). With them its menu drew on kwvk
-// (graphics/.agents/vk.md, Unsupported and open: 2026-11-28, graphics/test/vk/unkernel-check.mjs
+// (graphics/.agents/vk.md, Unsupported and open: 2026-11-28, graphics/test/kwvk/unkernel-check.mjs
 // on SwiftShader, no errors). As the Teeworlds app does, it runs a server on
 // the guest's loopback (no UDP on the page's network) and joins it.
 // Untried on the page.

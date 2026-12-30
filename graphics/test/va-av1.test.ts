@@ -10,7 +10,7 @@
 // with it inline, its slice data kept; hostile buffers (slice and tile
 // ranges repeating their bytes, slice header counts beyond the spec's) each
 // refused at little cost. (Decoding is checked end to end by
-// graphics/test/va/relay.mjs and check.mjs: graphics/.agents/va.md, Testing.)
+// graphics/test/kwva/relay.mjs and check.mjs: graphics/.agents/va.md, Testing.)
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { av1Adapter, av1CodecString, av1TileGroups, av1Level, VA_AV1_PIC_SIZE, writeSequenceHeader, writeSignedSubexpWithRef } from "../js/va-av1.ts";

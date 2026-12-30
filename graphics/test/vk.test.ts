@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest Vulkan without a browser (graphics/vk/PROTOCOL.md, graphics/.agents/vk.md): VkHost
+// Guest Vulkan without a browser (graphics/kwvk/PROTOCOL.md, graphics/.agents/vk.md): VkHost
 // (graphics/js/vk.ts) on a fake vsock with a fake renderer module and device:
 // nothing loads before the first connection, each connection gets its own
 // renderer connection, bytes go both ways, a close reaches the renderer; and
-// the vsock ports the host listens on do not collide; the SPIR-V translator (graphics/js/vk-shader.ts) on graphics/test/vk/guest/double.comp
-// when $KW_BUILD/vk/kwvk-naga.wasm exists (graphics/vk/build.sh naga).
+// the vsock ports the host listens on do not collide; the SPIR-V translator (graphics/js/vk-shader.ts) on graphics/test/kwvk/guest/double.comp
+// when $KW_BUILD/vk/kwvk-naga.wasm exists (graphics/kwvk/build.sh naga).
 //
 //   node --test graphics/test/vk.test.ts
 import assert from "node:assert/strict";
@@ -207,8 +207,8 @@ test("the host's vsock ports are distinct", () => {
 });
 
 const wasm = join(build, "vk/kwvk-naga.wasm");
-test("the translator: a compute shader to WGSL", { skip: !existsSync(wasm) && `no ${wasm} (graphics/vk/build.sh naga)` }, async () => {
-	const words = [...readFileSync(join(root, "graphics/test/vk/guest/double_comp.h"), "utf8").matchAll(/0x[0-9a-f]{8}/gi)].map((m) => Number(m[0]));
+test("the translator: a compute shader to WGSL", { skip: !existsSync(wasm) && `no ${wasm} (graphics/kwvk/build.sh naga)` }, async () => {
+	const words = [...readFileSync(join(root, "graphics/test/kwvk/guest/double_comp.h"), "utf8").matchAll(/0x[0-9a-f]{8}/gi)].map((m) => Number(m[0]));
 	assert.equal(words[0], 0x07230203, "SPIR-V magic");
 	const t = await loadVkShader(pathToFileURL(wasm));
 	const r = t.translate(new Uint8Array(new Uint32Array(words).buffer), { stage: "compute", entryPoint: "main" });

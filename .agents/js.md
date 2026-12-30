@@ -39,12 +39,12 @@ parts that are easy to get wrong.
   fails if the bundle is missing. `js/unkernel.wasm` is a symlink to that
   bundle. No distro image is in the package (Distro images, below). The
   guest GL renderer, `vendor/build/gl-wasm/virgl.mjs` and `virgl.wasm`
-  (`graphics/gl/wasm/build.sh`; `UNKERNEL_GL=dir` takes another build), goes along
+  (`graphics/virgl/wasm/build.sh`; `UNKERNEL_GL=dir` takes another build), goes along
   the same way as `dist/virgl.mjs` and `dist/virgl.wasm` (exports
   `unkernel/virgl.mjs`, `unkernel/virgl.wasm`; `js/virgl.mjs` and
   `js/virgl.wasm` are symlinks), and the build fails without it. Guest
   Vulkan's SPIR-V translator, `vendor/build/vk/kwvk-naga.wasm`
-  (`graphics/vk/naga/build.sh`; `UNKERNEL_VK=file` takes another), goes along as
+  (`graphics/kwvk/naga/build.sh`; `UNKERNEL_VK=file` takes another), goes along as
   `dist/kwvk-naga.wasm` (export `unkernel/kwvk-naga.wasm`), with a warning
   instead of a failure where it is missing; the web entry finds it with
   `new URL("./kwvk-naga.wasm", import.meta.url)` and imports the renderer
@@ -1643,7 +1643,7 @@ parts that are easy to get wrong.
   and `vm.gl` is undefined; `gl.renderer` (any object of the renderer
   shape, `VtestRenderer`) works anywhere, which is how a Node run can
   serve the guest with the relay to a native server.
-- `StreamHost` (the far end of vtest-bridge's stream link; `graphics/test/gl/stream-relay.js`
+- `StreamHost` (the far end of vtest-bridge's stream link; `graphics/test/virgl/stream-relay.js`
   uses it on Node) never holds up replies; it stops reading the link while
   the renderer is busy, so vsock credit holds the guest's forwarder.
   Renderer state is not in snapshots: a restore resets the link (the guest's
@@ -1684,7 +1684,7 @@ parts that are easy to get wrong.
   XRGB8888/XBGR8888), synchronous, on the owner's thread in both modes (the
   renderer is there, so nothing crosses to the worker). Null for no
   renderer (it never starts the load), a lost device, or an id no live
-  program made (graphics/vk/PROTOCOL.md, Amendments, "External present"; graphics/.agents/vk.md,
+  program made (graphics/kwvk/PROTOCOL.md, Amendments, "External present"; graphics/.agents/vk.md,
   Presentation). The ICD uses external buffers only where wland offers
   the global, so a page routes wland's resolveExternal here. Before the
   renderer is made, `probeCanvas()` tries that canvas path on a device of
@@ -2463,7 +2463,7 @@ parts that are easy to get wrong.
 - Not shared with kwfb: dumb buffers stay 2D (the 2D model's host copies),
   so a 3D context cannot use one (CTX_ATTACH_RESOURCE of a dumb buffer is
   answered without the renderer, which has no such resource). Blobs, UUIDs and host-visible memory are not offered.
-- Test: `node graphics/test/gl/unkernel-check.mjs --drm` (graphics/.agents/gl.md, The DRM path;
+- Test: `node graphics/test/virgl/unkernel-check.mjs --drm` (graphics/.agents/gl.md, The DRM path;
   `--snapshot` for the idle context across a restore), `pnpm test:gl-gpu`.
 
 ## Disks (`js/core/block.ts`)

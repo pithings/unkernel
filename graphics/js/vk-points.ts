@@ -104,5 +104,5 @@ fn kwvk_points(${[...outer, "@builtin(vertex_index) kwvk_vi: u32", "@builtin(ins
 	return { wgsl: out, entryPoint: "kwvk_points" };
 }
 
-/** VkPhysicalDeviceLimits.pointSizeRange's end (graphics/vk/icd/icd.c). */
+/** VkPhysicalDeviceLimits.pointSizeRange's end (graphics/kwvk/icd/icd.c). */
 export const MAX_POINT_SIZE = 8192;

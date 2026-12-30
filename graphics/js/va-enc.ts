@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API encode (graphics/va/PROTOCOL.md "enc"; graphics/.agents/va.md, Encode): the
+// Guest VA-API encode (graphics/kwva/PROTOCOL.md "enc"; graphics/.agents/va.md, Encode): the
 // host side of VAEntrypointEncSlice. Each VA encode context gets one
 // WebCodecs VideoEncoder (latencyMode "realtime": one chunk per frame, in
 // order), configured at its first picture. A picture's input is the input
@@ -44,7 +44,7 @@ const STALL = [100, 2000, 1000] as const;
 const RECOVER_MAX = 2;
 /** The colour space of the guest's NV12 (VA has none: what ffmpeg's swscale makes by default). */
 const GUEST_COLOUR = { primaries: "smpte170m", transfer: "smpte170m", matrix: "smpte170m", fullRange: false };
-/** The driver's reasons for sending a camera buffer's pixels (graphics/va/PROTOCOL.md "enc"), counted as such; anything else is "other". */
+/** The driver's reasons for sending a camera buffer's pixels (graphics/kwva/PROTOCOL.md "enc"), counted as such; anything else is "other". */
 const CAMERA_WHY = new Set(["off", "query", "not dequeued", "writable", "no id", "layout"]);
 /** Encode contexts kept in the stats after they are destroyed. */
 const CLOSED_KEPT = 8;

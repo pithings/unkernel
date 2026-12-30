@@ -15,7 +15,7 @@ under an overlay root, or the base shell without one. README.md is the overview,
 kernel/README.md maps the kernel directory and its build steps, and
 guest/README.md the guest side (base initramfs, distro images, guest
 programs). Guest graphics (GL, Vulkan, VA-API, virtio-gpu) is in `graphics/`:
-`gl/`, `vk/` and `va/` per API, `js/` the host side in the SDK, `guest/` what
+`virgl/`, `kwvk/` and `kwva/` per API, `js/` the host side in the SDK, `guest/` what
 the base carries of it, `test/`, and `artifacts.ts`, the files its builds give
 the package and the page. `tools/` has the build scripts' shared helpers.
 
@@ -33,9 +33,9 @@ graphics/AGENTS.md). Read the one for the area you change:
 | [.agents/data-disk.md](.agents/data-disk.md) | the persistent data disk, overlay root, safe mode, image updates |
 | [.agents/toolchain.md](.agents/toolchain.md) | patched wasm-ld, Binaryen, Zig 0.16, host tools, pinned downloads |
 | [.agents/testing.md](.agents/testing.md) | quick checks per area, CLI exit codes, the full matrix, release CI |
-| [graphics/.agents/gl.md](graphics/.agents/gl.md) | guest GL through virgl on WebGL2 (`graphics/gl`; branch `webgl`): plan, measurements, headless tests |
-| [graphics/.agents/vk.md](graphics/.agents/vk.md) | guest Vulkan on WebGPU (kwvk, `graphics/vk`): the ICD, the host renderer, the SPIR-V translator, the relay and headless tests |
-| [graphics/.agents/va.md](graphics/.agents/va.md) | guest VA-API on WebCodecs (kwva, `graphics/va`): the libva driver, the host decoder and its codecs (VP9, H.264, AV1, HEVC), decoders other than the modelled one, zero-copy output (dmabuf export into virtio-gpu resources), the relay and headless tests |
+| [graphics/.agents/gl.md](graphics/.agents/gl.md) | guest GL through virgl on WebGL2 (`graphics/virgl`; branch `webgl`): plan, measurements, headless tests |
+| [graphics/.agents/vk.md](graphics/.agents/vk.md) | guest Vulkan on WebGPU (kwvk, `graphics/kwvk`): the ICD, the host renderer, the SPIR-V translator, the relay and headless tests |
+| [graphics/.agents/va.md](graphics/.agents/va.md) | guest VA-API on WebCodecs (kwva, `graphics/kwva`): the libva driver, the host decoder and its codecs (VP9, H.264, AV1, HEVC), decoders other than the modelled one, zero-copy output (dmabuf export into virtio-gpu resources), the relay and headless tests |
 | [.agents/x64.md](.agents/x64.md) | x86-64 and i386 guest binaries: the native x86 front end (src/x64) and the kernel's x86-64 and i386 tasks, the images' x86 libraries on first use, what runs, measurements, references |
 | [.agents/wine.md](.agents/wine.md) | Wine and Proton in the Debian guest: flavours and setup, Direct3D through wined3d, DXVK and vkd3d, headless tests, what works per flavour, the numbered gaps |
 | [.agents/status.md](.agents/status.md) | roadmap and open issues; read only for planning, or when asked |

@@ -13,7 +13,7 @@
 //                    transfer data, packed;
 //   GpuRenderer      the renderer side, on the thread with the WebGL2
 //                    context (the page's): runs the commands in the module
-//                    (graphics/gl/wasm/kw_virgl.c, kw_vgpu_*), answers fences,
+//                    (graphics/virgl/wasm/kw_virgl.c, kw_vgpu_*), answers fences,
 //                    presents the scanout.
 //
 // Between them a GpuLink: direct calls inline (inlineGpuLink), messages in
@@ -67,7 +67,7 @@ const TARGET_BUFFER = 0;
  * without the renderer: virglrenderer's virgl_renderer_get_cap_set() gives
  * constants (VREND_CAPSET_VIRGL_MAX_VERSION, VREND_CAPSET_VIRGL2_MAX_VERSION,
  * sizeof(struct virgl_caps_v1), sizeof(struct virgl_caps_v2)) and may be
- * called before the renderer exists. graphics/gl/wasm/kw_virgl.h has the same
+ * called before the renderer exists. graphics/virgl/wasm/kw_virgl.h has the same
  * numbers (KW_VGPU_CAPSET*), which kw_virgl.c checks at compile time
  * against virglrenderer's, and GpuRenderer checks the loaded module's
  * capsets against these (a module from another virglrenderer then gives no
@@ -560,7 +560,7 @@ function scatter(res: Resource3d, mem: Uint8Array, off: number, src: Uint8Array,
 
 // ---------------------------------------------------------------- renderer side
 
-/** The module's virtio-gpu helpers (graphics/gl/wasm/post.js, Module.virgl.gpu). */
+/** The module's virtio-gpu helpers (graphics/virgl/wasm/post.js, Module.virgl.gpu). */
 export interface VirglGpuApi {
 	buffer(n: number): Uint8Array;
 	command(cmd: Uint8Array, data?: Uint8Array): number;
@@ -607,7 +607,7 @@ export interface GpuTexture {
 /** Command names for messages (GpuRendererStats.lastError). */
 const CMD_NAMES = new Map<number, string>(Object.entries(GPU_CMD).map(([k, v]) => [v, k]));
 
-/** kw_vgpu_blit()'s flags (graphics/gl/wasm/kw_virgl.h). */
+/** kw_vgpu_blit()'s flags (graphics/virgl/wasm/kw_virgl.h). */
 const BLIT_OPAQUE = 1, BLIT_FLIP_Y = 2;
 /** virgl formats held as GL_RGBA8 with R, G, B, A in that order on a GLES host (B8G8R8A8, B8G8R8X8: swizzled on transfer; R8G8B8A8, R8G8B8X8): GpuRenderer.video(). */
 const RGBA8_TEXELS = new Set([1, 2, 67, 134]);
@@ -791,7 +791,7 @@ export class GpuRenderer {
 				// caches that size, so a capset of another size or version cannot be given.
 				if (!cs || cs.version !== version || cs.data.length !== size)
 					throw new Error(`the renderer's capset ${id} is ${cs ? `version ${cs.version}, ${cs.data.length} bytes` : "missing"}, not version ${version}, ${size} bytes as offered ` +
-						"(VIRGL_CAPSETS in graphics/js/gl-gpu.ts and KW_VGPU_CAPSET* in graphics/gl/wasm/kw_virgl.h must match the module's virglrenderer)");
+						"(VIRGL_CAPSETS in graphics/js/gl-gpu.ts and KW_VGPU_CAPSET* in graphics/virgl/wasm/kw_virgl.h must match the module's virglrenderer)");
 				capsets.push({ id, version, data: cs.data });
 			}
 			const formats = new Uint32Array(512);

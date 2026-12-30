@@ -52,7 +52,7 @@ export interface GxOptions {
 	 */
 	gl?: GlOption;
 	/**
-	 * Guest Vulkan (vk.ts, graphics/vk/PROTOCOL.md): the guest's ICD
+	 * Guest Vulkan (vk.ts, graphics/kwvk/PROTOCOL.md): the guest's ICD
 	 * (/usr/lib/kw/libvulkan_kw.so, found by the Vulkan loader through
 	 * /usr/share/vulkan/icd.d/kw_icd.json) sends Vulkan over vsock port 1018
 	 * to a renderer on this thread's WebGPU device; SPIR-V is translated to
@@ -64,7 +64,7 @@ export interface GxOptions {
 	 */
 	vk?: VkOption;
 	/**
-	 * Guest VA-API (va.ts, graphics/va/PROTOCOL.md): the guest's libva driver
+	 * Guest VA-API (va.ts, graphics/kwva/PROTOCOL.md): the guest's libva driver
 	 * (kw_drv_video.so, which libva loads for the virtio-gpu device as
 	 * virtio_gpu_drv_video.so) sends each picture over vsock port 1024 to a
 	 * WebCodecs VideoDecoder on this thread and reads it back as NV12

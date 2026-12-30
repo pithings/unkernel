@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // SPIR-V -> WGSL for the Vulkan host renderer (vk-host.ts): a wrapper
-// around kwvk-naga.wasm (graphics/vk/naga/, naga plus the binding rules of
-// graphics/vk/PROTOCOL.md "Shaders and coordinates"). Runs in browsers and Node.
+// around kwvk-naga.wasm (graphics/kwvk/naga/, naga plus the binding rules of
+// graphics/kwvk/PROTOCOL.md "Shaders and coordinates"). Runs in browsers and Node.
 
 export interface VkShaderOpts {
 	stage: "vertex" | "fragment" | "compute";
@@ -50,9 +50,9 @@ export interface VkShaderBinding {
 	format?: string;
 	access?: string;
 	arrayIndex?: number;
-	/** a texel buffer's words ("data", a storage buffer) or parameters ("params", a uniform): graphics/vk/PROTOCOL.md, Amendments, "Texel buffers" */
+	/** a texel buffer's words ("data", a storage buffer) or parameters ("params", a uniform): graphics/kwvk/PROTOCOL.md, Amendments, "Texel buffers" */
 	texel?: "data" | "params";
-	/** image atomics: a storage image's words ("data", a storage buffer) or parameters ("params", a uniform): graphics/vk/PROTOCOL.md, Amendments, "Image atomics" */
+	/** image atomics: a storage image's words ("data", a storage buffer) or parameters ("params", a uniform): graphics/kwvk/PROTOCOL.md, Amendments, "Image atomics" */
 	imageWords?: "data" | "params";
 }
 

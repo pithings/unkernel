@@ -26,7 +26,7 @@ const bitsOf = (f: (w: BitWriter) => void) => {
 	return s.slice(0, n);
 };
 
-// x264 (ffmpeg 7.1's libx264) streams of test/va: SPS, PPS, and the first 48 bytes of an IDR, a P and a B slice
+// x264 (ffmpeg 7.1's libx264) streams of test/kwva: SPS, PPS, and the first 48 bytes of an IDR, a P and a B slice
 const X264 = {
 	baseline: {
 		sps: "6742c01fd9005005bb0110000003001000000303c0f1832480", pps: "68cb83cb20",

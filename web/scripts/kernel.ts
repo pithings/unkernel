@@ -49,7 +49,7 @@
 // build leaves them, and which variable gives the page others):
 //
 // The guest GL renderer (createKernel({ gl }), the page's GL option):
-// virgl.mjs and virgl.wasm (graphics/gl/wasm/build.sh), optional. KW_GL=<dir> gives
+// virgl.mjs and virgl.wasm (graphics/virgl/wasm/build.sh), optional. KW_GL=<dir> gives
 // them (KW_GL=0: none); else a local build's vendor/build/gl-wasm/ with a
 // local kernel, or the release's (page.json's gl) on the mirror.
 // Without them the page offers no GL. The dev server serves them at
@@ -58,7 +58,7 @@
 // virgl.mjs finds virgl.wasm next to itself.
 //
 // The guest Vulkan renderer's SPIR-V to WGSL translator (createKernel({ vk }),
-// the page's Vulkan option): kwvk-naga.wasm (graphics/vk/naga/build.sh), optional,
+// the page's Vulkan option): kwvk-naga.wasm (graphics/kwvk/naga/build.sh), optional,
 // picked the same way: KW_VK=<dir> (KW_VK=0: none), else a local build's
 // vendor/build/vk/ with a local kernel, else the release's (page.json's vk)
 // on the mirror. Without it the page offers no Vulkan. The dev server serves it at

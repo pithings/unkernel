@@ -15,14 +15,14 @@
 //                                 new URL("..", String(import.meta.url)))
 //   the graphics layer's artifacts (graphics/artifacts.ts), next to the entries under their own names:
 //   vendor/build/gl-wasm/virgl.{mjs,wasm} -> dist/virgl.{mjs,wasm}
-//                                 the guest GL renderer (graphics/gl/wasm/build.sh; UNKERNEL_GL=dir
+//                                 the guest GL renderer (graphics/virgl/wasm/build.sh; UNKERNEL_GL=dir
 //                                 takes another build): the web entry finds it with
 //                                 new URL("./virgl.mjs", import.meta.url) and imports it
 //                                 only for createKernel({ gl }), and names virgl.wasm the
 //                                 same way (so bundlers emit it) for virgl.mjs's locateFile;
 //                                 virgl.mjs alone (gl.module) finds virgl.wasm next to itself
 //   vendor/build/vk/kwvk-naga.wasm -> dist/kwvk-naga.wasm
-//                                 the guest Vulkan renderer's SPIR-V translator (graphics/vk/naga;
+//                                 the guest Vulkan renderer's SPIR-V translator (graphics/kwvk/naga;
 //                                 UNKERNEL_VK=file takes another): the web entry finds it
 //                                 with new URL("./kwvk-naga.wasm", import.meta.url); optional
 //                                 (a warning without it, and createKernel({ vk }) fails at the

@@ -6,7 +6,7 @@
  * graphics/guest/build.sh compiles: T(NAME, PROG, MAIN) per tool, for
  * `kwbox NAME`, run as PROG by the function MAIN.
  *
- *   vtest   graphics/gl/bridge/vtest-bridge.c, stream link only: the guest GL
+ *   vtest   graphics/virgl/bridge/vtest-bridge.c, stream link only: the guest GL
  *           forwarder, vtest clients to the host (GL_FORWARDER, graphics/js/gl.ts)
  */
 #define KWBOX_EXTRA_TOOLS(T) \

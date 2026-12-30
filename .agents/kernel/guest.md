@@ -102,7 +102,7 @@ with one floor: an image from before kwbox does not boot on a base with it
   the layer for the same reason (its link protocol belongs to the SDK's
   `gl` option).
 - `/usr/lib/kw/libvulkan_kw.so` and `/usr/share/vulkan/icd.d/kw_icd.json`:
-  guest Vulkan's ICD (`graphics/vk/icd/build.sh`, aarch64 glibc; graphics/.agents/vk.md), in the
+  guest Vulkan's ICD (`graphics/kwvk/icd/build.sh`, aarch64 glibc; graphics/.agents/vk.md), in the
   layer for the same reason (its link protocol belongs to the SDK's `vk`
   option); the manifest is in the loader's default search path, so
   Debian's `libvulkan1` finds it with no environment variables. Alpine's
@@ -111,7 +111,7 @@ with one floor: an image from before kwbox does not boot on a base with it
   outside that path (graphics/.agents/vk.md, Parts). `KW_VK=0` builds the base without all three.
 - `/usr/lib/aarch64-linux-gnu/dri/kw_drv_video.so` and the link
   `virtio_gpu_drv_video.so` to it: guest VA-API's libva driver
-  (`graphics/va/build.sh`; graphics/.agents/va.md), in the layer for the same reason (its link
+  (`graphics/kwva/build.sh`; graphics/.agents/va.md), in the layer for the same reason (its link
   protocol belongs to the SDK's `va` option). libva names a DRM device's
   driver after its kernel driver, `virtio_gpu`, so Debian's `libva2` loads
   it with no environment variables (`LIBVA_DRIVER_NAME=kw` names it
@@ -646,7 +646,7 @@ within what kwemu implements: check it with the coverage classifier
 The layer's tools and vtest-bridge are one program, `/usr/bin/kwbox`
 (`kwbox.c`), with one copy of libc: each source is compiled as an object
 of its own with its `main` renamed (`-Dmain=kwtty_main`, so each still
-builds alone, as `test/wasi-binfmt.ts` and `graphics/gl/bridge/build-guest.sh` do).
+builds alone, as `test/wasi-binfmt.ts` and `graphics/virgl/bridge/build-guest.sh` do).
 136 KB against 348 KB as seven programs (vtest-bridge adds 12 KB to it, 67
 KB alone; 2026-11-22). Callers name it: `kwbox TOOL ARGS` with TOOL `tty`,
 `9p`, `vsock`, `shm`, `wasi`, `cmd`, `hotplug` (kwhotplug, which rc starts) or `vtest` (the GL forwarder, which
@@ -724,8 +724,8 @@ base shell, Node, 2026-11-22).
 - `kwbox shm memfd SIZE [SEED]` and `kwbox shm export FILE` export a patterned
   memfd or a file and print its id.
 - `kwbox vtest bridge --link vsock:2:1019 --daemon`: the guest
-  GL forwarder, `graphics/gl/bridge/vtest-bridge.c` built stream-only
-  (`-DVTEST_BRIDGE_STREAM_ONLY`, in kwbox; graphics/.agents/gl.md, graphics/gl/bridge/README.md): Mesa's
+  GL forwarder, `graphics/virgl/bridge/vtest-bridge.c` built stream-only
+  (`-DVTEST_BRIDGE_STREAM_ONLY`, in kwbox; graphics/.agents/gl.md, graphics/virgl/bridge/README.md): Mesa's
   vtest socket `/tmp/.virgl_test` (mode 0666, made once the host's renderer
   is ready) to the host's renderer on vsock port 1019, reconnecting every
   second. `--daemon` returns once it holds its lock (an abstract socket

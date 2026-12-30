@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API encode without a browser (graphics/va/PROTOCOL.md "enc", graphics/.agents/va.md,
+// Guest VA-API encode without a browser (graphics/kwva/PROTOCOL.md "enc", graphics/.agents/va.md,
 // Encode): VaEncoders (graphics/js/va-enc.ts) on a fake WebCodecs whose
 // VideoEncoder makes one chunk per frame carrying the frame's first luma
 // byte, as the guest's driver drives it: pictures with their pixels, kept

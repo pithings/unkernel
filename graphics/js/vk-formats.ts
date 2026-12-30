@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // kwvk: the VkFormat -> WebGPU table (texture and vertex formats) and the
-// capability bits the hello reply carries (graphics/vk/PROTOCOL.md, Hello). The
+// capability bits the hello reply carries (graphics/kwvk/PROTOCOL.md, Hello). The
 // ICD has no format table of its own: what is listed here is what the
 // guest sees.
 
@@ -12,9 +12,9 @@ export const CAP_BLEND = 8;
 export const CAP_DEPTH = 16;
 export const CAP_STORAGE = 32;
 export const CAP_VERTEX = 64;
-/** a linear-tiling image of the format (graphics/vk/PROTOCOL.md, Amendments, "Linear-tiling images") */
+/** a linear-tiling image of the format (graphics/kwvk/PROTOCOL.md, Amendments, "Linear-tiling images") */
 export const CAP_LINEAR = 128;
-/** images of one sample only (graphics/vk/PROTOCOL.md, Amendments, "One sample only") */
+/** images of one sample only (graphics/kwvk/PROTOCOL.md, Amendments, "One sample only") */
 export const CAP_ONE_SAMPLE = 256;
 
 export interface VkFormatInfo {
@@ -249,9 +249,9 @@ export function formatTable(features: { has(name: string): boolean }): Record<st
 	return out;
 }
 
-// Texel buffer view formats (graphics/vk/PROTOCOL.md, Amendments, "Texel buffers"):
+// Texel buffer view formats (graphics/kwvk/PROTOCOL.md, Amendments, "Texel buffers"):
 // the translator decodes and encodes them by VkFormat number
-// (graphics/vk/naga/src/texel.rs, the same list); B10G11R11 is not stored, atomics
+// (graphics/kwvk/naga/src/texel.rs, the same list); B10G11R11 is not stored, atomics
 // are on R32.
 export const TEXEL_UNIFORM = 1;
 export const TEXEL_STORAGE = 2;

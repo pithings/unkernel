@@ -33,7 +33,7 @@
 // (the X screen, every 20 s while it runs: the last) per step to --out (default
 // vendor/build/wine/browser). The disks are read over HTTP and never
 // written. --profile: host-profile.mjs, once the program of the first step
-// (of a steps file: the second) draws, to --out/profile.*. The ICDs of vendor/build/vk (graphics/vk/icd/build.sh, also x86_64 and
+// (of a steps file: the second) draws, to --out/profile.*. The ICDs of vendor/build/vk (graphics/kwvk/icd/build.sh, also x86_64 and
 // i386) replace the image's. Exit 0 when every step's program passed.
 import { spawn } from "node:child_process";
 import { appendFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";

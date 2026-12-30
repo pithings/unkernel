@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// The far end of vtest-bridge's stream link (graphics/gl/bridge/README.md, Stream
+// The far end of vtest-bridge's stream link (graphics/virgl/bridge/README.md, Stream
 // framing): one byte stream carries every client of one bridge, each
 // message after its u32 length. StreamHost.serve() takes that stream as web
 // streams (a vsock connection's readable and writable: the SDK's `gl`
-// option, gl.ts) and drives one renderer of the shape in graphics/gl/bridge/README.md
+// option, gl.ts) and drives one renderer of the shape in graphics/virgl/bridge/README.md
 // (The renderer in the page), which may serve several streams (a bridge
-// that reconnects). graphics/test/gl/stream-relay.js runs it on Node against the
+// that reconnects). graphics/test/virgl/stream-relay.js runs it on Node against the
 // relay renderer. Universal: no Node or DOM APIs.
 
-/** The link's message types (graphics/gl/bridge/mux.js has the same for the WebSocket link). */
+/** The link's message types (graphics/virgl/bridge/mux.js has the same for the WebSocket link). */
 export const MUX = { OPEN: 1, DATA: 2, CLOSE: 3, READY: 4, LOG: 5 } as const;
 
 const MAX = 512 << 20;
 
 /**
- * A vtest renderer as graphics/gl/bridge/README.md describes it: the wasm module's
- * `Module.virgl.Renderer` (graphics/gl/wasm/post.js), or the relay of the test pages.
+ * A vtest renderer as graphics/virgl/bridge/README.md describes it: the wasm module's
+ * `Module.virgl.Renderer` (graphics/virgl/wasm/post.js), or the relay of the test pages.
  */
 export interface VtestRenderer {
 	/** Once, before any client; resolves with a description. */
@@ -38,7 +38,7 @@ export interface VtestRenderer {
 }
 
 /**
- * The wasm renderer's counters since init (graphics/gl/wasm/kw_virgl.h,
+ * The wasm renderer's counters since init (graphics/virgl/wasm/kw_virgl.h,
  * KW_VIRGL_STAT_*; graphics/.agents/gl.md, Stats). Times are in ms, each command's
  * GL calls included: WebGL runs most of them asynchronously, but a read
  * that returns data waits for the GPU work it reads.
@@ -171,7 +171,7 @@ export class StreamHost {
 	async serve(readable: ReadableStream<Uint8Array>, writable: WritableStream<Uint8Array>, { log = (_: string) => {} } = {}): Promise<void> {
 		const writer = writable.getWriter();
 		const reader = readable.getReader();
-		// The reply direction is never held up (graphics/gl/bridge/README.md, back pressure).
+		// The reply direction is never held up (graphics/virgl/bridge/README.md, back pressure).
 		const send: Send = (type, id, payload) => void writer.write(frame(type, id, payload)).catch(() => {});
 		const mine = new Map<number, number>(); // the stream's client id -> the renderer's
 		const deframer = new Deframer();

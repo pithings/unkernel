@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Guest VA-API without a browser (graphics/va/PROTOCOL.md, graphics/.agents/va.md): VP9
+// Guest VA-API without a browser (graphics/kwva/PROTOCOL.md, graphics/.agents/va.md): VP9
 // header parsing on libvpx's own frame headers, frameToNv12's paths, and
 // VaHost (graphics/js/va.ts) on a fake vsock with a fake WebCodecs whose
 // outputs carry the last byte of the chunk they came from (so replays and
