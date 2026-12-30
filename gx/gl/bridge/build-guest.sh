@@ -5,10 +5,10 @@
 # guest toolchain (cc_guest, guest/lib/env.sh; zig on PATH or $ZIG), the
 # stream link only (no WebSocket, no helper), so libc is all it needs.
 #
-#   gl/bridge/build-guest.sh [OUT]    (default: $build/gl/vtest-bridge)
+#   gx/gl/bridge/build-guest.sh [OUT]    (default: $build/gl/vtest-bridge)
 set -eu
-. "$(cd "$(dirname "$0")/../.." && pwd)/guest/lib/env.sh"
+. "$(cd "$(dirname "$0")/../../.." && pwd)/guest/lib/env.sh"
 need_zig
 out=${1:-$build/gl/vtest-bridge}
 mkdir -p "$(dirname "$out")"
-"${cc_guest[@]}" -Wall -DVTEST_BRIDGE_STREAM_ONLY -o "$out" "$root/gl/bridge/vtest-bridge.c"
+"${cc_guest[@]}" -Wall -DVTEST_BRIDGE_STREAM_ONLY -o "$out" "$root/gx/gl/bridge/vtest-bridge.c"

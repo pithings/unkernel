@@ -3,10 +3,10 @@
 // The page: connects to vtest-bridge (the server it was loaded from), hosts
 // one renderer, and moves each client's bytes between the two in order.
 // ?renderer=wasm (the default) is virglrenderer compiled to wasm
-// (gl/wasm) on this page's WebGL2 context, loaded from ./virgl.mjs or
+// (gx/gl/wasm) on this page's WebGL2 context, loaded from ./virgl.mjs or
 // ?module=URL; ?renderer=relay&relay=ws://HOST:PORT/ is the stand-in that
 // relays to a native server (README.md). ?wait=strict: the wasm renderer
-// answers busy waits as vtest does (gl/wasm/kw_virgl.h, KW_VIRGL_STRICT_WAIT).
+// answers busy waits as vtest does (gx/gl/wasm/kw_virgl.h, KW_VIRGL_STRICT_WAIT).
 // ?ubo=N: the wasm renderer sees at most N uniform blocks per stage.
 import { MUX, encode, decode, connect } from "./mux.js";
 import { RelayRenderer } from "./relay.js";
@@ -117,7 +117,7 @@ async function createRenderer() {
   throw new Error(`unknown renderer ${kind}`);
 }
 
-// The renderer's counters (gl/wasm/post.js, r.totals()), rounded.
+// The renderer's counters (gx/gl/wasm/post.js, r.totals()), rounded.
 function statsLine(t) {
   return Object.entries(t).map(([k, x]) => `${k} ${k.endsWith("Ms") ? x.toFixed(1) : x}`).join(", ");
 }

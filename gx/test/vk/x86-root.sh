@@ -10,7 +10,7 @@
 # root). With GAMEDIR its contents go to /game (owned by uid 1000).
 # x86-game-check.mjs boots it.
 #
-#   test/vk/x86-root.sh [--wayland] [OUT.ext4] [GAMEDIR]
+#   gx/test/vk/x86-root.sh [--wayland] [OUT.ext4] [GAMEDIR]
 #
 # --wayland: for x86-game-check.mjs --wayland: the Wayland client libraries
 # SDL 2 loads (libwayland-client, -cursor, -egl, libxkbcommon) and wland's
@@ -19,7 +19,7 @@
 # Default OUT: $KW_BUILD/vk/x86-root.ext4. Needs curl, xz, ar, mkfs.ext4
 # and zig (kernel/tools/env.sh); downloads about 20 MB from deb.debian.org.
 set -euo pipefail
-root="$(cd "$(dirname "$0")/../.." && pwd)"
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
 . "$root/kernel/tools/env.sh"
 need_zig
 wayland=0
@@ -67,12 +67,12 @@ mkdir -p "$r"/{dev,proc,sys,tmp,run,game,home/user} "$r/usr/lib/kw" "$r/usr/shar
 chmod 1777 "$r/tmp"
 printf 'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:/home/user:/bin/sh\n' >"$r/etc/passwd"
 printf 'root:x:0:\nuser:x:1000:\n' >"$r/etc/group"
-# the ICD for x86-64 glibc, as vk/icd/build.sh builds the guest's
-. "$root/vk/headers.sh"
+# the ICD for x86-64 glibc, as gx/vk/icd/build.sh builds the guest's
+. "$root/gx/vk/headers.sh"
 vk_headers "$work/inc"
 "$zig" cc -target x86_64-linux-gnu.2.36 -O2 -g0 -fPIC -fvisibility=hidden -I "$work/inc" -D_GNU_SOURCE -s \
 	-shared -Wl,-soname,libvulkan_kw.so -o "$r/usr/lib/kw/libvulkan_kw.so" \
-	"$root/vk/icd/icd.c" "$root/vk/icd/link.c" "$root/vk/icd/spirv.c" "$root/vk/icd/wsi.c" -lpthread -ldl -lm
+	"$root/gx/vk/icd/icd.c" "$root/gx/vk/icd/link.c" "$root/gx/vk/icd/spirv.c" "$root/gx/vk/icd/wsi.c" -lpthread -ldl -lm
 cat >"$r/usr/share/vulkan/icd.d/kw_icd.json" <<JSON
 {
     "file_format_version": "1.0.0",

@@ -15,7 +15,7 @@
 //
 // feed and poll return what kw_virgl_feed and kw_virgl_poll do.
 //
-// v.Renderer is the same in the renderer shape of gl/bridge (relay.js):
+// v.Renderer is the same in the renderer shape of gx/gl/bridge (relay.js):
 //   const r = new v.Renderer(gl);      // { inline: true, strictWaits: false } by default
 //   r.onreply = (id, bytes) => ...;    r.onclose = (id, why) => ...;
 //   await r.init(); r.open(id); r.feed(id, bytes); r.close(id);

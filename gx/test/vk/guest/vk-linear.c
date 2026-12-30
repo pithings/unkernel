@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// kwvk linear-tiling images (vk/PROTOCOL.md, Amendments, "Linear-tiling
+// kwvk linear-tiling images (gx/vk/PROTOCOL.md, Amendments, "Linear-tiling
 // images"), the way UE 5.0 reads a CPU-readback texture back: copy an
 // optimal image into a linear one, wait, map its memory and read the texels
 // at vkGetImageSubresourceLayout's row pitch. Then the other way: write the

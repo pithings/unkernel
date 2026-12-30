@@ -19,7 +19,7 @@
 //      Mesa to find /dev/dri); with --gpu0 (?gpu=0) there is no device and
 //      the shell has GALLIUM_DRIVER=virpipe; /tmp/.virgl_test exists either way
 //   R  with the device, unless --no-resize: a display size change reaches the
-//      guest's DRM mode. test/gpu/kms-hotplug.c (built here, written into
+//      guest's DRM mode. gx/test/gpu/kms-hotplug.c (built here, written into
 //      the guest) holds the display at the size the page offers: the
 //      Display window's content box (#fb-layer, display.ts size()). The
 //      window maximized (KW.wm), so that it follows the page: one hotplug
@@ -57,7 +57,7 @@
 //      X.Org's modesetting driver with glamor on /dev/dri/card0 (Debian's
 //      xserver-xorg-core), then glxinfo -B and eglinfo on that X server
 //
-//   node test/gl/page-check.mjs [--port N] [--gpu0] [--eager] [--suspend] [--lose] [--xorg] [--no-apt] [--no-resize] [--inline] [--server URL] [--chrome BIN] [--timeout S] [--cpus N]
+//   node gx/test/gl/page-check.mjs [--port N] [--gpu0] [--eager] [--suspend] [--lose] [--xorg] [--no-apt] [--no-resize] [--inline] [--server URL] [--chrome BIN] [--timeout S] [--cpus N]
 //
 // --cpus N: ?cpus=N (default 1); --cpus 0 leaves it out (the page's default).
 // --inline: ?worker=0 (the kernel on the page's thread; default the page's worker mode).
@@ -342,8 +342,8 @@ process.exit(fails ? 1 : 0);
 async function resizeCheck(evaluate, send) {
 	const bin = join(profile, "kms-hotplug");
 	const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
-	const cc = spawnSync(process.env.ZIG ?? "zig", ["cc", "-target", "aarch64-linux-musl", "-mcpu=generic", "-static", "-O2", "-s", "-o", bin, join(root, "test/gpu/kms-hotplug.c")], { stdio: "inherit" });
-	if (cc.status !== 0) return report("resize", false, "building test/gpu/kms-hotplug.c failed");
+	const cc = spawnSync(process.env.ZIG ?? "zig", ["cc", "-target", "aarch64-linux-musl", "-mcpu=generic", "-static", "-O2", "-s", "-o", bin, join(root, "gx/test/gpu/kms-hotplug.c")], { stdio: "inherit" });
+	if (cc.status !== 0) return report("resize", false, "building gx/test/gpu/kms-hotplug.c failed");
 	const b64 = readFileSync(bin).toString("base64");
 	await evaluate(`KW.vm.exec("sh", ["-c", "base64 -d >/tmp/kms-hotplug && chmod 755 /tmp/kms-hotplug"], { input: ${JSON.stringify(b64)}, timeout: 60000 }).then(() => 1)`);
 	const metrics = (w, h) => send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });

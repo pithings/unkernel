@@ -4,9 +4,9 @@
 # Build virglrenderer (vrend, the GL renderer) and its vtest protocol decoder
 # for the browser: one wasm module, single-threaded, that renders through one
 # WebGL2 context the page hands it. Its C API is kw_virgl.h, its JS helpers
-# post.js; gl/wasm/test/check.mjs runs it in headless Chromium.
+# post.js; gx/gl/wasm/test/check.mjs runs it in headless Chromium.
 #
-# The pieces: virglrenderer 1.3.0 with gl/patches/virglrenderer/ (the single
+# The pieces: virglrenderer 1.3.0 with gx/gl/patches/virglrenderer/ (the single
 # GL context mode, GLES 3.0 and WebGL 2 fixes, emscripten platform fixes, an
 # embedder hook in the vtest decoder), built by meson with emscripten.ini and
 # no EGL, GLX, GBM, DRM, video, Venus or threads; epoxy/ in place of
@@ -16,15 +16,15 @@
 # into logging stubs by gen-gl-missing.py; kw_virgl.c, the GL context hooks
 # and the vtest I/O layer.
 #
-#   gl/wasm/build.sh [toolchain|source|lib|module|all|native]   (default: all)
+#   gx/gl/wasm/build.sh [toolchain|source|lib|module|all|native]   (default: all)
 #
 #   toolchain  emscripten $EMSCRIPTEN_VERSION (pins.sh), fetched and checked,
 #              into vendor/toolchain/emscripten-$EMSCRIPTEN_VERSION
 #   source     virglrenderer $VIRGLRENDERER_TAG into vendor/src/virglrenderer-wasm,
-#              branch kw-wasm = the tag + gl/patches/virglrenderer/*.patch
+#              branch kw-wasm = the tag + gx/gl/patches/virglrenderer/*.patch
 #   lib        meson + ninja: the static libraries (vendor/build/gl-wasm/meson)
 #   module     emcc link: vendor/build/gl-wasm/virgl.mjs and virgl.wasm
-#   native     the same source for this host (EGL), for test/gl/vtest-check.sh:
+#   native     the same source for this host (EGL), for gx/test/gl/vtest-check.sh:
 #              vendor/build/gl-native/vtest/virgl_test_server (needs the
 #              host's libepoxy, gbm, libdrm and EGL development files)
 #
@@ -32,10 +32,10 @@
 # the patches and the files in this directory. An existing kw-wasm branch is
 # never re-applied (rename or delete it to re-apply the series); a commit
 # there is exported with
-#   git -C vendor/src/virglrenderer-wasm format-patch -N -o "$PWD/gl/patches/virglrenderer" $VIRGLRENDERER_COMMIT..kw-wasm
+#   git -C vendor/src/virglrenderer-wasm format-patch -N -o "$PWD/gx/gl/patches/virglrenderer" $VIRGLRENDERER_COMMIT..kw-wasm
 #
 # Two builds of the same inputs are byte for byte the same, wherever the
-# output goes. Check the module with `node gl/wasm/test/check.mjs`.
+# output goes. Check the module with `node gx/gl/wasm/test/check.mjs`.
 #
 # Environment:
 #   KW_BUILD=dir   the outputs go to dir/gl-wasm (as kernel/build.sh)
@@ -44,7 +44,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-. "$here/../../kernel/tools/env.sh"   # root, vendor, build, fetch_verified
+. "$here/../../../kernel/tools/env.sh"   # root, vendor, build, fetch_verified
 . "$here/pins.sh"
 
 emroot="$vendor/toolchain/emscripten-$EMSCRIPTEN_VERSION"
@@ -55,7 +55,7 @@ jobs="$(nproc)"
 need() {
 	local t
 	for t in "$@"; do
-		command -v "$t" >/dev/null || { echo "$t not found (needed by gl/wasm/build.sh)" >&2; exit 1; }
+		command -v "$t" >/dev/null || { echo "$t not found (needed by gx/gl/wasm/build.sh)" >&2; exit 1; }
 	done
 }
 
@@ -111,14 +111,14 @@ prepare_source() {
 	fi
 	if ! git -C "$src" rev-parse -q --verify kw-wasm >/dev/null; then
 		git -C "$src" checkout -q --detach "$VIRGLRENDERER_COMMIT"
-		git_am "$src" "$root"/gl/patches/virglrenderer/*.patch
+		git_am "$src" "$root"/gx/gl/patches/virglrenderer/*.patch
 		git -C "$src" checkout -q -b kw-wasm
 	fi
 	local npatch ncommit
-	npatch=$(ls "$root"/gl/patches/virglrenderer/*.patch | wc -l)
+	npatch=$(ls "$root"/gx/gl/patches/virglrenderer/*.patch | wc -l)
 	ncommit=$(git -C "$src" rev-list --count "$VIRGLRENDERER_COMMIT..kw-wasm")
 	if [ "$npatch" != "$ncommit" ]; then
-		echo "warning: kw-wasm in $src has $ncommit commits on $VIRGLRENDERER_TAG, gl/patches/virglrenderer has $npatch patches" >&2
+		echo "warning: kw-wasm in $src has $ncommit commits on $VIRGLRENDERER_TAG, gx/gl/patches/virglrenderer has $npatch patches" >&2
 	fi
 }
 
@@ -131,7 +131,7 @@ build_lib() {
 	# neither winsys).
 	cat >"$out/pkgconfig/epoxy.pc.tmp" <<-EOF
 		Name: epoxy
-		Description: epoxy stand-in for emscripten WebGL2 (gl/wasm/epoxy)
+		Description: epoxy stand-in for emscripten WebGL2 (gx/gl/wasm/epoxy)
 		Version: 1.5.10
 		epoxy_has_glx=0
 		epoxy_has_egl=0

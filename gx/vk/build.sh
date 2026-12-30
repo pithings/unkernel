@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# Builds guest Vulkan's pieces (.agents/vk.md), as gl/wasm/build.sh builds
+# Builds guest Vulkan's pieces (.agents/vk.md), as gx/gl/wasm/build.sh builds
 # guest GL's renderer:
 #
-#   vk/build.sh [all|naga|icd]   (default: all)
+#   gx/vk/build.sh [all|naga|icd]   (default: all)
 #
 #   naga   the SPIR-V -> WGSL translator, $KW_BUILD/vk/kwvk-naga.wasm
-#          (vk/naga/build.sh; needs cargo and the wasm32-unknown-unknown
+#          (gx/vk/naga/build.sh; needs cargo and the wasm32-unknown-unknown
 #          target), which `pnpm build` copies to dist/kwvk-naga.wasm
 #   icd    the guest's ICD and its test programs for aarch64,
-#          $KW_BUILD/vk/libvulkan_kw.so, kw_icd.json, vk-* (vk/icd/build.sh;
-#          zig and the pinned Vulkan headers, vk/pins.sh), which the base
+#          $KW_BUILD/vk/libvulkan_kw.so, kw_icd.json, vk-* (gx/vk/icd/build.sh;
+#          zig and the pinned Vulkan headers, gx/vk/pins.sh), which the base
 #          build (guest/base/build.sh) also runs for the kw layer
 #
 # `all` builds the translator only where cargo can target wasm32 (else it

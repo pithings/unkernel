@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // kwva: the guest's VA-API driver (libva's kw_drv_video.so). Decode, and
 // encode where the host has an encoder (VAEntrypointEncSlice: VP9):
-// every picture's buffers go to the host (va/PROTOCOL.md) over one stream
+// every picture's buffers go to the host (gx/va/PROTOCOL.md) over one stream
 // per VADisplay (AF_VSOCK, host CID 2, port 1024; KWVA_LINK=vsock:, tcp:
 // or unix:), where WebCodecs' VideoDecoder decodes it; the host says when
 // each picture is ready, and its pixels come back as NV12 only when the
@@ -28,7 +28,7 @@
 // guest's camera (kwcam, uapi/linux/kwcam.h) that the app holds, unchanged
 // since the host wrote its frame, the driver names that frame by the id the
 // kernel keeps with the buffer and the host encodes its own copy of it:
-// nothing crosses (va/PROTOCOL.md "enc", src.camera).
+// nothing crosses (gx/va/PROTOCOL.md "enc", src.camera).
 //
 // Threads: one mutex (mu) guards the driver's state; a reader thread reads
 // every frame from the host (replies to requests, picture notices), so
@@ -74,7 +74,7 @@
 #define KWVA_PORT 1024
 #define KWVA_VERSION 5
 #define MAX_PROFILES 12
-/* the largest frame either way (va/PROTOCOL.md): a picture's buffers, or a picture read back */
+/* the largest frame either way (gx/va/PROTOCOL.md): a picture's buffers, or a picture read back */
 #define MAX_FRAME (64u << 20)
 /* a picture's buffers, with room for the JSON */
 #define MAX_PICTURE (MAX_FRAME - (1u << 20))
@@ -272,7 +272,7 @@ static int js_nums(const char *v, double *out, int max)
 
 struct codec {
 	VAProfile profile;
-	const char *name; /* the profile on the wire (va/PROTOCOL.md) */
+	const char *name; /* the profile on the wire (gx/va/PROTOCOL.md) */
 	/* the smallest element size of each buffer type this codec needs (0: any) */
 	uint32_t min_size[VAProbabilityBufferType + 1];
 	/* the reference surfaces its picture parameters name (VA_INVALID_SURFACE: none), at most 16 */
@@ -501,14 +501,14 @@ enum { PIC_NONE, PIC_PENDING, PIC_READY, PIC_FAILED };
 /*
  * A surface's pixels (store_* below): NV12 in this process's memory, in
  * nv12_layout(). A surface whose memory is a host-held picture (a
- * VideoFrame, for export; va/PROTOCOL.md "export") would be another kind of
+ * VideoFrame, for export; gx/va/PROTOCOL.md "export") would be another kind of
  * store behind the same functions.
  */
 struct store {
 	uint8_t *pix;
 	uint64_t pic; /* the picture in pix; 0: none (black once filled for no picture: PIC_BLACK) */
 	int fetching; /* a readback into pix is in flight */
-	/* exported (va/PROTOCOL.md "export"): the planes' virtio-gpu resources (Y: R8, CbCr: R8G8), on xfd */
+	/* exported (gx/va/PROTOCOL.md "export"): the planes' virtio-gpu resources (Y: R8, CbCr: R8G8), on xfd */
 	uint32_t xbo[2], xres[2];
 	int xfd, exporting;
 };
@@ -568,7 +568,7 @@ struct kw_surface {
 	 * Pixels the guest wrote (vaPutImage, a derived image mapped for
 	 * writing): while guest_pic is still its picture, the store is the
 	 * surface's content, generation gen; kept: the generation the host keeps
-	 * a copy of (va/PROTOCOL.md "enc"), sent no more
+	 * a copy of (gx/va/PROTOCOL.md "enc"), sent no more
 	 */
 	int guest;
 	uint64_t guest_pic;
@@ -672,7 +672,7 @@ struct drv {
 #define LOCK(d) pthread_mutex_lock(&(d)->mu)
 #define UNLOCK(d) pthread_mutex_unlock(&(d)->mu)
 
-/* ---- the link (vk/PROTOCOL.md's framing: u32 total, u32 JSON length, JSON, pad to 4, binary) ---- */
+/* ---- the link (gx/vk/PROTOCOL.md's framing: u32 total, u32 JSON length, JSON, pad to 4, binary) ---- */
 
 static int link_connect(void)
 {
@@ -1071,7 +1071,7 @@ static const struct codec *codec_of(VAProfile p)
 
 /* ---- surface pixel storage ---- */
 
-/* NV12 as both sides lay it out (va/PROTOCOL.md "get"): pitch a multiple of 64, UV right after Y */
+/* NV12 as both sides lay it out (gx/va/PROTOCOL.md "get"): pitch a multiple of 64, UV right after Y */
 static void nv12_layout(int w, int h, uint32_t *pitch, uint32_t *uv, size_t *size)
 {
 	uint32_t p = ((uint32_t)w + 63) & ~63u;
@@ -1157,7 +1157,7 @@ static int surface_put(struct kw_surface *s);
 
 /*
  * The guest's pixels of an exported surface to the host, which writes them
- * into its resources before it answers (va/PROTOCOL.md "put"): what an app
+ * into its resources before it answers (gx/va/PROTOCOL.md "put"): what an app
  * wrote with vaPutImage or a derived image (ffmpeg's and mpv's hwupload)
  * reaches importers (a compositor sampling the dmabuf after the app's next
  * commit). mu held, released while it waits. Nothing for a surface not
@@ -1354,7 +1354,7 @@ static void store_repack_bgrx(struct kw_surface *s, const uint8_t *src, size_t l
 }
 
 /*
- * The surface's picture into its storage (va/PROTOCOL.md "get"), once per
+ * The surface's picture into its storage (gx/va/PROTOCOL.md "get"), once per
  * picture: waits for its decode first. mu held, released while waiting.
  * A failed picture reads back as what the host gives instead (the last
  * good one) and succeeds; only a dead link fails.
@@ -2330,7 +2330,7 @@ static VAStatus kw_RenderPicture(VADriverContextP ctx, VAContextID context, VABu
 }
 
 /*
- * An encode picture (va/PROTOCOL.md "enc"): its buffers, and the input
+ * An encode picture (gx/va/PROTOCOL.md "enc"): its buffers, and the input
  * surface's pixels unless the host has them (its kept copy of an unchanged
  * surface, or the decoded picture the surface holds). It completes when the
  * host's notice brings the chunk into the coded buffer the picture
@@ -2512,7 +2512,7 @@ static VAStatus kw_EndPicture(VADriverContextP ctx, VAContextID context)
 	if (!k->codec) {
 		/*
 		 * Video processing: NV12 into a BGRX surface, done on the host from its
-		 * copy of the input's picture when that completes (va/PROTOCOL.md "vpp").
+		 * copy of the input's picture when that completes (gx/va/PROTOCOL.md "vpp").
 		 */
 		struct kw_surface *in = k->have_pic ? tab_get(&d->surfaces, k->vpp_src) : NULL;
 		if (!in || !s->rgb || in->imp) {
@@ -3096,7 +3096,7 @@ static VAStatus kw_QuerySurfaceAttributes(VADriverContextP ctx, VAConfigID confi
 	return VA_STATUS_SUCCESS;
 }
 
-/* ---- zero-copy output: vaExportSurfaceHandle (va/PROTOCOL.md "export") ---- */
+/* ---- zero-copy output: vaExportSurfaceHandle (gx/va/PROTOCOL.md "export") ---- */
 
 #define KW_FOURCC(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 #define KW_DRM_R8 KW_FOURCC('R', '8', ' ', ' ')
@@ -3387,7 +3387,7 @@ static VAStatus kw_QueryVideoProcPipelineCaps(VADriverContextP ctx, VAContextID 
 
 /* ---- init ---- */
 
-/* the hello (va/PROTOCOL.md): which profiles the host's WebCodecs decodes; mu held */
+/* the hello (gx/va/PROTOCOL.md): which profiles the host's WebCodecs decodes; mu held */
 static int hello(struct drv *d)
 {
 	struct jb b = {0};

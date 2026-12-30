@@ -558,7 +558,7 @@ async function snapshotIdleContext(vm, vmOpts, result, run) {
 	return vm2;
 }
 
-// test/gpu/window-image.c's picture, 64x48, by quadrant (TL, TR, BL, BR) as
+// gx/test/gpu/window-image.c's picture, 64x48, by quadrant (TL, TR, BL, BR) as
 // premultiplied RGBA
 const WIN = { w: 64, h: 48, quads: [[255, 0, 0, 255], [0, 128, 0, 128], [0, 0, 0, 0], [0, 0, 64, 64]] };
 const XFORMATS = new Set([0x34325258, 0x34324258]); // XR24, XB24

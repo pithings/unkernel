@@ -2,22 +2,22 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 # Builds kwva, the guest's VA-API driver (kw_drv_video.so, .agents/va.md),
-# and its test programs va-decode and va-encode (va/test/: the driver
+# and its test programs va-decode and va-encode (gx/va/test/: the driver
 # through its vtable, without libva).
 #
-#   va/build.sh          aarch64 glibc (the Debian guest): $build/va/
-#                        kw_drv_video.so, va-decode and va-encode; the base
-#                        build (guest/base/build.sh) puts the driver into the
-#                        kw layer
-#   va/build.sh native   this host: $build/va/native/, for test/va/relay.mjs
+#   gx/va/build.sh          aarch64 glibc (the Debian guest): $build/va/
+#                           kw_drv_video.so, va-decode and va-encode; the base
+#                           build (guest/base/build.sh) puts the driver into
+#                           the kw layer
+#   gx/va/build.sh native   this host: $build/va/native/, for gx/test/va/relay.mjs
 #
-# The libva headers are pinned (va/pins.sh, fetched by va/headers.sh), so
+# The libva headers are pinned (gx/va/pins.sh, fetched by gx/va/headers.sh), so
 # the build needs none on the host; neither program links libva.
 set -eu
-. "$(cd "$(dirname "$0")/.." && pwd)/kernel/tools/env.sh"
+. "$(cd "$(dirname "$0")/../.." && pwd)/kernel/tools/env.sh"
 mode=${1:-guest}
-src="$root/va"
-. "$root/va/headers.sh"
+src="$root/gx/va"
+. "$root/gx/va/headers.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 va_headers "$work/inc"

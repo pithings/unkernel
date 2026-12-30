@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 //
 // kwvk-naga: translates Vulkan SPIR-V to WGSL for the WebGPU host renderer
-// (js/core/vk-shader.ts, contract in vk/PROTOCOL.md "Shaders and
+// (gx/js/vk-shader.ts, contract in gx/vk/PROTOCOL.md "Shaders and
 // coordinates"). A plain C ABI, no wasm-bindgen:
 //
 //   kwvk_alloc(len) -> ptr, kwvk_free(ptr, len)
@@ -55,7 +55,7 @@ use std::fmt::Write as _;
 // each map differently (on wasm32 from a count of the maps made before), and
 // iteration order reaches the output in places (ids, declaration order), so
 // the same module translated twice gave different WGSL. With a fixed seed the
-// output depends on the input alone (vk/naga/test/run.ts checks).
+// output depends on the input alone (gx/vk/naga/test/run.ts checks).
 type FixedState = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
 pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V, FixedState>;
 pub(crate) type HashSet<K> = std::collections::HashSet<K, FixedState>;
@@ -1035,7 +1035,7 @@ fn split_input_blocks(module: &mut naga::Module) {
 // WGSL has no point size: drop gl_PointSize from the entry point's result
 // struct and from the values spv-in's wrapper composes for it. With opts
 // pointSize it becomes a plain output at that location (points drawn as
-// quads: js/core/vk-points.ts).
+// quads: gx/js/vk-points.ts).
 fn drop_point_size(module: &mut naga::Module, keep: Option<u32>) -> Result<(), String> {
 	let is_ps = |b: &Option<naga::Binding>| matches!(b, Some(naga::Binding::BuiltIn(naga::BuiltIn::PointSize)));
 	for ep in module.entry_points.iter_mut() {

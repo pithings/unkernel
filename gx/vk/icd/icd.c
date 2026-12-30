@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // kwvk: the Vulkan 1.0 entry points. Instance, physical device, device,
 // queue, memory, fences and command recording are guest-side; every other
-// object is created on the host by a message (vk/PROTOCOL.md).
+// object is created on the host by a message (gx/vk/PROTOCOL.md).
 #include "kwvk.h"
 #include "spirv.h"
 
@@ -242,7 +242,7 @@ static API VkResult CALL kw_vkEnumerateDeviceLayerProperties(VkPhysicalDevice pd
 }
 
 /* The host's maxBindGroups: push constants take the group after a layout's
- * sets (vk/PROTOCOL.md). */
+ * sets (gx/vk/PROTOCOL.md). */
 static uint32_t kw_bind_groups = 4;
 
 static uint32_t lim(const char *limits, const char *name, uint32_t dflt)
@@ -317,7 +317,7 @@ static void pd_init(struct kw_physical_device *pd, struct kw_reply *rep, int wgp
 	memcpy(p->pipelineCacheUUID, "kwvk-webgpu-0001", 16);
 
 	/* The subgroup size: what the host translates the subgroup builtins for
-	 * (vk/PROTOCOL.md, Amendments, "Subgroup size"); an older host says
+	 * (gx/vk/PROTOCOL.md, Amendments, "Subgroup size"); an older host says
 	 * nothing and gets 1, as before (KWVK_SUBGROUP_SIZE then has no effect). */
 	{
 		double sg = js_num(js_get(rep->json, "subgroupSize"), 1);
@@ -406,10 +406,10 @@ static void pd_init(struct kw_physical_device *pd, struct kw_reply *rep, int wgp
 	l->mipmapPrecisionBits = 4;
 	l->maxDrawIndexedIndexValue = 0xffffffffu;
 	/* multiDrawIndirect: the host draws an indirect call's drawCount records
-	 * one by one (js/core/vk-exec.ts), so any count works; 2^16 - 1 is the
+	 * one by one (gx/js/vk-exec.ts), so any count works; 2^16 - 1 is the
 	 * least the spec allows with the feature */
 	l->maxDrawIndirectCount = 65535;
-	l->maxSamplerLodBias = 15; /* in the shader (js/core/vk-sampler.ts), as border colours are */
+	l->maxSamplerLodBias = 15; /* in the shader (gx/js/vk-sampler.ts), as border colours are */
 	l->maxSamplerAnisotropy = 16;
 	l->maxViewports = 1;
 	l->maxViewportDimensions[0] = l->maxViewportDimensions[1] = t2;
@@ -444,7 +444,7 @@ static void pd_init(struct kw_physical_device *pd, struct kw_reply *rep, int wgp
 	l->timestampPeriod = 1;
 	l->discreteQueuePriorities = 2;
 	l->pointSizeRange[0] = 1;
-	l->pointSizeRange[1] = 8192; /* drawn as quads by the host: js/core/vk-points.ts */
+	l->pointSizeRange[1] = 8192; /* drawn as quads by the host: gx/js/vk-points.ts */
 	l->pointSizeGranularity = 0.125f;
 	l->lineWidthRange[0] = l->lineWidthRange[1] = 1;
 	l->strictLines = VK_FALSE;
@@ -475,7 +475,7 @@ static void pd_init(struct kw_physical_device *pd, struct kw_reply *rep, int wgp
 	f->multiDrawIndirect = 1; /* GZDoom's ZVulkan takes no device without it */
 	f->occlusionQueryPrecise = 0;
 	pd->f16 = HAS("shader-f16");
-	/* layered rendering from the vertex stage (vk/PROTOCOL.md, Amendments,
+	/* layered rendering from the vertex stage (gx/vk/PROTOCOL.md, Amendments,
 	 * "Layer from the vertex stage") */
 	pd->vertex_layer = js_num(js_get(rep->json, "vertexLayer"), 0) != 0;
 	if (pd->vertex_layer)
@@ -485,7 +485,7 @@ static void pd_init(struct kw_physical_device *pd, struct kw_reply *rep, int wgp
 		pd->timestamp_bits = 64;
 	}
 	/* the translator flattens constant-size descriptor arrays, dynamic
-	 * indices included (vk/PROTOCOL.md) */
+	 * indices included (gx/vk/PROTOCOL.md) */
 	f->shaderSampledImageArrayDynamicIndexing = 1;
 	f->shaderUniformBufferArrayDynamicIndexing = 1;
 	f->shaderStorageBufferArrayDynamicIndexing = 1;
@@ -497,7 +497,7 @@ static void pd_init(struct kw_physical_device *pd, struct kw_reply *rep, int wgp
 	f->shaderImageGatherExtended = 1;
 	/* DXVK makes no Direct3D 10 or 11 device without these, which most
 	 * programs never use: it is told they are there, and their use is
-	 * refused or approximated where it happens (vk/PROTOCOL.md, Amendments,
+	 * refused or approximated where it happens (gx/vk/PROTOCOL.md, Amendments,
 	 * "Features for DXVK") */
 	pd->dxvk = dxvk;
 	if (dxvk) {
@@ -566,7 +566,7 @@ static void pd_init(struct kw_physical_device *pd, struct kw_reply *rep, int wgp
 	 * mapped is read back at every wait, so apps that prefer it on an
 	 * integrated GPU (ggml puts every device buffer there, SDL3's GPU API
 	 * its uniform buffers) are steered to device-only memory or the plain
-	 * host-visible type (vk/PROTOCOL.md, Amendments). */
+	 * host-visible type (gx/vk/PROTOCOL.md, Amendments). */
 	m->memoryTypeCount = 2;
 	m->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 	m->memoryTypes[0].heapIndex = 0;
@@ -588,7 +588,7 @@ static API VkResult CALL kw_vkCreateInstance(const VkInstanceCreateInfo *ci, con
 	 * choice); the reply says what the host translates for (pd_init) */
 	jb_printf(&b, "{\"op\":\"hello\",\"version\":1,\"subgroupSize\":%u", kw_subgroup_request());
 	/* the engine's name: a hint for which way the app's viewports point,
-	 * so pipelines are made for that first (vk/PROTOCOL.md, Amendments,
+	 * so pipelines are made for that first (gx/vk/PROTOCOL.md, Amendments,
 	 * "Y flip hint") */
 	const VkApplicationInfo *ai = ci ? ci->pApplicationInfo : NULL;
 	if (ai && ai->pEngineName) {
@@ -683,7 +683,7 @@ static VkFormatFeatureFlags fmt_features(uint32_t c)
 }
 
 /* what a linear-tiling image of a format with caps bit 128 can do: be
- * sampled, copied and blitted from (vk/PROTOCOL.md, Amendments,
+ * sampled, copied and blitted from (gx/vk/PROTOCOL.md, Amendments,
  * "Linear-tiling images"); nothing without the bit (an older host) */
 #define KW_CAP_LINEAR 128u
 /* images of one sample only (Amendments, "One sample only") */
@@ -1156,7 +1156,7 @@ void kw_flush_writes(struct kw_device *d, struct kw_memory *only)
 }
 
 /* with d->mu held: at vkQueueSubmit, only what its commands may read or
- * write (vk/PROTOCOL.md, Amendments, "Submit flush") */
+ * write (gx/vk/PROTOCOL.md, Amendments, "Submit flush") */
 static void flush_list(struct kw_device *d, const struct kw_written *l, size_t n)
 {
 	for (size_t i = 0; i < n; i++) {
@@ -1275,7 +1275,7 @@ void kw_readback(struct kw_device *d, struct kw_memory *only)
 			b->dirty.n = 0;
 			if (b->offset >= b->mem->size)
 				continue;
-			/* only the ranges submitted work may have written (vk/PROTOCOL.md) */
+			/* only the ranges submitted work may have written (gx/vk/PROTOCOL.md) */
 			uint64_t size = (b->size + 3) & ~3ull, room = round4(b->mem->size) - b->offset;
 			if (size > room)
 				size = room;
@@ -1454,7 +1454,7 @@ uint32_t kw_create_image_msg(struct kw_device *d, const VkImageCreateInfo *ci)
 }
 
 /*
- * A linear-tiling image (vk/PROTOCOL.md, Amendments, "Linear-tiling
+ * A linear-tiling image (gx/vk/PROTOCOL.md, Amendments, "Linear-tiling
  * images"): the host makes the texture and a buffer of its texels, rows
  * rowPitch bytes apart, and keeps the two in step; here the buffer is a
  * kw_buffer like any other (bound with the image, its CPU writes sent at
@@ -1641,7 +1641,7 @@ static API VkResult CALL kw_vkCreateImageView(VkDevice dh, const VkImageViewCrea
 DESTROY_FN(ImageView, VkImageView)
 
 /* texel buffer views: made on the host (a storage binding of the buffer and
- * the shader's parameters: vk/PROTOCOL.md, Amendments, "Texel buffers");
+ * the shader's parameters: gx/vk/PROTOCOL.md, Amendments, "Texel buffers");
  * kept here for the device memory tracking of the sets they are written to.
  * A format the host does not list for the buffer's texel usages is refused. */
 static API VkResult CALL kw_vkCreateBufferView(VkDevice dh, const VkBufferViewCreateInfo *ci, const VkAllocationCallbacks *a, VkBufferView *out)
@@ -2746,7 +2746,7 @@ static API VkResult CALL kw_vkWaitForFences(VkDevice dh, uint32_t n, const VkFen
 /*
  * Semaphores. The one queue runs in submission order, so binary semaphores
  * between submits need nothing. Timeline semaphores keep their values
- * guest-side (vk/PROTOCOL.md, Amendments, "Timeline semaphores"):
+ * guest-side (gx/vk/PROTOCOL.md, Amendments, "Timeline semaphores"):
  *   - `submitted` is the highest value that sent work or vkSignalSemaphore
  *     gives. A queue wait for a value above it holds that submit in the
  *     ICD, with every later one, until a vkSignalSemaphore or the release
@@ -3243,7 +3243,7 @@ static API VkResult CALL kw_vkResetCommandBuffer(VkCommandBuffer c, VkCommandBuf
 /*
  * The GPU may write [lo, hi) of b (hi past the end: to its end). A range may
  * only be narrower than the buffer where the command says exactly what it
- * writes; when unsure, the whole buffer (vk/PROTOCOL.md, readBuffer).
+ * writes; when unsure, the whole buffer (gx/vk/PROTOCOL.md, readBuffer).
  */
 #define KW_WHOLE UINT64_MAX
 static void cb_list_add(struct kw_written **list, size_t *n, size_t *cap, struct kw_buffer *b, uint64_t lo, uint64_t hi)
@@ -4031,7 +4031,7 @@ static void submit_send(struct kw_device *d, struct kw_cmdbuf *const *cbs, uint3
 	}
 	JS(&j, "]}");
 	uint64_t seq = ++d->seq;
-	/* the rule fences have (vk/PROTOCOL.md, Amendments, "Fences at
+	/* the rule fences have (gx/vk/PROTOCOL.md, Amendments, "Fences at
 	 * submit"): what may write memory the app can read is done at its reply */
 	int slow = d->fence_sync || writes_mapped;
 	uint32_t fast = 0;

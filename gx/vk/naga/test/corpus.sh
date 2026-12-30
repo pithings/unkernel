@@ -6,9 +6,9 @@
 # $KW_BUILD/vk/corpus and compiles the GLSL for Vulkan 1.0 and 1.3, plain
 # and spirv-opt -O (GTK: as its meson.build does); SDL 3's GPU shaders
 # (DXC-compiled SPIR-V embedded in headers) as shipped. Then:
-#   node vk/naga/test/corpus.ts $KW_BUILD/vk/corpus/spv
+#   node gx/vk/naga/test/corpus.ts $KW_BUILD/vk/corpus/spv
 set -euo pipefail
-root="$(cd "$(dirname "$0")/../../.." && pwd)"
+root="$(cd "$(dirname "$0")/../../../.." && pwd)"
 dir="${KW_BUILD:-$root/vendor/build}/vk/corpus"
 mkdir -p "$dir"
 cd "$dir"
@@ -78,6 +78,6 @@ if [ ! -d llamacpp ]; then
 	git clone -q --depth 1 --filter=blob:none --sparse https://github.com/ggml-org/llama.cpp.git llamacpp
 	git -C llamacpp sparse-checkout set ggml/src/ggml-vulkan
 fi
-python3 -I "$root/vk/naga/test/llama-shaders.py" llamacpp/ggml/src/ggml-vulkan/vulkan-shaders spv/llama >/dev/null
+python3 -I "$root/gx/vk/naga/test/llama-shaders.py" llamacpp/ggml/src/ggml-vulkan/vulkan-shaders spv/llama >/dev/null
 rm -rf spv/llama/src
 for d in spv/*; do echo "$d: $(ls "$d" | wc -l)"; done

@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Run gl/wasm/test/index.html in headless Chromium against the wasm
+// Run gx/gl/wasm/test/index.html in headless Chromium against the wasm
 // virglrenderer build and exit 0 when the module loaded, the renderer started
 // on WebGL2, answered the capability queries, answered a waiting busy wait
 // ahead of its fence and parked and answered a second, and served two clients of the inline dialect (index.html says
 // what each stage does), and virtio-gpu's capsets have the ids, versions and
 // sizes the SDK's device offers before the module is loaded (VIRGL_CAPSETS,
-// js/core/gl-gpu.ts, passed to the page); 1 otherwise; 2 when it could not
+// gx/js/gl-gpu.ts, passed to the page); 1 otherwise; 2 when it could not
 // run (no build, no browser, timeout). Prints the page's JSON result.
 //
-//   node gl/wasm/test/check.mjs [--out DIR] [--browser BIN] [--timeout S] [--keep-log] [--glcheck]
+//   node gx/gl/wasm/test/check.mjs [--out DIR] [--browser BIN] [--timeout S] [--keep-log] [--glcheck]
 //
 //   --out DIR      the build to test (virgl.mjs, virgl.wasm); default
 //                  $KW_BUILD/gl-wasm or vendor/build/gl-wasm
@@ -40,7 +40,7 @@ const browser = opt('--browser', process.env.CHROMIUM || 'chromium-headless');
 const timeout = Number(opt('--timeout', '120')) * 1000;
 
 if (!existsSync(join(outDir, 'virgl.mjs'))) {
-  console.error(`no build in ${outDir} (run gl/wasm/build.sh)`);
+  console.error(`no build in ${outDir} (run gx/gl/wasm/build.sh)`);
   process.exit(2);
 }
 
@@ -83,7 +83,7 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 // The capsets the SDK's device offers without the module (id:version:size,...).
-const { VIRGL_CAPSETS } = await import(join(root, 'js/core/gl-gpu.ts'));
+const { VIRGL_CAPSETS } = await import(join(root, 'gx/js/gl-gpu.ts'));
 const capsets = VIRGL_CAPSETS.map((c) => `${c.id}:${c.version}:${c.size}`).join(',');
 const url = `http://127.0.0.1:${server.address().port}/test/index.html?report=1&capsets=${capsets}${args.includes('--glcheck') ? '&glcheck=1' : ''}`;
 

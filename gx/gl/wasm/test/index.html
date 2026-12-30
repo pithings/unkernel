@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (C) 2026 Pooya Parsa <pooya@pi0.io> -->
 <!--
-  Check of the wasm virglrenderer module (gl/wasm/build.sh): load it,
+  Check of the wasm virglrenderer module (gx/gl/wasm/build.sh): load it,
   start the renderer on a WebGL2 context and query its capabilities through
   the vtest protocol as Mesa's vtest winsys does (CREATE_RENDERER, protocol
   version handshake, GET_CAPS2, GET_CAPSET), feeding the bytes in odd-sized
@@ -11,9 +11,9 @@
   a fence must be answered at once (ahead of the fence), a second one
   behind another fence must park the client and be answered by
   kw_virgl_poll from a later task, and two clients of the inline dialect (protocol version 3,
-  transfer data in the stream, as gl/bridge speaks it) must get their own
+  transfer data in the stream, as gx/gl/bridge speaks it) must get their own
   resource ids and move data through a texture; last, Module.virgl.Renderer
-  (the renderer shape of gl/bridge) must answer a parked busy wait by itself,
+  (the renderer shape of gx/gl/bridge) must answer a parked busy wait by itself,
   and virtio-gpu's entry (Module.virgl.gpu) must give a capset without the
   transfers in the command stream (and, with ?capsets=id:version:size,...,
   capsets of exactly those versions and sizes: what the SDK's device offers
@@ -268,7 +268,7 @@ async function main() {
   out.stages.busyWait = true;
   v.close(c);
 
-  // the inline dialect (KW_VIRGL_INLINE, as gl/bridge speaks it): protocol
+  // the inline dialect (KW_VIRGL_INLINE, as gx/gl/bridge speaks it): protocol
   // version 3 without fds, renderer-chosen resource ids, transfer data in
   // the stream; two clients at once
   stage('inline');
@@ -313,7 +313,7 @@ async function main() {
   v.close(a);
   v.close(b);
 
-  // the same through v.Renderer (the renderer shape of gl/bridge), which
+  // the same through v.Renderer (the renderer shape of gx/gl/bridge), which
   // polls a parked client by itself
   stage('renderer');
   const ren = new v.Renderer(glUsed);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // va-encode: kwva's VP9 encode driven through the driver's vtable, without
-// libva or a display (a test program for va/build.sh's guest and native
+// libva or a display (a test program for gx/va/build.sh's guest and native
 // builds): dlopens the driver, encodes FRAMES frames of a moving test
 // pattern as ffmpeg's vp9_vaapi does (CQP or a bitrate, a key frame every
 // GOP frames, P frames referring to the last, vaSyncBuffer, the coded

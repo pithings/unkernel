@@ -3,7 +3,7 @@
 #version 450
 // 512 invocations reducing through shared memory (ggml's norm family): on a
 // device allowing 256 the translator runs each invocation as 2 virtual ones
-// (vk/naga/src/virt.rs), so the pipeline is made and the sum is right.
+// (gx/vk/naga/src/virt.rs), so the pipeline is made and the sum is right.
 layout(local_size_x = 512) in;
 layout(set = 0, binding = 0) buffer B { float v[]; } b;
 shared float s[512];

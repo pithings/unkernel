@@ -5,7 +5,7 @@
 // page's Vite dev server (web/, on a free port, or --port N) with the base
 // bundle that carries the ICD (KW_KERNEL: $KW_BUILD/vk/base/unkernel.wasm
 // where it exists, or --kernel FILE; else the dev server's own choice),
-// imports the prepared data disk (test/vk/debian-disk.mjs: libvulkan1,
+// imports the prepared data disk (gx/test/vk/debian-disk.mjs: libvulkan1,
 // vulkan-tools, weston; as a gzipped kwsparse next to it, made here once)
 // into the fresh profile's data disk, loads the page's default URL
 // (Debian; no ?vk=1) and checks, in the real page:
@@ -45,7 +45,7 @@
 //      monitor-*.png (the page) and monitor-vulkan-*.png (the panel), idle
 //      and vkcube
 //
-//   node test/vk/page-check.mjs [--port N] [--kernel FILE] [--built] [--inline] [--fresh] [--no-tile] [--relay FILE] [--shots DIR] [--chrome BIN] [--timeout S] [--verbose]
+//   node gx/test/vk/page-check.mjs [--port N] [--kernel FILE] [--built] [--inline] [--fresh] [--no-tile] [--relay FILE] [--shots DIR] [--chrome BIN] [--timeout S] [--verbose]
 //
 // --built: the built Node server (web/.output) instead of the dev server;
 // its kernel is the one the build took (build with KW_KERNEL=FILE
@@ -129,7 +129,7 @@ function decodePng(buf) {
 
 if (!fresh && !existsSync(diskGz)) {
 	if (!existsSync(disk)) {
-		say("making the prepared disk (test/vk/debian-disk.mjs)");
+		say("making the prepared disk (gx/test/vk/debian-disk.mjs)");
 		if (spawnSync(process.execPath, [join(here, "debian-disk.mjs")], { stdio: "inherit" }).status !== 0) {
 			console.error("the prepared disk could not be made");
 			process.exit(2);

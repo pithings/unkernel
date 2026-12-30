@@ -50,12 +50,12 @@ int main(void)
 	static const uint32_t compute[] = {1, 2, 3};
 	static const uint32_t malformed[] = {0x07230203, 0x00010000, 0, 2, 0, 0};
 	int fail = 0;
-	fail += check("vk/naga/test/shaders/buffer.comp.spv", declared, 1);
-	fail += check("vk/naga/test/shaders/buffer.comp.opt.spv", declared, 1);
-	fail += check("vk/naga/test/shaders/unwritten.comp.spv", compute, 3);
-	fail += check("vk/naga/test/shaders/unwritten.comp.opt.spv", compute, 3);
-	fail += check("vk/naga/test/shaders/unwritten.vert.spv", NULL, 0);
-	fail += check("vk/naga/test/shaders/unwritten.vert.opt.spv", NULL, 0);
+	fail += check("gx/vk/naga/test/shaders/buffer.comp.spv", declared, 1);
+	fail += check("gx/vk/naga/test/shaders/buffer.comp.opt.spv", declared, 1);
+	fail += check("gx/vk/naga/test/shaders/unwritten.comp.spv", compute, 3);
+	fail += check("gx/vk/naga/test/shaders/unwritten.comp.opt.spv", compute, 3);
+	fail += check("gx/vk/naga/test/shaders/unwritten.vert.spv", NULL, 0);
+	fail += check("gx/vk/naga/test/shaders/unwritten.vert.opt.spv", NULL, 0);
 	uint32_t out;
 	if (kw_spirv_writable(malformed, sizeof malformed / sizeof malformed[0], &out, 1) != -1) {
 		fputs("malformed SPIR-V did not take the conservative fallback\n", stderr);

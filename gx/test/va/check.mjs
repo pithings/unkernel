@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Guest VA-API end to end in headless Chrome (WebCodecs): unkernel, the SDK
-// from its sources (js/ served as JavaScript through Node's
+// from its sources (js/ and gx/js/ served as JavaScript through Node's
 // module.stripTypeScriptTypes), boots Debian with the prepared data disk
 // (debian-disk.mjs: vainfo, ffmpeg, mpv from apt, made once), `va: true` and
 // `gpu: true` (the virtio-gpu device: libva's DRM display, and the name it
@@ -68,7 +68,7 @@
 //              (--mpv-frames, default 120): frames/s and the guest's CPU
 //              time per frame, judged as above
 //
-//   node test/va/check.mjs [--worker] [--no-push] [--kernel FILE] [--samples DIR] [--skip a,b] [--cmd SHELL] [--out DIR] [--browser BIN]
+//   node gx/test/va/check.mjs [--worker] [--no-push] [--kernel FILE] [--samples DIR] [--skip a,b] [--cmd SHELL] [--out DIR] [--browser BIN]
 //        [--gl [--vos gpu,gpu-next,dmabuf-wayland] [--mpv-frames N] [--gl-flags FLAGS] [--firefox] [--gst]] [--disk FILE] [--cpus N] [--mem MIB]
 //
 // --cpus N boots the SMP kernel on N CPUs in worker mode (the page served
@@ -197,7 +197,7 @@ if (!existsSync(distro)) {
 	process.exit(2);
 }
 for (const f of [driver, decoder, encoder]) if (!existsSync(f)) {
-	console.error(`no ${f} (va/build.sh)`);
+	console.error(`no ${f} (gx/va/build.sh)`);
 	process.exit(2);
 }
 if (spawnSync(process.execPath, [join(here, "debian-disk.mjs"), "--out", disk, ...(/-apps\.img$/.test(disk) ? ["--apps"] : [])], { stdio: "inherit" }).status !== 0) process.exit(2);
@@ -250,7 +250,7 @@ const server = createServer(async (req, res) => {
 	}
 	if (p === "/") {
 		res.writeHead(200, { "content-type": "text/html" });
-		return res.end(`<!doctype html><meta charset="utf-8"><title>kwva check</title><pre id="log"></pre><script type="module" src="/test/va/check-page.js"></script>`);
+		return res.end(`<!doctype html><meta charset="utf-8"><title>kwva check</title><pre id="log"></pre><script type="module" src="/gx/test/va/check-page.js"></script>`);
 	}
 	if (p === "/img/debian.erofs") return sendFile(req, res, distro, "application/octet-stream");
 	if (p === "/img/debian-va.img") return sendFile(req, res, disk, "application/octet-stream");
@@ -259,8 +259,8 @@ const server = createServer(async (req, res) => {
 	if (p === "/files/va-decode") return sendFile(req, res, decoder, "application/octet-stream");
 	if (p === "/files/va-encode") return sendFile(req, res, encoder, "application/octet-stream");
 	if (p.startsWith("/samples/") && /^[\w.-]+$/.test(p.slice(9)) && existsSync(join(samples, p.slice(9)))) return sendFile(req, res, join(samples, p.slice(9)), "application/octet-stream");
-	if (p === "/test/va/check-page.js") return sendFile(req, res, join(here, "check-page.js"), "text/javascript");
-	if (p === "/test/va/h264-pps.mjs") return sendFile(req, res, join(here, "h264-pps.mjs"), "text/javascript");
+	if (p === "/gx/test/va/check-page.js") return sendFile(req, res, join(here, "check-page.js"), "text/javascript");
+	if (p === "/gx/test/va/h264-pps.mjs") return sendFile(req, res, join(here, "h264-pps.mjs"), "text/javascript");
 	// --gl: the renderer next to the SDK's web entry (bundledGlUrl), and wland/headless
 	if ((p === "/js/virgl.mjs" || p === "/js/virgl.wasm") && existsSync(join(build, "gl-wasm", p.slice(4)))) return sendFile(req, res, join(build, "gl-wasm", p.slice(4)), p.endsWith(".mjs") ? "text/javascript" : "application/wasm");
 	if (p.startsWith("/wland/") && /^[\w.-]+$/.test(p.slice(7)) && existsSync(join(root, "web/node_modules/wland/dist", p.slice(7)))) return sendFile(req, res, join(root, "web/node_modules/wland/dist", p.slice(7)), types[p.slice(p.lastIndexOf("."))] || "application/octet-stream");
@@ -268,10 +268,10 @@ const server = createServer(async (req, res) => {
 		res.writeHead(200, { "content-type": "application/json" });
 		return res.end(JSON.stringify((p === "/h264.json" ? H264 : AV1).map((c) => ({ ...c, have: existsSync(join(samples, c.file)) }))));
 	}
-	if (p.startsWith("/js/")) {
+	if (/^\/(gx\/)?js\//.test(p)) {
 		const rel = normalize(p.slice(1));
 		const file = join(root, rel);
-		if (rel.startsWith("js/") && existsSync(file)) {
+		if (/^(gx\/)?js\//.test(rel) && existsSync(file)) {
 			if (rel.endsWith(".ts")) {
 				res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
 				return res.end(stripTypeScriptTypes(readFileSync(file, "utf8"), { mode: "strip", sourceUrl: rel }));
@@ -298,7 +298,7 @@ if (cpus) query.set("cpus", cpus);
 const gl = has("--gl");
 if (gl) {
 	if (!existsSync(join(build, "gl-wasm/virgl.mjs"))) {
-		console.error(`no ${join(build, "gl-wasm/virgl.mjs")} (gl/wasm/build.sh)`);
+		console.error(`no ${join(build, "gl-wasm/virgl.mjs")} (gx/gl/wasm/build.sh)`);
 		process.exit(2);
 	}
 	query.set("gl", "1");

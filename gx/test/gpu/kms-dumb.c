@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 /*
  * A dumb-buffer KMS client for the guest, with raw ioctls (no libdrm), for
- * test/gpu/check.mjs:
+ * gx/test/gpu/check.mjs:
  *
  *   kms-dumb [DEVICE] [SECONDS] [CPU]      (default /dev/dri/card0, 5, any)
  *

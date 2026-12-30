@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 #version 450
 // Uniform texel buffers of the three sampled types, fetched into a buffer
-// with their sizes (test/vk/host/client.js, texel buffers).
+// with their sizes (gx/test/vk/host/client.js, texel buffers).
 layout(local_size_x = 8) in;
 layout(set = 0, binding = 0) uniform samplerBuffer f;
 layout(set = 0, binding = 1) uniform isamplerBuffer i;

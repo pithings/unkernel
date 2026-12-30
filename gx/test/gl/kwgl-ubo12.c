@@ -5,7 +5,7 @@
 // GLES 3 context, a program with twelve blocks in its vertex shader and
 // twelve in its fragment shader, each bound to its own buffer, and two draws
 // (the buffers rewritten between them) whose pixels say whether every block
-// read its own buffer. Run by test/gl/vtest-check.sh ubo12; on the wasm
+// read its own buffer. Run by gx/test/gl/vtest-check.sh ubo12; on the wasm
 // renderer under a 12-block host: bridge-check.sh --wasm --ubo 12 ubo12.
 //
 //   kwgl-ubo12 [RENDERER]   exits 1 unless GL_RENDERER contains RENDERER

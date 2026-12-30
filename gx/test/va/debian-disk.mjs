@@ -5,14 +5,14 @@
 // (.agents/data-disk.md) whose Debian upper layer has libva's tools, ffmpeg
 // and mpv installed (no recommends: no mesa-va-drivers, whose
 // virtio_gpu_drv_video.so would replace the kw layer's), so that test runs
-// download nothing. Made once as test/vk/debian-disk.mjs makes its own:
+// download nothing. Made once as gx/test/vk/debian-disk.mjs makes its own:
 // boots the Debian image on Node with the guest network, apt-installs the
 // packages as root, powers off cleanly and renames the image into place.
 // Skipped when the image exists (delete it after a new Debian image).
 // --apps adds the consumers of zero-copy output (check.mjs --gl --disk):
 // firefox-esr and GStreamer's va, gl and base elements.
 //
-//   node test/va/debian-disk.mjs [--apps] [--out FILE] [--kernel unkernel.wasm] [--distro debian.erofs]
+//   node gx/test/va/debian-disk.mjs [--apps] [--out FILE] [--kernel unkernel.wasm] [--distro debian.erofs]
 //
 // Default out: $KW_BUILD/va/debian-va.img (vendor/build); with --apps
 // debian-va-apps.img.

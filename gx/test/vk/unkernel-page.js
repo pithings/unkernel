@@ -275,7 +275,7 @@ async function main() {
 	if (!skip.has("a")) await run("vulkaninfo", "vulkaninfo --summary 2>&1");
 	result.statusAfterA = vm.vk.status;
 
-	// (b) the ICD's test programs (test/vk/guest/), each judged by its exit status
+	// (b) the ICD's test programs (gx/test/vk/guest/), each judged by its exit status
 	if (!skip.has("b")) {
 		for (const t of tests) {
 			await put(`/files/test/${t}`, `/tmp/vk-${t}`, 755);

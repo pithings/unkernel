@@ -7,7 +7,7 @@
 // reads and writes rows 4-7 of the same 2D image plainly, one invocation
 // stores the sizes and accesses texels outside the images (which must
 // reach no texel). run.ts binds the words and parameters as the host does
-// and compares every texel; test/vk/host/client.js (q3) runs the same
+// and compares every texel; gx/test/vk/host/client.js (q3) runs the same
 // shader through the host on views of a mip level and of layers.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(r32ui, set = 0, binding = 0) uniform uimage2D cnt;

@@ -10,7 +10,7 @@
 // make it again, e.g. after a new Debian image: the upper layer belongs to
 // the image it was made on).
 //
-//   node test/gl/debian-disk.mjs [--out FILE] [--kernel unkernel.wasm] [--distro debian.erofs]
+//   node gx/test/gl/debian-disk.mjs [--out FILE] [--kernel unkernel.wasm] [--distro debian.erofs]
 //
 // Default out: $KW_BUILD/gl/debian-gl.img (vendor/build). The packages:
 // surfaceless EGL (eglinfo, libEGL and libGLESv2 for kwgl-state), X11

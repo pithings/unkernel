@@ -2,41 +2,41 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 # Builds kwvk, the guest's Vulkan ICD (libvulkan_kw.so), its ICD manifest
-# and the test programs in test/vk/guest/.
+# and the test programs in gx/test/vk/guest/.
 #
-#   vk/icd/build.sh          aarch64 glibc (the Debian guest): $build/vk/
-#                            libvulkan_kw.so, kw_icd.json (library_path
-#                            /usr/lib/kw/libvulkan_kw.so) and the test
-#                            programs (vk-compute, vk-triangle, ...)
-#   vk/icd/build.sh native   this host (x86_64): $build/vk/native/, with
-#                            kw_icd.json pointing at the absolute path there
-#   vk/icd/build.sh x86_64   x86-64 glibc, for x86-64 programs on the
-#                            kernel's x86 front end with an amd64 loader
-#                            (the Debian image's /usr/lib/kw/x86_64/):
-#                            $build/vk/x86_64/libvulkan_kw.so and kw_icd.json
-#                            (library_path /usr/lib/kw/x86_64/libvulkan_kw.so);
-#                            no test programs
-#   vk/icd/build.sh i386     the same for i386 programs (32-bit Wine):
-#                            $build/vk/i386/, /usr/lib/kw/i386/
+#   gx/vk/icd/build.sh          aarch64 glibc (the Debian guest): $build/vk/
+#                               libvulkan_kw.so, kw_icd.json (library_path
+#                               /usr/lib/kw/libvulkan_kw.so) and the test
+#                               programs (vk-compute, vk-triangle, ...)
+#   gx/vk/icd/build.sh native   this host (x86_64): $build/vk/native/, with
+#                               kw_icd.json pointing at the absolute path there
+#   gx/vk/icd/build.sh x86_64   x86-64 glibc, for x86-64 programs on the
+#                               kernel's x86 front end with an amd64 loader
+#                               (the Debian image's /usr/lib/kw/x86_64/):
+#                               $build/vk/x86_64/libvulkan_kw.so and kw_icd.json
+#                               (library_path /usr/lib/kw/x86_64/libvulkan_kw.so);
+#                               no test programs
+#   gx/vk/icd/build.sh i386     the same for i386 programs (32-bit Wine):
+#                               $build/vk/i386/, /usr/lib/kw/i386/
 #
 # Native tests against the page's renderer in headless Chrome (KWVK_DEBUG=1
 # logs the ICD's errors, KWVK_DUMP=FILE writes each presented frame):
 #
-#   node test/vk/relay.mjs -- vendor/build/vk/native/vk-compute
-#   node test/vk/relay.mjs -- vendor/build/vk/native/vk-triangle
-#   node test/vk/relay.mjs -- vendor/build/vk/native/vk-headless
-#   WAYLAND_DISPLAY=... node test/vk/relay.mjs -- vkcube --wsi wayland --c 60
+#   node gx/test/vk/relay.mjs -- vendor/build/vk/native/vk-compute
+#   node gx/test/vk/relay.mjs -- vendor/build/vk/native/vk-triangle
+#   node gx/test/vk/relay.mjs -- vendor/build/vk/native/vk-headless
+#   WAYLAND_DISPLAY=... node gx/test/vk/relay.mjs -- vkcube --wsi wayland --c 60
 #
-# The Vulkan headers are pinned (vk/pins.sh, fetched by vk/headers.sh), so
+# The Vulkan headers are pinned (gx/vk/pins.sh, fetched by gx/vk/headers.sh), so
 # the build needs none on the host. The test programs link against a stand-in
 # libvulkan.so.1 for the guest and the host's loader natively.
 set -eu
-. "$(cd "$(dirname "$0")/../.." && pwd)/kernel/tools/env.sh"
+. "$(cd "$(dirname "$0")/../../.." && pwd)/kernel/tools/env.sh"
 need_zig
 mode=${1:-guest}
-src="$root/vk/icd"
-tests="$root/test/vk/guest"
-. "$root/vk/headers.sh"
+src="$root/gx/vk/icd"
+tests="$root/gx/test/vk/guest"
+. "$root/gx/vk/headers.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 vk_headers "$work/inc"
@@ -82,7 +82,7 @@ if [ "$mode" = x86_64 ] || [ "$mode" = i386 ]; then
 	ls -l "$out"
 	exit 0
 fi
-# test programs: every test/vk/guest/vk-*.c
+# test programs: every gx/test/vk/guest/vk-*.c
 progs=()
 for t in "$tests"/vk-*.c; do progs+=("$(basename "$t" .c)"); done
 if [ "$mode" = guest ]; then

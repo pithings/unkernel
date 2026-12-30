@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// A WebM file's VP9 track as IVF (va/test/va-decode.c reads IVF): each
+// A WebM file's VP9 track as IVF (gx/va/test/va-decode.c reads IVF): each
 // block's frame (a superframe stays one), unlaced blocks only.
 //
-//   node test/va/webm-ivf.mjs IN.webm OUT.ivf
+//   node gx/test/va/webm-ivf.mjs IN.webm OUT.ivf
 import { readFileSync, writeFileSync } from "node:fs";
 
 export function webmToIvf(buf) {

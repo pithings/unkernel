@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# kwvk-naga: SPIR-V -> WGSL for the Vulkan host renderer (js/core/vk-shader.ts).
+# kwvk-naga: SPIR-V -> WGSL for the Vulkan host renderer (gx/js/vk-shader.ts).
 
 [package]
 name = "kwvk-naga"

@@ -8,12 +8,12 @@ socket named by `VTEST_SOCKET_NAME`) to a renderer that runs in a web page.
 
 ```
 Mesa -> unix socket -> vtest-bridge bridge -> WebSocket -> page -> renderer
-wasm renderer: virglrenderer compiled to wasm (gl/wasm) on the page's WebGL2 context
+wasm renderer: virglrenderer compiled to wasm (gx/gl/wasm) on the page's WebGL2 context
 relay renderer (the stand-in): page -> WebSocket -> vtest-bridge helper
                                     -> unix socket -> virgl_test_server
 the stream link (the guest's, over kwvsock):
 Mesa -> unix socket -> vtest-bridge bridge --link vsock:2:PORT -> byte stream
-     -> StreamHost (js/core/gl-stream.ts) -> renderer
+     -> StreamHost (gx/js/gl-stream.ts) -> renderer
 ```
 
 | File | What |
@@ -24,17 +24,17 @@ Mesa -> unix socket -> vtest-bridge bridge --link vsock:2:PORT -> byte stream
 | `mux.js` | the WebSocket framing and a WebSocketStream wrapper |
 | `relay.js` | the stand-in renderer |
 
-`test/gl/bridge-check.sh` builds and starts all of it and runs
-`test/gl/vtest-check.sh --socket` through it, with `--wasm` against the wasm
+`gx/test/gl/bridge-check.sh` builds and starts all of it and runs
+`gx/test/gl/vtest-check.sh --socket` through it, with `--wasm` against the wasm
 renderer (the module from `vendor/build/gl-wasm` served next to the page),
-else against the relay. `test/gl/stream-check.sh`
+else against the relay. `gx/test/gl/stream-check.sh`
 does the same through the stream link (a unix socket,
-`test/gl/stream-relay.js` with the relay renderer at its far end), with
+`gx/test/gl/stream-relay.js` with the relay renderer at its far end), with
 `--guest` through the guest's build under qemu-aarch64. The stream link's
-far end is the SDK's `StreamHost` (`js/core/gl-stream.ts`:
+far end is the SDK's `StreamHost` (`gx/js/gl-stream.ts`:
 `StreamHost.serve(readable, writable)` drives a renderer from a bridge's
 stream given as web streams, a vsock connection in the SDK), and
-`test/gl/unkernel-check.mjs` runs the whole path in unkernel.
+`gx/test/gl/unkernel-check.mjs` runs the whole path in unkernel.
 
 ## No file descriptors: the inline dialect
 
@@ -169,11 +169,11 @@ renderer.onclose = (id, why) => {}   // set by the page: the renderer dropped th
 
 A renderer may also have `stats(id)`, `{ parks, parkedMs }`, which the page
 logs when the client closes, and `totals()`, counters over all its clients
-(the wasm renderer's are `KW_VIRGL_STAT_*` in `gl/wasm/kw_virgl.h`), which
+(the wasm renderer's are `KW_VIRGL_STAT_*` in `gx/gl/wasm/kw_virgl.h`), which
 the page logs with it and the SDK passes on in `vm.gl.stats.renderer`.
 
-The wasm renderer is `Module.virgl.Renderer` (`gl/wasm/post.js`) over the
-module's C API (`gl/wasm/kw_virgl.h`): `kw_virgl_open(KW_VIRGL_INLINE)` per
+The wasm renderer is `Module.virgl.Renderer` (`gx/gl/wasm/post.js`) over the
+module's C API (`gx/gl/wasm/kw_virgl.h`): `kw_virgl_open(KW_VIRGL_INLINE)` per
 client, `kw_virgl_feed` with each chunk (it buffers partial commands and runs
 the complete ones; it never blocks and never returns a promise), then the
 reply bytes (`kw_virgl_reply_ptr`, `kw_virgl_reply_len`,

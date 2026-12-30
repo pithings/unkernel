@@ -3,7 +3,7 @@
 /*
  * A KMS client that follows display hotplugs, with raw ioctls (no libdrm)
  * and the kernel's uevents read from netlink (there is no udev in the
- * guest), for test/gpu/check.mjs and by hand:
+ * guest), for gx/test/gpu/check.mjs and by hand:
  *
  *   kms-hotplug [DEVICE] [SECONDS] [STEPS] [HOLD]   (default /dev/dri/card0, 30, "s", 0)
  *

@@ -6,7 +6,7 @@
 # virgl_test_server, whose host GL is llvmpipe held to GLES 3.0 with the
 # extensions WebGL2 lacks disabled (as far as Mesa lets them be disabled).
 #
-#   test/gl/vtest-check.sh [--server PATH] [--single] [--fork] [--loose] [--keep]
+#   gx/test/gl/vtest-check.sh [--server PATH] [--single] [--fork] [--loose] [--keep]
 #                          [--socket PATH] [--ref-socket PATH] [TEST...]
 #
 # TEST: info es2 gl sdl weston multi state ubo12 (default: all). One server process
@@ -19,14 +19,14 @@
 # kwgl-ubo12.c: a GLES 3 context with twelve uniform blocks in each stage,
 # each from its own buffer.
 # --single puts every renderer context on one GL context, as WebGL2 needs
-# (--single-gl-context, from gl/patches/virglrenderer). --loose leaves
+# (--single-gl-context, from gx/gl/patches/virglrenderer). --loose leaves
 # the host's extensions alone. --keep leaves the work directory (logs,
 # screenshots, the state frames). VTEST_ENV adds environment to the server.
 # --socket uses the vtest socket PATH (a bridge, say) in place of starting a
 # server; checking that server's log is then the caller's job. --ref-socket
 # gives state its reference renderer in place of the multi-context server.
-# The default server is the build of gl/patches/virglrenderer that
-# `gl/wasm/build.sh native` makes.
+# The default server is the build of gx/gl/patches/virglrenderer that
+# `gx/gl/wasm/build.sh native` makes.
 # Needs: virgl_test_server, Xvfb, glmark2, eglinfo, neverball, weston,
 # xdotool, ImageMagick, cc with EGL and GLES 3 headers (Fedora:
 # virglrenderer-test-server glmark2 weston xorg-x11-server-Xvfb egl-utils
@@ -34,7 +34,7 @@
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+root=$(cd "$here/../../.." && pwd)
 server=${KW_BUILD:-$root/vendor/build}/gl-native/vtest/virgl_test_server
 [ -x "$server" ] || server=$(command -v virgl_test_server || true)
 loose=0 keep=0 single=() fork=--no-fork socket= ref_socket= tests=()
@@ -52,7 +52,7 @@ while [ $# -gt 0 ]; do
 	shift
 done
 [ ${#tests[@]} -gt 0 ] || tests=(info es2 gl sdl weston multi state ubo12)
-[ -x "$server" ] || { echo "no virgl_test_server (gl/wasm/build.sh native, or pass --server)"; exit 2; }
+[ -x "$server" ] || { echo "no virgl_test_server (gx/gl/wasm/build.sh native, or pass --server)"; exit 2; }
 { [ -n "$socket" ] && [ -n "$ref_socket" ]; } || echo "server: $server"
 case ${VTEST_ENV:-} in *KW_SINGLE_CTX*)
 	echo "KW_SINGLE_CTX is gone: pass --single (or VTEST_ENV=VTEST_SINGLE_GL_CONTEXT=1)"; exit 2 ;;

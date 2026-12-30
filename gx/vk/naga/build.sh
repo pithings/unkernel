@@ -3,10 +3,10 @@
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 # Builds the SPIR-V -> WGSL translator (src/lib.rs) for wasm32 into
 # $KW_BUILD/vk/kwvk-naga.wasm (default vendor/build), loaded by
-# js/core/vk-shader.ts; the cargo target dir is next to it.
+# gx/js/vk-shader.ts; the cargo target dir is next to it.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-root="$(cd "$here/../.." && pwd)"
+root="$(cd "$here/../../.." && pwd)"
 out="${KW_BUILD:-$root/vendor/build}/vk"
 mkdir -p "$out"
 export PATH="$HOME/.cargo/bin:$PATH"

@@ -8,7 +8,7 @@
 // when no two invocations of a dispatch touch one texel. A compute stage's
 // R32ui or R32i image (2D, 2D array or 3D, single-sampled) that the module
 // uses with atomics becomes, at set S binding B, two bindings
-// (vk/PROTOCOL.md, Amendments, "Image atomics"):
+// (gx/vk/PROTOCOL.md, Amendments, "Image atomics"):
 //
 //   @binding(2B)     kw_ia_S_B_w: { w: array<u32 | i32> }  the texels of the
 //                    bound view's subresource, rows `pitch` words apart,

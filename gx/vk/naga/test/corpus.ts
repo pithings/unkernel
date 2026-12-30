@@ -5,7 +5,7 @@
 // WebGPU (headless Chrome), and prints the pass rate per directory and the
 // failures bucketed by cause.
 //
-//   node vk/naga/test/corpus.ts DIR... [--no-gpu] [--features shader-f16,...] [--list BUCKET-SUBSTRING]
+//   node gx/vk/naga/test/corpus.ts DIR... [--no-gpu] [--features shader-f16,...] [--list BUCKET-SUBSTRING]
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";

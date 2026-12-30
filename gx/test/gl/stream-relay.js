@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // The far end of vtest-bridge's stream link on this host, for
 // stream-check.sh: accepts bridges on a unix socket and serves each with
-// the SDK's StreamHost (js/core/gl-stream.ts, which serves the guest's vsock
-// connection for the `gl` option) and the relay renderer (gl/bridge/relay.js), which carries every client
+// the SDK's StreamHost (gx/js/gl-stream.ts, which serves the guest's vsock
+// connection for the `gl` option) and the relay renderer (gx/gl/bridge/relay.js), which carries every client
 // over a WebSocket to `vtest-bridge helper` and on to virgl_test_server.
 //
-//   node test/gl/stream-relay.js --listen PATH --relay ws://127.0.0.1:PORT/
+//   node gx/test/gl/stream-relay.js --listen PATH --relay ws://127.0.0.1:PORT/
 import { unlinkSync } from "node:fs";
 import net from "node:net";
 import { Duplex } from "node:stream";
@@ -21,7 +21,7 @@ const opt = (name) => {
 const path = opt("--listen");
 const relay = opt("--relay");
 if (!path || !relay) {
-  console.error("usage: node test/gl/stream-relay.js --listen PATH --relay ws://HOST:PORT/");
+  console.error("usage: node gx/test/gl/stream-relay.js --listen PATH --relay ws://HOST:PORT/");
   process.exit(2);
 }
 const log = (s) => console.error(`stream-relay: ${s}`);

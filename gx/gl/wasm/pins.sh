@@ -11,7 +11,7 @@ EMSCRIPTEN_BUILD=eb132757325583b787fe9414b09afea9442b72ad
 EMSCRIPTEN_URL="https://storage.googleapis.com/webassembly/emscripten-releases-builds/linux/$EMSCRIPTEN_BUILD/wasm-binaries.tar.xz"
 EMSCRIPTEN_SHA256=cda6801012ff3319a539111826ed02a9abd7eff135c2ef261c8941caf5a3763e
 # virglrenderer 1.3.0: the tag and the commit it must resolve to; the
-# series in gl/patches/virglrenderer/ goes on top (branch kw-wasm).
+# series in gx/gl/patches/virglrenderer/ goes on top (branch kw-wasm).
 VIRGLRENDERER_REPO=https://gitlab.freedesktop.org/virgl/virglrenderer.git
 VIRGLRENDERER_TAG=1.3.0
 VIRGLRENDERER_COMMIT=ca50e008863837e094747a69974dde3ae148aeaa

@@ -14,7 +14,7 @@ const W = path.resolve(import.meta.dirname, "../../..");
 const [bundle, flips = "120", dirty = "0"] = process.argv.slice(2);
 const { createKernel, nodeFs } = await import(path.join(W, "js/node.ts"));
 const dir = mkdtempSync(path.join(tmpdir(), "kw-flip-"));
-for (const [src, out] of [[path.join(W, "test/gpu/kms-flip.c"), "kms-flip"], [path.join(W, "test/gpu/kms-dumb.c"), "kms-dumb"]]) {
+for (const [src, out] of [[path.join(W, "gx/test/gpu/kms-flip.c"), "kms-flip"], [path.join(W, "gx/test/gpu/kms-dumb.c"), "kms-dumb"]]) {
 	const cc = spawnSync("zig", ["cc", "-target", "aarch64-linux-musl", "-mcpu=generic", "-static", "-O2", "-s", "-o", path.join(dir, out), src], { stdio: "inherit" });
 	if (cc.status !== 0) process.exit(1);
 }

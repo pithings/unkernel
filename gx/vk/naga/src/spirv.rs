@@ -1299,7 +1299,7 @@ fn each_inst(words: &[u32], mut f: impl FnMut(u32, &[u32])) {
 	}
 }
 
-/// Where the draw's BaseVertex, BaseInstance and DrawIndex are in the push constant block (js/core/vk-exec.ts drawParams).
+/// Where the draw's BaseVertex, BaseInstance and DrawIndex are in the push constant block (gx/js/vk-exec.ts drawParams).
 pub const DRAW_PARAMS_OFFSET: u32 = 240;
 
 // BaseVertex, BaseInstance and DrawIndex, which WGSL has not: three words the
@@ -1978,7 +1978,7 @@ pub fn strip_google_hlsl(words: Vec<u32>) -> Vec<u32> {
 }
 
 // gl_PointCoord (BuiltIn PointCoord) as the input at `location`, which the
-// vertex stage of points drawn as quads writes (js/core/vk-points.ts).
+// vertex stage of points drawn as quads writes (gx/js/vk-points.ts).
 pub fn point_coord_input(mut words: Vec<u32>, location: u32) -> Vec<u32> {
 	const BI_POINT_COORD: u32 = 16;
 	let mut i = 5;

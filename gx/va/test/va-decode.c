@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // va-decode: kwva's driver driven through its vtable, without libva or a
-// display (a test program for va/build.sh's guest and native builds):
+// display (a test program for gx/va/build.sh's guest and native builds):
 // dlopens the driver, decodes a VP9 IVF file as ffmpeg's VAAPI hwaccel
 // does (superframes split, one picture per frame; a show_existing_frame is
 // no picture but the output of the reference slot's surface, so hidden

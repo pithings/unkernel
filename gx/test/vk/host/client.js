@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Browser side of test/vk/host/check.mjs: a fake kwvk client that encodes
-// protocol messages directly and drives VkRenderer (js/core/vk-host.ts) on
+// Browser side of gx/test/vk/host/check.mjs: a fake kwvk client that encodes
+// protocol messages directly and drives VkRenderer (gx/js/vk-host.ts) on
 // the page's WebGPU device, with a fake translator (hand-written WGSL) and,
 // when the server provides it, the real one (vk-shader.ts) on SPIR-V.
 
-import { VK_SUBGROUP_SIZE, VkRenderer, frame, vkDeviceDescriptor } from "/js/core/vk-host.ts";
+import { VK_SUBGROUP_SIZE, VkRenderer, frame, vkDeviceDescriptor } from "/gx/js/vk-host.ts";
 
 const logs = [];
 const log = (line) => {
@@ -79,7 +79,7 @@ var<workgroup> s: array<u32, 64>;
 	"arr1d.comp": () => {
 		throw new Error("WGSL: texture_storage_1d_array is not a WGSL type");
 	},
-	// test/vk/host hostCases: a 256-byte uniform block (GZDoom binds 252 bytes of one)
+	// gx/test/vk/host hostCases: a 256-byte uniform block (GZDoom binds 252 bytes of one)
 	"u256.comp": () => ({
 		wgsl: `struct U { v: array<vec4u, 16> }
 @group(0) @binding(0) var<uniform> u: U;
@@ -1207,7 +1207,7 @@ async function suite(device, adapter, translator, label, shaderBytes) {
 	if (label === "spirv") await layeredPasses(renderer, label, shaderBytes);
 }
 
-// --- linear-tiling images (vk/PROTOCOL.md, Amendments, "Linear-tiling
+// --- linear-tiling images (gx/vk/PROTOCOL.md, Amendments, "Linear-tiling
 // images"): the texels in a buffer rows rowPitch apart, kept in step with
 // the texture both ways; compared by value
 async function linearImages(renderer, label) {
@@ -1273,7 +1273,7 @@ async function linearImages(renderer, label) {
 	cl.conn.close();
 }
 
-// --- formats kept in a wider one (js/core/vk-formats.ts widen): R8_SRGB and
+// --- formats kept in a wider one (gx/js/vk-formats.ts widen): R8_SRGB and
 // R8G8_SRGB as RGBA8, 16-bit UNORM as 32-bit floats: the app's bytes back
 // after an upload with unaligned rows, sampled values, clears, and copies
 // with a format of the same texel size
@@ -1873,7 +1873,7 @@ async function attachmentless(renderer, label, shaderBytes) {
 	}
 }
 
-// --- layered rendering (js/core/vk-layer.ts): a pass-through geometry
+// --- layered rendering (gx/js/vk-layer.ts): a pass-through geometry
 // stage that only selects gl_Layer (Unreal Engine's WriteToSliceGS), a
 // fragment stage reading gl_Layer, into a 2D array image and a 3D image
 // through a layered framebuffer; other geometry stages refused, named
@@ -2029,7 +2029,7 @@ async function storageAcrossStages(renderer, label, shaderBytes) {
 }
 
 /**
- * The hello's engineName (vk/PROTOCOL.md, Amendments, "Y flip hint"): a
+ * The hello's engineName (gx/vk/PROTOCOL.md, Amendments, "Y flip hint"): a
  * graphics pipeline is made at creation for the orientation its app is
  * expected to draw with (wgpu-hal: negative viewport heights, with
  * dynamic viewports, as wgpu does), the other is a variant made at the
@@ -2839,7 +2839,7 @@ async function loud(renderer, label, shaderBytes) {
 	}
 }
 
-// --- texel buffers (vk/PROTOCOL.md, Amendments, "Texel buffers"): views of
+// --- texel buffers (gx/vk/PROTOCOL.md, Amendments, "Texel buffers"): views of
 // several formats at offsets off the storage alignment, a storage texel
 // buffer written and read back, refused formats, a stage out of storage
 // buffers, the hello's formats -------------------------------------------------
@@ -3023,7 +3023,7 @@ async function hostCases(device, adapter) {
 	// every format the hello gives storage (CAP_STORAGE) makes a texture with STORAGE_BINDING
 	// (texture-formats-tier1's on a device with it)
 	{
-		const { formatTable, vkFormat } = await import("/js/core/vk-formats.ts");
+		const { formatTable, vkFormat } = await import("/gx/js/vk-formats.ts");
 		const bad = [];
 		let n = 0;
 		for (const [vk, caps] of Object.entries(formatTable(device.features))) {
@@ -3495,7 +3495,7 @@ async function robustness(device, adapter) {
 	removeEventListener("unhandledrejection", onErr);
 }
 
-// External present (vk/PROTOCOL.md, Amendments, "External present"): the
+// External present (gx/vk/PROTOCOL.md, Amendments, "External present"): the
 // hello's token, exportImages, present without pixels, and renderer.external()
 // resolving (token << 32 | export id) to the image's picture, with every way
 // a ref must come out null.
@@ -3927,7 +3927,7 @@ async function main() {
 		await suite(device, adapter, fakeTranslator, "fake", fakeBytes);
 		const cfg = await (await fetch("/config")).json();
 		if (cfg.spirv) {
-			const { loadVkShader } = await import("/js/core/vk-shader.ts");
+			const { loadVkShader } = await import("/gx/js/vk-shader.ts");
 			const tr = await loadVkShader(new URL("/naga.wasm", location.href));
 			const spv = {};
 			for (const name of Object.keys(cfg.spirv)) spv[name] = new Uint8Array(await (await fetch(cfg.spirv[name])).arrayBuffer());
@@ -3935,7 +3935,7 @@ async function main() {
 		} else log("skip spirv suite (no translator or glslangValidator)");
 		await hostCases(device, adapter);
 		await imageCases(device, adapter);
-		await texelCases(device, adapter, cfg.spirv ? (await import("/js/core/vk-shader.ts")).loadVkShader(new URL("/naga.wasm", location.href)) : undefined, cfg.spirv);
+		await texelCases(device, adapter, cfg.spirv ? (await import("/gx/js/vk-shader.ts")).loadVkShader(new URL("/naga.wasm", location.href)) : undefined, cfg.spirv);
 		await robustness(device, adapter);
 		await timestamps(device, adapter);
 		await externalPresent(device, adapter);

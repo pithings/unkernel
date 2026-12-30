@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// The C API of the wasm virglrenderer module (gl/wasm/build.sh): the page
+// The C API of the wasm virglrenderer module (gx/gl/wasm/build.sh): the page
 // hands the module a WebGL2 context, opens a client per vtest connection,
 // feeds each client's bytes as they arrive and sends back the reply bytes.
 // Nothing here blocks: input may arrive in any chunks (a command runs once
@@ -29,7 +29,7 @@ int kw_virgl_init(int webgl_context);
 // pipe, where the client falls back to protocol version 0 (transfer data in
 // the stream; one client at a time). KW_VIRGL_INLINE: protocol version 3
 // with no fds, transfer data inline (TRANSFER_PUT2 followed by its data,
-// TRANSFER_GET2 answered with it), as gl/bridge/vtest-bridge.c speaks it.
+// TRANSFER_GET2 answered with it), as gx/gl/bridge/vtest-bridge.c speaks it.
 #define KW_VIRGL_INLINE 1
 // Another flag: every waiting busy wait of the client parks until the fences
 // submitted before it have retired (vtest's own answer, slower), in place of
@@ -99,7 +99,7 @@ const double *kw_virgl_stats(void);
 // packed DATA: 0, or the virtio-gpu response type of the error.
 int kw_vgpu_command(const uint8_t *cmd, uint32_t len, uint8_t *data, uint32_t data_len);
 // The capsets the device offers before the renderer is up (the SDK's
-// VIRGL_CAPSETS, js/core/gl-gpu.ts, has the same numbers and checks the
+// VIRGL_CAPSETS, gx/js/gl-gpu.ts, has the same numbers and checks the
 // module's capsets against them): VIRTGPU_DRM_CAPSET_VIRGL (1) and VIRGL2
 // (2), each with virglrenderer's max version and size (struct
 // virgl_caps_v1, v2; kw_virgl.c checks the sizes at compile time).

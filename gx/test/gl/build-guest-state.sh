@@ -8,12 +8,12 @@
 # symbols it uses, so the guest's own libraries (glvnd, Mesa) serve it at
 # run time and the build needs nothing of Debian's.
 #
-#   test/gl/build-guest-state.sh [OUT [SRC]]    (default: $build/gl/kwgl-state-aarch64, test/gl/kwgl-state.c)
+#   gx/test/gl/build-guest-state.sh [OUT [SRC]]    (default: $build/gl/kwgl-state-aarch64, gx/test/gl/kwgl-state.c)
 set -eu
-. "$(cd "$(dirname "$0")/../.." && pwd)/guest/lib/env.sh"
+. "$(cd "$(dirname "$0")/../../.." && pwd)/guest/lib/env.sh"
 need_zig
 out=${1:-$build/gl/kwgl-state-aarch64}
-src=${2:-$root/test/gl/kwgl-state.c}
+src=${2:-$root/gx/test/gl/kwgl-state.c}
 for d in EGL GLES2 GLES3 KHR; do
 	[ -d "/usr/include/$d" ] || { echo "no /usr/include/$d (EGL and GLES development headers)" >&2; exit 2; }
 done

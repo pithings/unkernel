@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 //
 // Texel buffers (samplerBuffer, textureBuffer, imageBuffer: OpTypeImage Dim
-// Buffer) on WebGPU, which has none (vk/PROTOCOL.md, Amendments, "Texel
+// Buffer) on WebGPU, which has none (gx/vk/PROTOCOL.md, Amendments, "Texel
 // buffers"). A texel buffer at set S binding B becomes two bindings:
 //
 //   @binding(2B)     kw_tb_S_B_w: { w: array<u32> }   the buffer's words, from
@@ -764,7 +764,7 @@ fn store_wgsl(t: &Var) -> String {
 }
 
 // The formats a texel buffer view may have (VkFormat numbers; the host's
-// table, js/core/vk-formats.ts TEXEL, lists the same). `r` holds the
+// table, gx/js/vk-formats.ts TEXEL, lists the same). `r` holds the
 // element's bytes from bit 0 of r.x on, in whole words for texels of 4
 // bytes or more. Missing components read 0, alpha 1.
 const DECODE_F: &str = "fn kw_texel_decode_f(f: u32, r: vec4<u32>) -> vec4<f32> {

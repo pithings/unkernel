@@ -3,14 +3,14 @@
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 # vtest-check.sh with every byte through a page in headless Chromium:
 #
-#   Mesa -> unix socket -> vtest-bridge bridge -> WebSocket -> page (gl/bridge)
+#   Mesa -> unix socket -> vtest-bridge bridge -> WebSocket -> page (gx/gl/bridge)
 #        -> renderer, one of
-#   --wasm   virglrenderer compiled to wasm (gl/wasm/build.sh) on the page's
+#   --wasm   virglrenderer compiled to wasm (gx/gl/wasm/build.sh) on the page's
 #            WebGL2 context (ANGLE on SwiftShader here)
 #   relay    (the default) the stand-in: WebSocket -> vtest-bridge helper ->
 #            unix socket -> virgl_test_server
 #
-#   test/gl/bridge-check.sh [--wasm] [--glcheck|--glcount] [--strict-waits] [--ubo N]
+#   gx/test/gl/bridge-check.sh [--wasm] [--glcheck|--glcount] [--strict-waits] [--ubo N]
 #                           [--server PATH] [--single] [--loose] [--keep]
 #                           [--transport websocket] [TEST...]
 #
@@ -39,7 +39,7 @@
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+root=$(cd "$here/../../.." && pwd)
 build=${KW_BUILD:-$root/vendor/build}
 server=$build/gl-native/vtest/virgl_test_server
 [ -x "$server" ] || server=$(command -v virgl_test_server || true)
@@ -62,8 +62,8 @@ while [ $# -gt 0 ]; do
 	shift
 done
 # the reference server of state, and the relay's server
-[ -x "$server" ] || { echo "no virgl_test_server (gl/wasm/build.sh native, or pass --server)"; exit 2; }
-[ $wasm = 0 ] || [ -s "$build/gl-wasm/virgl.wasm" ] || { echo "no wasm renderer in $build/gl-wasm (gl/wasm/build.sh)"; exit 2; }
+[ -x "$server" ] || { echo "no virgl_test_server (gx/gl/wasm/build.sh native, or pass --server)"; exit 2; }
+[ $wasm = 0 ] || [ -s "$build/gl-wasm/virgl.wasm" ] || { echo "no wasm renderer in $build/gl-wasm (gx/gl/wasm/build.sh)"; exit 2; }
 chromium=${CHROMIUM:-$(command -v chromium-headless || ls -d ~/.cache/ms-playwright/chromium_headless_shell-*/chrome-*/headless_shell 2>/dev/null | tail -1)}
 [ -x "$chromium" ] || { echo "no Chromium (dnf install chromium-headless, or set CHROMIUM)"; exit 2; }
 
@@ -87,14 +87,14 @@ wait_for() { # test, seconds
 	return 1
 }
 
-cc -O2 -Wall -o "$work/vtest-bridge" "$root/gl/bridge/vtest-bridge.c" || fail "cannot build vtest-bridge"
+cc -O2 -Wall -o "$work/vtest-bridge" "$root/gx/gl/bridge/vtest-bridge.c" || fail "cannot build vtest-bridge"
 
 # the page's files, and the module next to them
-www=$root/gl/bridge
+www=$root/gx/gl/bridge
 if [ $wasm = 1 ]; then
 	www=$work/www
 	mkdir -p "$www"
-	ln -s "$root"/gl/bridge/*.html "$root"/gl/bridge/*.js "$build/gl-wasm/virgl.mjs" "$build/gl-wasm/virgl.wasm" "$www/"
+	ln -s "$root"/gx/gl/bridge/*.html "$root"/gx/gl/bridge/*.js "$build/gl-wasm/virgl.mjs" "$build/gl-wasm/virgl.wasm" "$www/"
 	query+="&renderer=wasm"
 else
 	env -u DISPLAY LIBGL_ALWAYS_SOFTWARE=1 MESA_GLES_VERSION_OVERRIDE=3.0 \

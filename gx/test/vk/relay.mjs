@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// The host renderer of guest Vulkan (vk/PROTOCOL.md) on this host, for the
+// The host renderer of guest Vulkan (gx/vk/PROTOCOL.md) on this host, for the
 // ICD's native build: starts headless Chrome with WebGPU (SwiftShader's
 // Vulkan, the host's GPU with --gpu or KW_GPU=1), serves it a page that creates a GPUDevice, the SPIR-V
-// translator (js/core/vk-shader.ts, loadVkShader on
-// $KW_BUILD/vk/kwvk-naga.wasm) and a VkRenderer (js/core/vk-host.ts), and
+// translator (gx/js/vk-shader.ts, loadVkShader on
+// $KW_BUILD/vk/kwvk-naga.wasm) and a VkRenderer (gx/js/vk-host.ts), and
 // carries each connection to a TCP port (and a unix socket with --unix) to
 // its own VkConnection in the page and back, over one WebSocket between
 // Node and the page. Prints the renderer's log lines ("vk: ...") and the
 // page's errors.
 //
-//   node test/vk/relay.mjs [--port N] [--unix PATH] [--browser BIN] [--log FILE] [--quiet]
+//   node gx/test/vk/relay.mjs [--port N] [--unix PATH] [--browser BIN] [--log FILE] [--quiet]
 //        [-- CMD ARGS...]
 //
 // Default port 10210 (0 picks one; the line "relay: listening on
@@ -21,14 +21,14 @@
 // $KW_BUILD/vk/native/kw_icd.json (the native ICD), then exits with the
 // command's status. Without a command it serves until killed:
 //
-//   node test/vk/relay.mjs &
+//   node gx/test/vk/relay.mjs &
 //   KWVK_LINK=tcp:127.0.0.1:10210 VK_DRIVER_FILES=vendor/build/vk/native/kw_icd.json vulkaninfo --summary
-//   node test/vk/relay.mjs -- vulkaninfo --summary
+//   node gx/test/vk/relay.mjs -- vulkaninfo --summary
 //
 // The TypeScript sources are served to the page as JavaScript through
 // Node's module.stripTypeScriptTypes (erasable syntax only, as the SDK's
 // sources are), with their `.ts` import specifiers intact. Each connection
-// imports vk-host.ts and vk-shader.ts afresh when a js/core/vk*.ts file or
+// imports vk-host.ts and vk-shader.ts afresh when a gx/js/vk*.ts file or
 // the wasm changed since the last one, so the relay needs no restart while
 // they are being worked on. The browser: the Playwright Chromium (BIN or
 // $CHROME, default the newest in ~/.cache/ms-playwright): dnf's
@@ -76,8 +76,8 @@ if (logFile) writeFileSync(logFile, "");
 // The generation of the renderer's sources: changes when any of them does.
 function generation() {
 	let h = createHash("sha1");
-	for (const f of readdirSync(join(root, "js/core")).filter((f) => /^vk.*\.ts$/.test(f)).sort()) {
-		const st = statSync(join(root, "js/core", f));
+	for (const f of readdirSync(join(root, "gx/js")).filter((f) => /^vk.*\.ts$/.test(f)).sort()) {
+		const st = statSync(join(root, "gx/js", f));
 		h.update(`${f}:${st.mtimeMs}:${st.size};`);
 	}
 	if (existsSync(wasmFile)) h.update(`wasm:${statSync(wasmFile).mtimeMs}`);
@@ -123,8 +123,8 @@ async function renderer(gen) {
 	loaded = { gen, renderer: null, error: null };
 	try {
 		let hostMod, shaderMod;
-		try { hostMod = await import("/g" + gen + "/js/core/vk-host.ts"); } catch (e) { throw new Error("cannot load js/core/vk-host.ts: " + (e?.message ?? e)); }
-		try { shaderMod = await import("/g" + gen + "/js/core/vk-shader.ts"); } catch (e) { throw new Error("cannot load js/core/vk-shader.ts: " + (e?.message ?? e)); }
+		try { hostMod = await import("/g" + gen + "/gx/js/vk-host.ts"); } catch (e) { throw new Error("cannot load gx/js/vk-host.ts: " + (e?.message ?? e)); }
+		try { shaderMod = await import("/g" + gen + "/gx/js/vk-shader.ts"); } catch (e) { throw new Error("cannot load gx/js/vk-shader.ts: " + (e?.message ?? e)); }
 		let shaders;
 		try { shaders = await shaderMod.loadVkShader(new URL("/kwvk-naga.wasm?g=" + gen, location.href)); }
 		catch (e) { throw new Error("loadVkShader(kwvk-naga.wasm): " + (e?.message ?? e)); }
@@ -166,7 +166,7 @@ const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".ts": "tex
 const tsCache = new Map();
 function serveSource(res, rel) {
 	const file = join(root, rel);
-	if (rel.startsWith("..") || !/^(js|test\/vk|vk)\//.test(rel) || !existsSync(file) || !statSync(file).isFile()) {
+	if (rel.startsWith("..") || !/^(js|gx\/js)\//.test(rel) || !existsSync(file) || !statSync(file).isFile()) {
 		say(`relay: the page asked for ${rel}, which does not exist`);
 		res.writeHead(404);
 		res.end();
@@ -283,7 +283,7 @@ try {
 	cleanup(2);
 }
 say(`relay: WebGPU adapter "${dev.vendor}" "${dev.architecture}" "${dev.device}" "${dev.description}"; ${dev.features.length} features`);
-for (const f of ["vk-host.ts", "vk-shader.ts"]) if (!existsSync(join(root, "js/core", f))) say(`relay: js/core/${f} does not exist yet: connections are refused until it does`);
+for (const f of ["vk-host.ts", "vk-shader.ts"]) if (!existsSync(join(root, "gx/js", f))) say(`relay: gx/js/${f} does not exist yet: connections are refused until it does`);
 if (!existsSync(wasmFile)) say(`relay: ${wasmFile} does not exist yet: connections are refused until it does`);
 
 function onSocket(sock) {

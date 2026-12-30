@@ -8,7 +8,7 @@
 // pick the PPS each slice names: the host's H.264 adapter emits the PPS of
 // the id it reads from the slice header. Runs in Node and in the page.
 //
-//   node test/va/h264-pps.mjs IN.h264 OUT.h264
+//   node gx/test/va/h264-pps.mjs IN.h264 OUT.h264
 import { annexB, annexBUnits, BitReader, BitWriter, nalUnit, parsePps, unescapeRbsp, writePps } from "../../js/va-h264.ts";
 
 /** The stream (Annex B bytes) with every odd picture on PPS 1. */

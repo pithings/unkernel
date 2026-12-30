@@ -120,7 +120,7 @@ int main(void)
 	expect("barrier in non-uniform control flow: vkCreateComputePipelines refuses", r == VK_ERROR_INVALID_SHADER_NV && bad == VK_NULL_HANDLE, r);
 
 	/* (2) 512 invocations sharing memory: on a narrower device they cannot be
-	 * split, and run as virtual invocations (vk/PROTOCOL.md, Amendments,
+	 * split, and run as virtual invocations (gx/vk/PROTOCOL.md, Amendments,
 	 * "Virtual invocations"), the reduction's sum right */
 	int narrow = props.limits.maxComputeWorkGroupInvocations < 512;
 	{

@@ -8,19 +8,19 @@
 # self-extracting test program that runs the model on kwvk (-ngl 99) and on
 # the CPU and prints both texts:
 #
-#   test/vk/guest/build-llama.sh [native]
-#   node test/vk/unkernel-check.mjs --source --skip a,c --tests vendor/build/vk/llama/guest-test
+#   gx/test/vk/guest/build-llama.sh [native]
+#   node gx/test/vk/unkernel-check.mjs --source --skip a,c --tests vendor/build/vk/llama/guest-test
 #
 # `native` builds for this host instead ($build/vk/llama/native-build) for
-# runs through test/vk/relay.mjs (with this host's Vulkan loader and
+# runs through gx/test/vk/relay.mjs (with this host's Vulkan loader and
 # headers). Needs cmake and ninja. glslc is $GLSLC (a path or a name on
-# PATH), else the pinned one, which vk/glslc.sh builds on first use (python3
-# and a C++ compiler); the SPIR-V headers come from vk/glslc.sh and the
-# cross build's Vulkan headers from vk/pins.sh. Downloads llama.cpp
+# PATH), else the pinned one, which gx/vk/glslc.sh builds on first use (python3
+# and a C++ compiler); the SPIR-V headers come from gx/vk/glslc.sh and the
+# cross build's Vulkan headers from gx/vk/pins.sh. Downloads llama.cpp
 # (shallow, into $build/vk/llamacpp unless present) and the stories260K
 # model (into $build/vk/model-dl).
 set -eu
-. "$(cd "$(dirname "$0")/../../.." && pwd)/kernel/tools/env.sh"
+. "$(cd "$(dirname "$0")/../../../.." && pwd)/kernel/tools/env.sh"
 need_zig
 out="$build/vk/llama"
 src="$build/vk/llamacpp"
@@ -35,10 +35,10 @@ common=(-G Ninja -S "$src" -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON -DGGML_NA
 # GGML_VULKAN_*_GLSLC_SUPPORT probes)
 if [ -n "${GLSLC:-}" ]; then
 	glslc="$(command -v "$GLSLC")" || { echo "build-llama.sh: GLSLC=$GLSLC not found" >&2; exit 1; }
-	glslc_dir="$("$root/vk/glslc.sh" headers)"
+	glslc_dir="$("$root/gx/vk/glslc.sh" headers)"
 else
-	glslc_dir="$("$root/vk/glslc.sh")" || {
-		echo "build-llama.sh: building the pinned glslc failed (vk/glslc.sh; needs cmake, ninja, python3, a C++ compiler);" \
+	glslc_dir="$("$root/gx/vk/glslc.sh")" || {
+		echo "build-llama.sh: building the pinned glslc failed (gx/vk/glslc.sh; needs cmake, ninja, python3, a C++ compiler);" \
 			"set GLSLC=/path/to/glslc to use another" >&2
 		exit 1
 	}
@@ -52,7 +52,7 @@ if [ "${1:-}" = native ]; then
 fi
 x="$out/cross"
 mkdir -p "$x/inc" "$x/stub"
-. "$root/vk/headers.sh"
+. "$root/gx/vk/headers.sh"
 vk_headers "$x/inc"
 grep -ho "VKAPI_CALL vk[A-Za-z0-9]*" "$x/inc/vulkan/vulkan_core.h" | awk '{ print "void " $2 "(void) {}" }' | sort -u >"$x/stub/vulkan.c"
 "$zig" cc -target aarch64-linux-gnu.2.36 -shared -nostdlib -Wl,-soname,libvulkan.so.1 -o "$x/stub/libvulkan.so.1" "$x/stub/vulkan.c"

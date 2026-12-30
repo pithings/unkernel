@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // kwvk, the guest's Vulkan ICD: shared declarations. The ICD keeps
 // guest-side state (memory shadows, fences, command recording) and sends
-// everything else to the page's VkRenderer as framed JSON (vk/PROTOCOL.md).
+// everything else to the page's VkRenderer as framed JSON (gx/vk/PROTOCOL.md).
 #ifndef KWVK_H
 #define KWVK_H
 
@@ -96,7 +96,7 @@ struct kw_physical_device {
 	VkPhysicalDeviceMemoryProperties mem;
 	uint32_t fmtcaps[256];
 	/* texel buffer view formats: the hello's texelBuffers.formats (1 uniform,
-	 * 2 storage, 4 storage atomics; vk/PROTOCOL.md, Amendments, "Texel buffers") */
+	 * 2 storage, 4 storage atomics; gx/vk/PROTOCOL.md, Amendments, "Texel buffers") */
 	uint8_t texelcaps[256];
 	uint32_t max2d;
 	uint32_t timestamp_bits;
@@ -123,7 +123,7 @@ struct kw_device {
 	pthread_mutex_t mu; /* buffer and memory lists */
 	pthread_mutex_t rb_mu; /* one readback at a time */
 	/* replies of submits whose fences were signaled at submit, oldest
-	 * first (vk/PROTOCOL.md, Amendments, "Fences at submit") */
+	 * first (gx/vk/PROTOCOL.md, Amendments, "Fences at submit") */
 #define KW_INFLIGHT 8
 	pthread_mutex_t fl_mu;
 	uint32_t inflight[KW_INFLIGHT];
@@ -182,7 +182,7 @@ struct kw_image {
 	VkExtent3D extent;
 	int swapchain;
 	/* a linear-tiling image: its texels as a host buffer, rows pitch bytes
-	 * apart (vk/PROTOCOL.md, Amendments, "Linear-tiling images") */
+	 * apart (gx/vk/PROTOCOL.md, Amendments, "Linear-tiling images") */
 	struct kw_buffer *lin;
 	uint32_t pitch;
 };

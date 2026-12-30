@@ -3,7 +3,7 @@
 //
 // Subgroup builtins without subgroup operations, lowered to the local
 // invocation index (a SPIR-V pass run before naga). The ICD reports a
-// subgroup size S that the host agreed on in the hello (vk/PROTOCOL.md,
+// subgroup size S that the host agreed on in the hello (gx/vk/PROTOCOL.md,
 // Amendments, "Subgroup size") and offers no subgroup operation
 // (supportedStages 0), yet apps size workgroups by S and some shaders read
 // the builtins anyway: llama.cpp's gated_delta_net (shmem variant) indexes

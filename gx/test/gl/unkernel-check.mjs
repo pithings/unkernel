@@ -13,7 +13,7 @@
 //      clients with different GL state interleaved on the page's renderer,
 //      whose 60 frame checksums must equal those of each client run alone
 //      (as vtest-check.sh state); with --state-ref FILE (a state.txt of
-//      `test/gl/bridge-check.sh --wasm --keep state` on this host) they
+//      `gx/test/gl/bridge-check.sh --wasm --keep state` on this host) they
 //      must also equal the host's; the same clients on llvmpipe are
 //      reported, not judged (another rasterizer rounds differently)
 //   c  glmark2-es2 under Xvfb, the same scenes at the same size, on
@@ -21,9 +21,9 @@
 //      shading=phong, jellyfish and desktop, 10 s each; --scenes takes a
 //      comma-separated list of glmark2 -b values)
 //
-//   node test/gl/unkernel-check.mjs [--worker] [--size WxH] [--scenes LIST] [--skip a,b,c]
+//   node gx/test/gl/unkernel-check.mjs [--worker] [--size WxH] [--scenes LIST] [--skip a,b,c]
 //        [--state-ref FILE] [--out DIR] [--browser BIN] [--gl-flags FLAGS] [--timeout S] [--no-build]
-//   node test/gl/unkernel-check.mjs --drm [--resize WxH] [--eager | --fail [--glfail module]] ...
+//   node gx/test/gl/unkernel-check.mjs --drm [--resize WxH] [--eager | --fail [--glfail module]] ...
 //
 // --drm checks the virtio-gpu path instead (drm-page.js): a kernel with
 // kwvirtio (--kernel, default $KW_BUILD/bundle/unkernel.wasm) and
@@ -43,11 +43,11 @@
 //      back for Xvfb) and with --off-screen: FPS of each, reported
 //   d  kwgl-state on the DRM path: interleaved against each client alone,
 //      and against the same clients on the vtest path (the same renderer)
-//   e  test/gpu/prime.c as the default user: a resource exported as a dmabuf
+//   e  gx/test/gpu/prime.c as the default user: a resource exported as a dmabuf
 //      and imported by a second opener names the same host resource
 //      (DRM_IOCTL_VIRTGPU_RESOURCE_INFO), and the host finds its texture
 //      (GlHost.gpu.texture()) with the pattern the importer uploaded
-//   g  window images: test/gpu/window-image.c (built for the guest as
+//   g  window images: gx/test/gpu/window-image.c (built for the guest as
 //      kwgl-state is) draws a picture with translucent quadrants into GBM
 //      window surfaces (EGL, Mesa's virgl) of ARGB8888, XRGB8888 and, where
 //      Mesa has the configs, ABGR8888 and XBGR8888; the page takes each
@@ -59,18 +59,18 @@
 //      kmscube's frames on the page's canvas, drawn plain and over white,
 //      must equal the scanout read back while images are taken between
 //      its presents (skip=b2 leaves that part out)
-//   h  test/gpu/int-attrib.c (built as kwgl-state is): a GLES 3 draw with
+//   h  gx/test/gpu/int-attrib.c (built as kwgl-state is): a GLES 3 draw with
 //      integer vertex attributes (instanced, as Firefox's WebRender draws)
 //      into an RGBA8 and an RGBA8UI colour buffer, read back: the pixels
 //      must be right and the guest's kernel must log no failed virtio-gpu
 //      command (WebGL refuses a draw whose shader input types differ from
 //      the attributes', which put the renderer's context in error)
-//   m  test/gpu/msaa.c (built as kwgl-state is): 4 samples for each colour
+//   m  gx/test/gpu/msaa.c (built as kwgl-state is): 4 samples for each colour
 //      and depth format OpenGL ES 3.0 requires (what Chromium's ANGLE needs
 //      before it offers ES 3.0), and a 4-sample draw with a depth test
 //      resolved by glBlitFramebuffer: right colours, partly covered pixels
 //      on the triangle's edge, no failed virtio-gpu command
-//   t  test/gpu/feedback.c (built as kwgl-state is): draws with textures
+//   t  gx/test/gpu/feedback.c (built as kwgl-state is): draws with textures
 //      that the shaders never sample left on used units (as Firefox's
 //      WebRender leaves them): one attached to the draw framebuffer (a
 //      feedback loop), an integer one on a float sampler and a float one
@@ -79,7 +79,7 @@
 //      be right and no virtio-gpu command may fail (WebGL refuses such a
 //      draw)
 //   r  a display size change on the running machine (vm.updateDisplaySize()
-//      to --resize WxH, default 960x540): test/gpu/kms-hotplug.c (built
+//      to --resize WxH, default 960x540): gx/test/gpu/kms-hotplug.c (built
 //      here) reads the drm uevent with HOTPLUG=1 from netlink and probes
 //      the new preferred mode; kmscube started afterwards puts that mode on
 //      the scanout, and the display's mode and the page's canvas follow;
@@ -93,7 +93,7 @@
 // no WebGL2 for a while. Each time the programs running at the loss must
 // end and a kmscube started after it must render (its frames on the
 // canvas equal the scanout read back, no failed command in the guest's
-// kernel); after the first, a dumb-buffer KMS client (test/gpu/kms-dumb.c)
+// kernel); after the first, a dumb-buffer KMS client (gx/test/gpu/kms-dumb.c)
 // must show its picture and a vtest client must get virgl.
 //
 // --snapshot adds step s (the Debian disk's overlay then lives in the
@@ -115,7 +115,7 @@
 // --gl-flags "--disable-webgl" (or another browser without WebGL2) the
 // probe before the boot finds no WebGL2 context and the device is 2D.
 // Either way it reports eglinfo on gbm and surfaceless, kmscube and the
-// kernel's messages, and judges test/gpu/kms-dumb.c (a dumb-buffer KMS
+// kernel's messages, and judges gx/test/gpu/kms-dumb.c (a dumb-buffer KMS
 // client, built here) and that GL programs did not get virgl.
 // --gl-delay S serves virgl.mjs S seconds late (a slow network), so the
 // first GL program's capset request waits that long for the renderer.
@@ -181,13 +181,13 @@ if (drm && !existsSync(kernelFile)) {
 	console.error(`no ${kernelFile} (a bundle with kwvirtio; --kernel)`);
 	process.exit(2);
 }
-if (drm) step("test/gpu/prime.c for the guest", process.env.ZIG ?? "zig", ["cc", "-target", "aarch64-linux-musl", "-mcpu=generic", "-static", "-O2", "-s", "-o", primeBin, join(root, "test/gpu/prime.c")]);
-if (drm) step("test/gpu/window-image.c for the guest", join(here, "build-guest-state.sh"), [windowBin, join(root, "test/gpu/window-image.c")]);
-if (drm) step("test/gpu/int-attrib.c for the guest", join(here, "build-guest-state.sh"), [intAttribBin, join(root, "test/gpu/int-attrib.c")]);
-if (drm) step("test/gpu/msaa.c for the guest", join(here, "build-guest-state.sh"), [msaaBin, join(root, "test/gpu/msaa.c")]);
-if (drm) step("test/gpu/feedback.c for the guest", join(here, "build-guest-state.sh"), [feedbackBin, join(root, "test/gpu/feedback.c")]);
-if (drm) step("test/gpu/kms-hotplug.c for the guest", process.env.ZIG ?? "zig", ["cc", "-target", "aarch64-linux-musl", "-mcpu=generic", "-static", "-O2", "-s", "-o", join(out, "kms-hotplug"), join(root, "test/gpu/kms-hotplug.c")]);
-if (drm && (has("--fail") || has("--lose"))) step("test/gpu/kms-dumb.c for the guest", process.env.ZIG ?? "zig", ["cc", "-target", "aarch64-linux-musl", "-mcpu=generic", "-static", "-O2", "-s", "-o", kmsDumbBin, join(root, "test/gpu/kms-dumb.c")]);
+if (drm) step("gx/test/gpu/prime.c for the guest", process.env.ZIG ?? "zig", ["cc", "-target", "aarch64-linux-musl", "-mcpu=generic", "-static", "-O2", "-s", "-o", primeBin, join(root, "gx/test/gpu/prime.c")]);
+if (drm) step("gx/test/gpu/window-image.c for the guest", join(here, "build-guest-state.sh"), [windowBin, join(root, "gx/test/gpu/window-image.c")]);
+if (drm) step("gx/test/gpu/int-attrib.c for the guest", join(here, "build-guest-state.sh"), [intAttribBin, join(root, "gx/test/gpu/int-attrib.c")]);
+if (drm) step("gx/test/gpu/msaa.c for the guest", join(here, "build-guest-state.sh"), [msaaBin, join(root, "gx/test/gpu/msaa.c")]);
+if (drm) step("gx/test/gpu/feedback.c for the guest", join(here, "build-guest-state.sh"), [feedbackBin, join(root, "gx/test/gpu/feedback.c")]);
+if (drm) step("gx/test/gpu/kms-hotplug.c for the guest", process.env.ZIG ?? "zig", ["cc", "-target", "aarch64-linux-musl", "-mcpu=generic", "-static", "-O2", "-s", "-o", join(out, "kms-hotplug"), join(root, "gx/test/gpu/kms-hotplug.c")]);
+if (drm && (has("--fail") || has("--lose"))) step("gx/test/gpu/kms-dumb.c for the guest", process.env.ZIG ?? "zig", ["cc", "-target", "aarch64-linux-musl", "-mcpu=generic", "-static", "-O2", "-s", "-o", kmsDumbBin, join(root, "gx/test/gpu/kms-dumb.c")]);
 
 const types = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm" };
 let resolveResult;

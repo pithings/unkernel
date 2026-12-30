@@ -110,7 +110,7 @@ async function main() {
 		let bytes;
 		if (c.make === "twopps") {
 			const r = await vm.exec("bash", ["-c", "ffmpeg -hide_banner -loglevel error -i /tmp/va/h264-base.mp4 -c copy -bsf:v h264_mp4toannexb -f h264 - | base64 -w0"], { timeout: 600_000 });
-			const { twoPps } = await import("/test/va/h264-pps.mjs");
+			const { twoPps } = await import("/gx/test/va/h264-pps.mjs");
 			bytes = twoPps(b64(r.stdout));
 			const w = await vm.exec("sh", ["-c", `cat >/tmp/va/${c.file}`], { input: bytes });
 			if (w.exitCode !== 0) throw new Error(`writing ${c.file}: ${w.stderr}`);

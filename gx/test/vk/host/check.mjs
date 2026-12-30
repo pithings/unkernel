@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Headless check of the kwvk host renderer (js/core/vk-host.ts) without a
+// Headless check of the kwvk host renderer (gx/js/vk-host.ts) without a
 // guest: serves the repository (TypeScript stripped on the fly with
-// node:module's stripTypeScriptTypes), opens test/vk/host/client.js in
+// node:module's stripTypeScriptTypes), opens gx/test/vk/host/client.js in
 // headless Chrome with WebGPU (SwiftShader), which plays a fake client:
 // hello, buffer round trip, a triangle (render pass, pipeline, dynamic
 // uniform offset, push constants) read back with copyImageToBuffer and
 // present, a scaled blit, and a compute dispatch; failures that must reach
 // the guest (pipelines refused or unusable, lost devices). With glslangValidator
-// (else vk/glslc.sh's glslc) and $KW_BUILD/vk/kwvk-naga.wasm (vendor/build) it runs again on
-// real SPIR-V through js/core/vk-shader.ts. Exit 0 when every check passes.
+// (else gx/vk/glslc.sh's glslc) and $KW_BUILD/vk/kwvk-naga.wasm (vendor/build) it runs again on
+// real SPIR-V through gx/js/vk-shader.ts. Exit 0 when every check passes.
 //
-//   node test/vk/host/check.mjs [--chrome PATH] [--gpu] [--keep]
+//   node gx/test/vk/host/check.mjs [--chrome PATH] [--gpu] [--keep]
 //
 // Chrome: $KWVK_CHROME or $CHROME, else the newest Playwright Chromium
 // (test/chromium.ts); the system's chromium-headless has no WebGPU adapter
@@ -46,10 +46,10 @@ const naga = join(process.env.KW_BUILD ? resolve(process.env.KW_BUILD) : join(ro
 const spirv = {};
 const SHADERS = ["tri.vert", "tri.frag", "double.comp", "quad.vert", "quad.frag", "fs.vert", "ia.frag", "arr.frag", "store.comp", "flat.vert", "flat.frag", "wide.comp", "dead.comp", "barrier.comp", "shared512.comp", "shared512fn.comp", "earlyro.comp", "sgids.comp", "tbfetch.comp", "tbstore.comp", "rgba32f.comp", "rgba32frw.comp", "fbfetch.frag", "depthin.frag", "fbfetchms.frag", "layer.vert", "layer.geom", "layerbad.geom", "layer.frag", "layervs.vert", "layerall.geom", "layerall.frag", "texels.comp", "septex.comp", "simg.vert", "simgw.frag", "simgr.frag", "imgatom.comp", "noatt.frag", "dispind.comp", "viewfmt.comp", "points.vert", "points.frag", "bases.vert", "flatcolor.frag", "gather.comp"];
 const work = await mkdtemp(join(tmpdir(), "kwvk-host-"));
-// glslangValidator, else vk/glslc.sh's glslc (vendor/toolchain/glslc)
+// glslangValidator, else gx/vk/glslc.sh's glslc (vendor/toolchain/glslc)
 const glslc = join(root, "vendor/toolchain/glslc/bin/glslc");
 const useGlslc = spawnSync("glslangValidator", ["--version"]).error && existsSync(glslc);
-if (existsSync(naga) && existsSync(join(root, "js/core/vk-shader.ts"))) {
+if (existsSync(naga) && existsSync(join(root, "gx/js/vk-shader.ts"))) {
 	for (const name of SHADERS) {
 		const out = join(work, `${name}.spv`);
 		// subgroup builtins need Vulkan 1.1 SPIR-V
@@ -91,7 +91,7 @@ const server = createServer(async (req, res) => {
 		}
 		if (url.pathname === "/" || url.pathname === "/index.html") {
 			res.setHeader("content-type", "text/html");
-			res.end(`<!doctype html><meta charset="utf-8"><title>kwvk host check</title><script type="module" src="${argVal("--client") || "/test/vk/host/client.js"}"></script>`);
+			res.end(`<!doctype html><meta charset="utf-8"><title>kwvk host check</title><script type="module" src="${argVal("--client") || "/gx/test/vk/host/client.js"}"></script>`);
 			return;
 		}
 		if (url.pathname === "/config") {

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// The host decoder of guest VA-API (va/PROTOCOL.md) on this host, for the
-// driver's native build (va/build.sh native): starts headless Chrome,
-// serves it a page with a VaHost (js/core/va.ts, from its sources) on a
+// The host decoder of guest VA-API (gx/va/PROTOCOL.md) on this host, for the
+// driver's native build (gx/va/build.sh native): starts headless Chrome,
+// serves it a page with a VaHost (gx/js/va.ts, from its sources) on a
 // stand-in vsock, and carries each TCP connection to the page and back
 // over one WebSocket. The page's log lines come out on stderr.
 //
-//   node test/va/relay.mjs [--port N] [--browser BIN] [--inject WHAT:EVERY[:COUNT]] [--dump DIR] [-- CMD ARGS...]
+//   node gx/test/va/relay.mjs [--port N] [--browser BIN] [--inject WHAT:EVERY[:COUNT]] [--dump DIR] [-- CMD ARGS...]
 //
 // --inject: VaHost.inject()'s test hook after every EVERY pictures (COUNT
 // times, default always): reclaim, error, flush (the decoder made again and
@@ -24,7 +24,7 @@
 // command with KWVA_LINK=tcp:127.0.0.1:PORT once the page is up, then exits
 // with its status and prints the host's stats, e.g.
 //
-//   node test/va/relay.mjs -- vendor/build/va/native/va-decode -d vendor/build/va/native/kw_drv_video.so clip.ivf
+//   node gx/test/va/relay.mjs -- vendor/build/va/native/va-decode -d vendor/build/va/native/kw_drv_video.so clip.ivf
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -67,7 +67,7 @@ const log = (line) => { console.log(line); if (ws.readyState === 1) msg(0, 3, en
 addEventListener("error", (e) => log("page error: " + (e.error?.stack ?? e.message)));
 addEventListener("unhandledrejection", (e) => log("page rejection: " + (e.reason?.stack ?? e.reason)));
 await new Promise((r) => ws.addEventListener("open", r, { once: true }));
-const { VaHost } = await import("/js/core/va.ts");
+const { VaHost } = await import("/gx/js/va.ts");
 // --stub-hevc: a stand-in decoder for HEVC (none here takes it), whose outputs are grey: with --dump, the access units
 // the host makes go to the dump to be decoded natively
 if (new URLSearchParams(location.search).get("stubhevc")) {
@@ -157,7 +157,7 @@ const server = createServer((req, res) => {
 	}
 	const rel = normalize(p.slice(1));
 	const file = join(root, rel);
-	if (/^js\/.*\.ts$/.test(rel) && existsSync(file) && statSync(file).isFile()) {
+	if (/^(gx\/)?js\/.*\.ts$/.test(rel) && existsSync(file) && statSync(file).isFile()) {
 		res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
 		return res.end(stripTypeScriptTypes(readFileSync(file, "utf8"), { mode: "strip", sourceUrl: rel }));
 	}

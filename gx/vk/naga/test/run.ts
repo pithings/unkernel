@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Tests kwvk-naga.wasm through js/core/vk-shader.ts: translates the SPIR-V
+// Tests kwvk-naga.wasm through gx/js/vk-shader.ts: translates the SPIR-V
 // in shaders/ (compiled from the GLSL next to it by compile.sh), checks the
 // WGSL and the reflection, then validates every output in a real WebGPU
 // (headless Chrome on SwiftShader): createShaderModule, getCompilationInfo
 // and pipelines with explicit layouts built from the reflected bindings.
 //
-//   node vk/naga/test/run.ts [--no-gpu]      exit 0 on success, 1 on failure
+//   node gx/vk/naga/test/run.ts [--no-gpu]      exit 0 on success, 1 on failure
 
 import { readdirSync, readFileSync } from "node:fs";
 import { inChrome } from "./chrome.ts";

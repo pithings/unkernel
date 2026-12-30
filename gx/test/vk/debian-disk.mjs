@@ -4,14 +4,14 @@
 // The prepared data disk of the guest Vulkan tests (unkernel-check.mjs): a
 // data disk (.agents/data-disk.md) whose Debian upper layer has the Vulkan
 // loader and vulkan-tools installed, so that test runs download nothing.
-// Made once, as test/gl/debian-disk.mjs makes the GL one: boots the Debian
+// Made once, as gx/test/gl/debian-disk.mjs makes the GL one: boots the Debian
 // image on Node with the guest network (the SDK's direct backend),
 // apt-installs the packages below as root, powers off cleanly and renames
 // the image into place. Skipped when the image exists (delete it to make it
 // again, e.g. after a new Debian image: the upper layer belongs to the
 // image it was made on).
 //
-//   node test/vk/debian-disk.mjs [--apps | --games] [--out FILE] [--kernel unkernel.wasm] [--distro debian.erofs]
+//   node gx/test/vk/debian-disk.mjs [--apps | --games] [--out FILE] [--kernel unkernel.wasm] [--distro debian.erofs]
 //
 // --apps: a second stage on top of the first image (made first when it is
 // missing; copied, so it stays as it is): the real Vulkan programs of

@@ -5,10 +5,10 @@
 # link the guest's bridge uses over kwvsock (a unix socket here):
 #
 #   Mesa -> unix socket -> vtest-bridge bridge --link unix:... -> stream
-#        -> stream-relay.js (js/core/gl-stream.ts, the relay renderer)
+#        -> stream-relay.js (gx/js/gl-stream.ts, the relay renderer)
 #        -> WebSocket -> vtest-bridge helper -> unix socket -> virgl_test_server
 #
-#   test/gl/stream-check.sh [--server PATH] [--single] [--loose] [--keep]
+#   gx/test/gl/stream-check.sh [--server PATH] [--single] [--loose] [--keep]
 #                           [--guest] [TEST...]
 #
 # Starts the server (configured as vtest-check.sh configures its own), the
@@ -16,13 +16,13 @@
 # the bridge's socket with TEST (default: all of its tests), checks the
 # logs and tears everything down. --single and --loose are vtest-check.sh's,
 # for the server here. --guest runs the guest's build of the bridge
-# (gl/bridge/build-guest.sh: static aarch64-linux-musl, stream link only)
+# (gx/gl/bridge/build-guest.sh: static aarch64-linux-musl, stream link only)
 # under qemu-aarch64 user mode (QEMU names it). Needs: what vtest-check.sh
 # needs, cc, node; with --guest zig (guest/lib/env.sh) and qemu-aarch64.
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+root=$(cd "$here/../../.." && pwd)
 server=${KW_BUILD:-$root/vendor/build}/gl-native/vtest/virgl_test_server
 [ -x "$server" ] || server=$(command -v virgl_test_server || true)
 loose=0 keep=0 guest=0 single=() pass=()
@@ -61,10 +61,10 @@ wait_for() { # test, seconds
 	return 1
 }
 
-cc -O2 -Wall -o "$work/vtest-bridge" "$root/gl/bridge/vtest-bridge.c" || fail "cannot build vtest-bridge"
+cc -O2 -Wall -o "$work/vtest-bridge" "$root/gx/gl/bridge/vtest-bridge.c" || fail "cannot build vtest-bridge"
 bridge=("$work/vtest-bridge")
 if [ $guest = 1 ]; then
-	"$root/gl/bridge/build-guest.sh" "$work/vtest-bridge-aarch64" || fail "cannot build the guest's vtest-bridge"
+	"$root/gx/gl/bridge/build-guest.sh" "$work/vtest-bridge-aarch64" || fail "cannot build the guest's vtest-bridge"
 	file "$work/vtest-bridge-aarch64" 2>/dev/null | sed 's/^[^:]*: /guest bridge: /'
 	bridge=("$qemu" "$work/vtest-bridge-aarch64")
 fi

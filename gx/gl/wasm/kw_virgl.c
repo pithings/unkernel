@@ -24,7 +24,7 @@
 //     byte pipe that knows nothing of vtest. Resource ids are the client's
 //     own, so two such clients at once collide.
 //   inline (KW_VIRGL_INLINE)   protocol version 3 without fds, as
-//     gl/bridge/vtest-bridge.c speaks it to the page: the client side keeps
+//     gx/gl/bridge/vtest-bridge.c speaks it to the page: the client side keeps
 //     the memfds; RESOURCE_CREATE2 and RESOURCE_CREATE_BLOB get no fd here,
 //     the backing store is module memory; TRANSFER_PUT2's length counts its
 //     data (padded to 4 bytes), which follows the command and is copied into
@@ -681,7 +681,7 @@ EMSCRIPTEN_KEEPALIVE int kw_virgl_state(int id)
 // The second user of the renderer, next to the vtest clients: the control
 // commands of a virtio-gpu device, mapped to virglrenderer's API as QEMU's
 // hw/display/virtio-gpu-virgl.c maps them. The device model (the SDK's
-// js/core/virtio-gpu.ts and gl-gpu.ts) runs elsewhere, with the guest's
+// js/core/virtio-gpu.ts and gx/js/gl-gpu.ts) runs elsewhere, with the guest's
 // memory; what it hands over here:
 //
 // - commands as copies, header first (struct virtio_gpu_ctrl_hdr);
@@ -714,8 +714,8 @@ EMSCRIPTEN_KEEPALIVE int kw_virgl_state(int id)
 // SDK's VIRGL_CAPSETS): a virglrenderer whose caps structs have grown must
 // change those numbers too (kw_virgl.h; the versions are checked when the
 // SDK loads the module).
-_Static_assert(sizeof(struct virgl_caps_v1) == KW_VGPU_CAPSET_VIRGL_SIZE, "struct virgl_caps_v1 changed: update KW_VGPU_CAPSET_VIRGL_SIZE and VIRGL_CAPSETS (js/core/gl-gpu.ts)");
-_Static_assert(sizeof(struct virgl_caps_v2) == KW_VGPU_CAPSET_VIRGL2_SIZE, "struct virgl_caps_v2 changed: update KW_VGPU_CAPSET_VIRGL2_SIZE and VIRGL_CAPSETS (js/core/gl-gpu.ts)");
+_Static_assert(sizeof(struct virgl_caps_v1) == KW_VGPU_CAPSET_VIRGL_SIZE, "struct virgl_caps_v1 changed: update KW_VGPU_CAPSET_VIRGL_SIZE and VIRGL_CAPSETS (gx/js/gl-gpu.ts)");
+_Static_assert(sizeof(struct virgl_caps_v2) == KW_VGPU_CAPSET_VIRGL2_SIZE, "struct virgl_caps_v2 changed: update KW_VGPU_CAPSET_VIRGL2_SIZE and VIRGL_CAPSETS (gx/js/gl-gpu.ts)");
 
 void vrend_renderer_single_enter_blitter(void);
 void vrend_renderer_note_host_gl(void);

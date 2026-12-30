@@ -2,14 +2,14 @@
 <!-- Copyright (C) 2026 Pooya Parsa <pooya@pi0.io> -->
 # kwva link protocol (version 5)
 
-The guest's VA-API driver (`va/driver/kwva.c`, libva's `kw_drv_video.so`)
-and the host (`js/core/va.ts`, `VaHost`; encoding in `js/core/va-enc.ts`) talk over one byte stream
+The guest's VA-API driver (`gx/va/driver/kwva.c`, libva's `kw_drv_video.so`)
+and the host (`gx/js/va.ts`, `VaHost`; encoding in `gx/js/va-enc.ts`) talk over one byte stream
 per VADisplay: AF_VSOCK to host CID 2, port 1024 (`KWVA_LINK`: `vsock:CID:PORT`,
-`tcp:HOST:PORT` or `unix:PATH`; `test/va/relay.mjs` serves tcp).
+`tcp:HOST:PORT` or `unix:PATH`; `gx/test/va/relay.mjs` serves tcp).
 
 ## Framing
 
-As kwvk's (vk/PROTOCOL.md): each frame is `u32 total`, `u32 json_len`
+As kwvk's (gx/vk/PROTOCOL.md): each frame is `u32 total`, `u32 json_len`
 (little-endian), the JSON (UTF-8), zero padding to 4 bytes, then
 `total - json_len - pad` binary bytes. `total` is at most 64 MiB either way:
 the host ends a stream that sends more (`lost`), the driver treats more as

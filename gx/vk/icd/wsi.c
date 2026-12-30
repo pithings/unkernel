@@ -579,7 +579,7 @@ static struct shmbuf *wl_buffer_get(struct kw_swapchain *sc, uint32_t w, uint32_
 }
 
 /* external buffers: one wl_buffer per swapchain image, named by the host's
- * token and the export id it gave the image (vk/PROTOCOL.md, Amendments,
+ * token and the export id it gave the image (gx/vk/PROTOCOL.md, Amendments,
  * "External present"); 0 when the host refuses (wl_shm then) */
 static int ext_setup(struct kw_swapchain *sc)
 {

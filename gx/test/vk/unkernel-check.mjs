@@ -4,7 +4,7 @@
 // Guest Vulkan end to end in headless Chrome with WebGPU: unkernel (the
 // built package, dist/) boots Debian with the prepared data disk
 // (debian-disk.mjs: the Vulkan loader and vulkan-tools from apt, made once)
-// and createKernel({ vk: true }), whose renderer (js/core/vk.ts,
+// and createKernel({ vk: true }), whose renderer (gx/js/vk.ts,
 // vk-host.ts) runs on the page's WebGPU device (SwiftShader's Vulkan here,
 // software). The page (unkernel-page.js) puts the ICD
 // ($KW_BUILD/vk/libvulkan_kw.so) and its manifest into the guest at
@@ -12,13 +12,13 @@
 // (where the base's kw layer will carry them; --no-push uses the base's),
 // then runs, in the guest, with no Vulkan environment variables:
 //
-//   h  the link without the ICD: a hello frame (vk/PROTOCOL.md) through
+//   h  the link without the ICD: a hello frame (gx/vk/PROTOCOL.md) through
 //      `kwbox vsock connect 1018`; the reply must be the hello reply (the
 //      renderer loads at this first connection)
 //   a  vulkaninfo --summary: must exit 0 and name the kwvk device
 //      (deviceName containing "kw", or --device-re REGEX)
-//   b  the ICD's test programs (test/vk/guest/*.c, built for aarch64 by
-//      vk/icd/build.sh: every executable vk-* in --tests DIR, default
+//   b  the ICD's test programs (gx/test/vk/guest/*.c, built for aarch64 by
+//      gx/vk/icd/build.sh: every executable vk-* in --tests DIR, default
 //      $KW_BUILD/vk),
 //      each must exit 0; pictures they leave in /tmp (*.ppm, *.png) are
 //      copied to --out
@@ -41,7 +41,7 @@
 //      the flag (no global): vkcube --c 150 must exit 0 over wl_shm with its
 //      window right (the fallback)
 //
-//   node test/vk/unkernel-check.mjs [--worker] [--skip h,a,b,c,w] [--tests DIR] [--no-push] [--kernel FILE] [--apps] [--snapshot] [--lose] [--cpus N] [--capture-shaders] [--disk FILE]
+//   node gx/test/vk/unkernel-check.mjs [--worker] [--skip h,a,b,c,w] [--tests DIR] [--no-push] [--kernel FILE] [--apps] [--snapshot] [--lose] [--cpus N] [--capture-shaders] [--disk FILE]
 //        [--relay FILE] [--wsizes WxH,...] [--wsecs S] [--device-re REGEX] [--cmd SHELL] [--out DIR] [--browser BIN] [--timeout S] [--no-build | --source]
 //        [--mem MIB] [--nogpu] [--gpu] [--profile N] [--gpu-flags FLAGS] [--port N]
 //
@@ -143,15 +143,15 @@ if (!existsSync(distro)) {
 const source = has("--source");
 if (!has("--no-build") && !source) step("pnpm build", "pnpm", ["build"]);
 if (!source && (!existsSync(join(root, "dist/web.mjs")) || !existsSync(join(root, "dist/kwvk-naga.wasm")))) {
-	console.error("no dist/web.mjs or dist/kwvk-naga.wasm (pnpm build; vk/naga)");
+	console.error("no dist/web.mjs or dist/kwvk-naga.wasm (pnpm build; gx/vk/naga)");
 	process.exit(2);
 }
 if (!opt("--disk")) step("the prepared disk", process.execPath, [join(here, "debian-disk.mjs"), ...(apps ? ["--apps"] : []), "--out", disk]);
 if (push && !existsSync(icd)) {
-	console.log(`(no ${icd} (vk/icd): the guest gets the base's ICD, if it has one)`);
+	console.log(`(no ${icd} (gx/vk/icd): the guest gets the base's ICD, if it has one)`);
 	push = false;
 }
-// The manifest vk/icd/build.sh writes (as the kw layer has it), or one like it.
+// The manifest gx/vk/icd/build.sh writes (as the kw layer has it), or one like it.
 if (manifest !== builtManifest) writeFileSync(manifest, JSON.stringify({ file_format_version: "1.0.0", ICD: { library_path: "/usr/lib/kw/libvulkan_kw.so", api_version: "1.0.0" } }, null, "\t") + "\n");
 const tests = skip.has("b") || !existsSync(testDir) ? [] : readdirSync(testDir).filter((f) => {
 	const st = statSync(join(testDir, f));
@@ -230,15 +230,15 @@ const server = createServer(async (req, res) => {
 	if (p === "/files/wlandr" && relay) return sendFile(req, res, relay, "application/octet-stream");
 	if (p.startsWith("/files/test/") && tests.includes(p.slice(12))) return sendFile(req, res, join(testDir, p.slice(12)), "application/octet-stream");
 	if (source && p === "/js/kwvk-naga.wasm") return sendFile(req, res, join(build, "vk/kwvk-naga.wasm"), "application/wasm");
-	if (source && p.startsWith("/js/") && p.endsWith(".ts")) {
+	if (source && /^\/(gx\/)?js\//.test(p) && p.endsWith(".ts")) {
 		const rel = normalize(p.slice(1));
-		if (rel.startsWith("js/") && existsSync(join(root, rel))) {
+		if (/^(gx\/)?js\//.test(rel) && existsSync(join(root, rel))) {
 			let code;
 			try {
 				code = stripTypeScriptTypes(readFileSync(join(root, rel), "utf8"), { mode: "strip", sourceUrl: rel });
 				// --capture-shaders: every SPIR-V module the translator refuses, with its options and error,
 				// goes to --out as shader-fail-N.spv and .json (for the translator's owner)
-				if (has("--capture-shaders") && rel === "js/core/vk-shader.ts")
+				if (has("--capture-shaders") && rel === "gx/js/vk-shader.ts")
 					code = code.replace("export async function loadVkShader(", "async function loadVkShaderInner(") + CAPTURE;
 			} catch (e) {
 				console.log(`cannot strip types of ${rel}: ${e.message}`);

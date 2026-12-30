@@ -3,7 +3,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Checks the guest's virtio-gpu device (kwvirtio, js/core/virtio-gpu.ts)
 // end to end under Node: boots the base shell with createKernel({ gpu: true,
-// display: WxH }), mounts a host directory with test/gpu/kms-dumb.c built
+// display: WxH }), mounts a host directory with gx/test/gpu/kms-dumb.c built
 // for the guest (zig cc, static aarch64 musl), and runs it. It checks
 //  - /dev/dri/card0 and renderD128 exist and the driver is virtio_gpu
 //    (DRM_IOCTL_VERSION, what drmGetVersion() asks);
@@ -16,7 +16,7 @@
 //  - a snapshot is refused then (the device holds resources), and taken
 //    once the program has exited and the display is back to kwfb (no frame);
 //  - a display size change (vm.updateDisplaySize()) reaches a running KMS
-//    client, test/gpu/kms-hotplug.c: it reads a drm uevent with HOTPLUG=1
+//    client, gx/test/gpu/kms-hotplug.c: it reads a drm uevent with HOTPLUG=1
 //    from netlink (no udev) and probes the new preferred mode, an odd size
 //    as it is; while it keeps its old mode the host's display and frame
 //    stay at that mode (they follow what the guest sets), and when it sets
@@ -30,7 +30,7 @@
 //    at the size the restoring machine offers (--restore-size, default
 //    720x400: the restore offers it with a display event).
 //
-//   node test/gpu/check.mjs [--kernel BUNDLE] [--size WxH] [--restore-size WxH] [--dpi N] [--cpus N [--pin CPU]] [--keep]
+//   node gx/test/gpu/check.mjs [--kernel BUNDLE] [--size WxH] [--restore-size WxH] [--dpi N] [--cpus N [--pin CPU]] [--keep]
 //
 // --pin runs the program on that CPU (sched_setaffinity), so that on an SMP kernel
 // its notifications go through CPU 0's interrupt (kwvirtio on SMP).
@@ -96,7 +96,7 @@ const dir = mkdtempSync(path.join(tmpdir(), "kw-gpu-check-"));
 const zig = process.env.ZIG ?? "zig";
 for (const name of ["kms-dumb", "kms-hotplug"]) {
 	const bin = path.join(dir, name);
-	const cc = spawnSync(zig, ["cc", "-target", "aarch64-linux-musl", "-mcpu=generic", "-static", "-O2", "-s", "-o", bin, path.join(root, `test/gpu/${name}.c`)], { stdio: "inherit" });
+	const cc = spawnSync(zig, ["cc", "-target", "aarch64-linux-musl", "-mcpu=generic", "-static", "-O2", "-s", "-o", bin, path.join(root, `gx/test/gpu/${name}.c`)], { stdio: "inherit" });
 	if (cc.status !== 0) {
 		process.stdout.write(`gpu-check: FAIL building ${name}\n`);
 		process.exit(1);

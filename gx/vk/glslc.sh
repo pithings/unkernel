@@ -1,32 +1,32 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# glslc for this host, a host tool for test/vk/guest/build-llama.sh
+# glslc for this host, a host tool for gx/test/vk/guest/build-llama.sh
 # (ggml-vulkan's shaders), built from pinned sources (shaderc and the
 # glslang, SPIRV-Tools and SPIRV-Headers commits of its DEPS: versions and
-# SHA-256 in vk/pins.sh, downloaded into vendor/downloads) with cmake, ninja,
+# SHA-256 in gx/vk/pins.sh, downloaded into vendor/downloads) with cmake, ninja,
 # python3 and the host's C++ compiler into vendor/toolchain/glslc:
 # bin/glslc (shaderc, glslang and SPIRV-Tools linked in statically; no HLSL
 # front end, no tests, no other tools), and the SPIR-V headers with their
 # CMake package (include/spirv, share/cmake/SPIRV-Headers), which
 # ggml-vulkan's find_package(SPIRV-Headers) needs.
 #
-#   vk/glslc.sh           builds unless the stamp is current (this script
-#                         without its comments, the pins), prints the
-#                         directory
-#   vk/glslc.sh headers   installs the SPIR-V headers only (no build),
-#                         prints the directory
+#   gx/vk/glslc.sh           builds unless the stamp is current (this script
+#                            without its comments, the pins), prints the
+#                            directory
+#   gx/vk/glslc.sh headers   installs the SPIR-V headers only (no build),
+#                            prints the directory
 set -euo pipefail
 
-. "$(cd "$(dirname "$0")/.." && pwd)/kernel/tools/env.sh"   # root, vendor, fetch_verified
-. "$root/vk/pins.sh"                                         # SHADERC_*, GLSLANG_*, SPIRV_*
+. "$(cd "$(dirname "$0")/../.." && pwd)/kernel/tools/env.sh"   # root, vendor, fetch_verified
+. "$root/gx/vk/pins.sh"                                            # SHADERC_*, GLSLANG_*, SPIRV_*
 dest="$vendor/toolchain/glslc"
 dl="${KW_VK_DOWNLOADS:-$vendor/downloads}"
 stamp="$dest/.stamp"
 want="$(grep -v '^[[:space:]]*#' "${BASH_SOURCE[0]}" | sha256sum | cut -c1-16) $SHADERC_VERSION $GLSLANG_COMMIT $SPIRV_TOOLS_COMMIT $SPIRV_HEADERS_COMMIT"
 
 for t in cmake ninja python3; do
-	command -v "$t" >/dev/null || { echo "vk/glslc.sh: $t not found (needed to build glslc)" >&2; exit 1; }
+	command -v "$t" >/dev/null || { echo "gx/vk/glslc.sh: $t not found (needed to build glslc)" >&2; exit 1; }
 done
 
 spirv_headers_tgz="$dl/spirv-headers-$SPIRV_HEADERS_COMMIT.tar.gz"

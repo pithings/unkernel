@@ -1,10 +1,10 @@
 # kwvk: guest Vulkan on the page's WebGPU
 
 ```
-app -> Vulkan loader (libvulkan1) -> libvulkan_kw.so (vk/icd, the guest's ICD)
+app -> Vulkan loader (libvulkan1) -> libvulkan_kw.so (gx/vk/icd, the guest's ICD)
     -> AF_VSOCK, host CID 2, port 1018 (one stream per VkInstance)
-    -> VsockHost -> VkHost (js/core/vk.ts) -> VkRenderer (js/core/vk-host.ts)
-    -> SPIR-V to WGSL (vk/naga, wasm; js/core/vk-shader.ts) -> WebGPU (GPUDevice)
+    -> VsockHost -> VkHost (gx/js/vk.ts) -> VkRenderer (gx/js/vk-host.ts)
+    -> SPIR-V to WGSL (gx/vk/naga, wasm; gx/js/vk-shader.ts) -> WebGPU (GPUDevice)
 ```
 
 No kernel changes, no Mesa. The ICD is thin: it keeps guest-side state
@@ -22,7 +22,7 @@ a line under Amendments (bottom) so the other side sees it.
 
 `KWVK_LINK` in the ICD's environment: `vsock:CID:PORT` (default
 `vsock:2:1018`), `tcp:HOST:PORT` or `unix:PATH` (the last two for native
-tests through `test/vk/relay.mjs`).
+tests through `gx/test/vk/relay.mjs`).
 
 ## Framing (both directions, little endian)
 
@@ -155,7 +155,7 @@ vkDeviceWaitIdle).
 ## Shaders and coordinates
 
 The host translates SPIR-V per pipeline stage with
-`translate(spirv, opts)` (js/core/vk-shader.ts, below). Fixed rules both
+`translate(spirv, opts)` (gx/js/vk-shader.ts, below). Fixed rules both
 sides rely on:
 
 - Clip space: vertex shaders get `position.y` negated by the translator,
@@ -175,7 +175,7 @@ sides rely on:
   the host gives it.
 
 ```ts
-// js/core/vk-shader.ts
+// gx/js/vk-shader.ts
 export interface VkShaderOpts {
   stage: "vertex" | "fragment" | "compute";
   entryPoint: string;                       // the SPIR-V entry point name
@@ -209,7 +209,7 @@ export function loadVkShader(wasm: BufferSource | Response | Promise<Response> |
 ## Host API (what the SDK wires)
 
 ```ts
-// js/core/vk-host.ts
+// gx/js/vk-host.ts
 export class VkRenderer {
   constructor(opts: { device: GPUDevice; adapter?: GPUAdapter; shaders: VkShaderTranslator;
                       log?: (line: string) => void });
@@ -245,7 +245,7 @@ sides can (Amendments, "External present").
 - Host (2026-11-24): `frontFace` is NOT inverted. With the translator's y
   negation a vertex lands on the same framebuffer pixel as in Vulkan, and
   WebGPU, like Vulkan, judges winding in framebuffer space; verified in
-  test/vk/host/check.mjs (a clockwise triangle with CW front faces and
+  gx/test/vk/host/check.mjs (a clockwise triangle with CW front faces and
   back-face culling draws, with inversion it is culled).
 - Host: field names may come with or without Vulkan's pointer prefix: the
   host strips `p`/`pp` before an upper-case letter from every key
@@ -290,7 +290,7 @@ sides can (Amendments, "External present").
   `gl_ClipDistance` come out with `enable clip_distances;`: create the
   device with the `clip-distances` feature where the adapter has it.
   `gl_PointSize` writes are dropped (WebGPU points are 1 px), but in the
-  variant that draws points as quads (js/core/vk-points.ts).
+  variant that draws points as quads (gx/js/vk-points.ts).
 - Host API: `vkDeviceDescriptor(adapter)` gives the device descriptor the
   SDK should create the renderer's GPUDevice with (optional features such
   as `float32-filterable`, `depth32float-stencil8`, `texture-compression-*`
@@ -540,7 +540,7 @@ sides can (Amendments, "External present").
   llama.cpp's rope parameters, 4-byte-aligned structs; non-square
   row-major matrices; members inside a struct's 16-byte rounding) becomes
   `struct kw_words { w: array<vec4<u32>, N> }` over the same bytes, every
-  load rebuilt from words (vk/naga/src/uniform.rs); the push constant
+  load rebuilt from words (gx/vk/naga/src/uniform.rs); the push constant
   size is then rounded up to 16. Blocks WGSL can lay out keep their
   struct. naga validates with WebGPU's capabilities and struct layouts;
   a block the pass cannot repack (8/16-bit or bool members, a pointer
@@ -558,7 +558,7 @@ sides can (Amendments, "External present").
 - Translator (2026-11-24): in a loop that may execute a barrier,
   `if (c) { ...; continue; } REST` becomes `if (c) { ...; continue; }
   else { REST }` and continues in tail position of the body (plain
-  fall-throughs) are dropped (vk/naga/src/flow.rs), so a barrier after
+  fall-throughs) are dropped (gx/vk/naga/src/flow.rs), so a barrier after
   an invocation-dependent continue (llama.cpp's
   mul_mat_vec_q2_k/q3_k/q6_k) is uniform for WGSL. Exact rewrites only;
   other non-uniform barriers are still refused by WebGPU.
@@ -879,7 +879,7 @@ sides can (Amendments, "External present").
   over the device's limits that has workgroup variables or barriers keeps
   its workgroup count and memory and is made X / K wide, K a power of two
   up to 8, each invocation running K virtual invocations
-  (vk/naga/src/virt.rs): local_invocation_id/index and
+  (gx/vk/naga/src/virt.rs): local_invocation_id/index and
   global_invocation_id are those of the original workgroup, the code
   between barriers runs once per virtual invocation, barriers and the
   control flow around them once per invocation. No `dispatchScale`. The
@@ -911,7 +911,7 @@ sides can (Amendments, "External present").
     within the 256 invocations every WebGPU device allows), and 1 to a
     hello without the field (older ICDs report 1). It translates every
     compute stage of the connection with `opts.subgroupSize` = that size.
-  - Translator (vk/naga/src/subgroup.rs): a compute module that reads
+  - Translator (gx/vk/naga/src/subgroup.rs): a compute module that reads
     SubgroupSize, SubgroupLocalInvocationId, SubgroupId or NumSubgroups
     and has no subgroup or group operation, no subgroup-scoped barrier,
     none of their capabilities and no mask builtins gets them as
@@ -1035,7 +1035,7 @@ sides can (Amendments, "External present").
     (consecutive binding updates included). A write of a view whose format
     lacks the type's bit (B10G11R11 as a storage texel buffer) fails:
     vkUpdateDescriptorSets has no reply, so the device is lost, named.
-  - Translator (vk/naga/src/texel.rs): a texel buffer at set S binding B
+  - Translator (gx/vk/naga/src/texel.rs): a texel buffer at set S binding B
     is `@group(S) @binding(2B)` `{ w: array<u32> }`, "read-only-storage"
     unless the module writes it (OpImageWrite, an image atomic), and
     `@binding(2B + 1)` a uniform `{ p: vec4<u32> }` of the parameters;
@@ -1076,7 +1076,7 @@ sides can (Amendments, "External present").
   words, `array<atomic<u32>>` or `array<atomic<i32>>`) and a uniform at
   2B + 1 (`vec4<u32>`: row pitch in words, width, height, layers or depth),
   reflected with `binding` B and `imageWords: "data"` or `"params"`. Every
-  access of the image in the module goes through the words (vk/naga/src/
+  access of the image in the module goes through the words (gx/vk/naga/src/
   imgatom.rs): atomics on the texel's word, imageLoad an atomic load as
   (w, 0, 0, 1), imageStore an atomic store of the first component,
   imageSize the parameters; a coordinate outside the image reaches a word

@@ -12,12 +12,12 @@
 // guest's console go to --out. The SDK runs from its sources (js/), the
 // translator is $KW_BUILD/vk/kwvk-naga.wasm.
 //
-//   node test/vk/x86-game-check.mjs --kernel BUNDLE [--disk FILE] [--secs S] [--mem MIB] [--out DIR] [--browser BIN] [--capture-shaders] [--env NAME=VALUE]... [--wayland [--every S] [--click S:X,Y;...]] -- PROGRAM ARGS...
+//   node gx/test/vk/x86-game-check.mjs --kernel BUNDLE [--disk FILE] [--secs S] [--mem MIB] [--out DIR] [--browser BIN] [--capture-shaders] [--env NAME=VALUE]... [--wayland [--every S] [--click S:X,Y;...]] -- PROGRAM ARGS...
 //
 // PROGRAM is a path in the disk's root, e.g. for Unreal Engine 5.0's
 // IslandScene (x86-root.sh OUT DIR with the game's Linux directory):
 //
-//   node test/vk/x86-game-check.mjs --kernel vendor/build/bundle/unkernel.wasm -- \
+//   node gx/test/vk/x86-game-check.mjs --kernel vendor/build/bundle/unkernel.wasm -- \
 //     /game/IslandScene/Binaries/Linux/IslandScene IslandScene -vulkan -RenderOffScreen \
 //     -nosound -stdout -FullStdOutLogOutput -unattended -NoSplash -ResX=640 -ResY=360 -windowed
 //
@@ -65,7 +65,7 @@ const disk = resolve(opt("--disk", join(build, "vk/x86-root.ext4")));
 const naga = join(build, "vk/kwvk-naga.wasm");
 const secs = Number(opt("--secs", "600"));
 const browser = opt("--browser", process.env.CHROME || playwrightChromium());
-for (const [f, what] of [[kernel, "--kernel (a bundle with the x86 front end)"], [disk, "the disk (test/vk/x86-root.sh)"], [naga, "the translator (vk/build.sh naga)"]]) {
+for (const [f, what] of [[kernel, "--kernel (a bundle with the x86 front end)"], [disk, "the disk (gx/test/vk/x86-root.sh)"], [naga, "the translator (gx/vk/build.sh naga)"]]) {
 	if (!f || !existsSync(f)) {
 		console.error(`no ${f || "file"}: ${what}`);
 		process.exit(2);
@@ -145,9 +145,9 @@ const server = createServer(async (req, res) => {
 		if (existsSync(file)) return sendFile(req, res, file, file.endsWith(".wasm") ? "application/wasm" : file.endsWith(".mjs") ? "text/javascript" : "application/octet-stream");
 	}
 	if (p === "/test/x86-game.html" || p === "/test/x86-game-page.js") return sendFile(req, res, join(here, p.slice(6)), p.endsWith(".js") ? "text/javascript" : "text/html");
-	if (p.startsWith("/js/")) {
+	if (/^\/(gx\/)?js\//.test(p)) {
 		const rel = normalize(p.slice(1)), file = join(root, rel);
-		if (rel.startsWith("js/") && existsSync(file) && statSync(file).isFile()) {
+		if (/^(gx\/)?js\//.test(rel) && existsSync(file) && statSync(file).isFile()) {
 			if (file.endsWith(".ts")) {
 				res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
 				const code = stripTypeScriptTypes(readFileSync(file, "utf8"), { mode: "strip", sourceUrl: rel });
