@@ -123,7 +123,7 @@ interface Resource {
 	format: number;
 	width: number;
 	height: number;
-	/** The guest pages behind it (ATTACH_BACKING), with each entry's start offset. */
+	/** The guest pages behind it (ATTACH_BACKING, contiguous runs merged), with each entry's start offset. */
 	backing: GxVirtqBuffer[] | null;
 	starts: number[];
 	/** XRGB8888 copy, width * 4 bytes per row; made when it is first scanned out. */
@@ -346,7 +346,7 @@ export class VirtioGpu implements GxVirtioDevice {
 			} catch (e) {
 				res = this.#error(e);
 			}
-			const fenced = req.length >= HDR && (new DataView(req.buffer).getUint32(4, true) & FLAG_FENCE) !== 0;
+			const fenced = req.length >= HDR && (req[4]! & FLAG_FENCE) !== 0;
 			if (!(res instanceof Promise)) {
 				if (fenced && this.#fenceTail) this.#later(q, chain, req, Promise.resolve(res), true);
 				else this.#answer(q, chain, req, res);
@@ -393,16 +393,9 @@ export class VirtioGpu implements GxVirtioDevice {
 	/** Write the answer (header fields from the request) and return the chain. */
 	#answer(q: GxVirtqueue, chain: GxVirtqChain, req: Uint8Array, res: Uint8Array | null): void {
 		const out = res ?? resp(GPU_RESP.ERR_UNSPEC);
-		if (out.length >= HDR && req.length >= HDR) {
-			const i = new DataView(req.buffer, req.byteOffset);
-			const o = new DataView(out.buffer, out.byteOffset);
-			const flags = i.getUint32(4, true);
-			if (flags & FLAG_FENCE) {
-				o.setUint32(4, o.getUint32(4, true) | (flags & (FLAG_FENCE | FLAG_INFO_RING_IDX)), true);
-				o.setBigUint64(8, i.getBigUint64(8, true), true);
-				o.setUint32(16, i.getUint32(16, true), true);
-				o.setUint8(20, i.getUint8(20));
-			}
+		if (out.length >= HDR && req.length >= HDR && (req[4]! & FLAG_FENCE)) {
+			out[4] = out[4]! | (req[4]! & (FLAG_FENCE | FLAG_INFO_RING_IDX));
+			for (let k = 8; k < 21; k++) out[k] = req[k]!;
 		}
 		q.push(chain, q.write(chain, out));
 	}
@@ -463,10 +456,17 @@ export class VirtioGpu implements GxVirtioDevice {
 				let total = 0;
 				for (let i = 0; i < n; i++) {
 					const at = HDR + 8 + 16 * i;
-					const addr = Number(dv.getBigUint64(at, true)), len = dv.getUint32(at + 8, true);
+					const addr = dv.getUint32(at, true) + dv.getUint32(at + 4, true) * 0x100000000;
+					const len = dv.getUint32(at + 8, true);
 					if (addr + len > size) throw new GpuError(GPU_RESP.ERR_INVALID_PARAMETER, "backing outside memory");
-					backing.push({ addr, len });
-					starts.push(total);
+					if (!len) continue;
+					const prev = backing.length ? backing[backing.length - 1]! : undefined;
+					if (prev && prev.addr + prev.len === addr && prev.len + len <= 0xffffffff) {
+						prev.len += len;
+					} else {
+						backing.push({ addr, len });
+						starts.push(total);
+					}
 					total += len;
 				}
 				res.backing = backing;
@@ -508,7 +508,7 @@ export class VirtioGpu implements GxVirtioDevice {
 			}
 			case GPU_CMD.TRANSFER_TO_HOST_2D: {
 				need(HDR + 32);
-				const r = rect(HDR), offset = Number(dv.getBigUint64(HDR + 16, true));
+				const r = rect(HDR), offset = dv.getUint32(HDR + 16, true) + dv.getUint32(HDR + 20, true) * 0x100000000;
 				const res = this.#resources.get(dv.getUint32(HDR + 24, true));
 				if (!res) return this.#toBackend(req, GPU_RESP.ERR_INVALID_RESOURCE_ID);
 				if (r.x + r.width > res.width || r.y + r.height > res.height) throw new GpuError(GPU_RESP.ERR_INVALID_PARAMETER, "transfer rect");
@@ -600,52 +600,70 @@ export class VirtioGpu implements GxVirtioDevice {
 
 	/**
 	 * TRANSFER_TO_HOST_2D: the rectangle's rows from the backing (row h at
-	 * `offset + h * stride`, stride = width * 4) into the host copy.
+	 * `offset + h * stride`, stride = width * 4) into the host copy. Past the
+	 * end of the backing the copy stays as it is (converted formats: black).
 	 */
 	#transfer(res: Resource, r: Rect, offset: number): void {
-		const host = res.host!, back = res.backing;
-		if (!back?.length) return;
+		const host = res.host!, back = res.backing, starts = res.starts;
+		if (!back?.length || !r.width || !r.height) return;
 		const mem = new Uint8Array(this.#memory().buffer);
-		const stride = res.width * 4, row = r.width * 4;
-		const order = FORMATS[res.format]!;
-		const direct = order[0] === 0 && order[1] === 1 && order[2] === 2;
-		const tmp = direct ? null : new Uint8Array(row);
-		for (let h = 0; h < r.height; h++) {
-			const dst = (r.y + h) * stride + r.x * 4;
-			if (direct) this.#gather(res, mem, offset + h * stride, host, dst, row);
-			else {
-				this.#gather(res, mem, offset + h * stride, tmp!, 0, row);
-				for (let i = 0; i < row; i += 4) {
-					host[dst + i] = tmp![i + order[0]]!;
-					host[dst + i + 1] = tmp![i + order[1]]!;
-					host[dst + i + 2] = tmp![i + order[2]]!;
-					host[dst + i + 3] = 0xff;
-				}
-			}
+		const stride = res.width * 4, row = r.width * 4, bytes = row * r.height;
+		const first = FORMATS[res.format]![0];
+		const words = first === 0 ? null : new Uint32Array(host.buffer);
+		// Whole rows follow each other on both sides: one run.
+		const run = row === stride ? bytes : row;
+		let src = offset, dst = r.y * stride + r.x * 4, idx = findBacking(starts, src);
+		for (let done = 0; done < bytes; done += run, src += stride, dst += stride) {
+			while (idx + 1 < back.length && starts[idx + 1]! <= src) idx++;
+			const got = gatherFrom(back, starts, idx, mem, src, host, dst, run);
+			if (!words) continue;
+			if (got < run) host.fill(0, dst + got, dst + run);
+			toXrgb(words, dst >>> 2, (dst + run) >>> 2, first);
 		}
-		this.stats.transferBytes += row * r.height;
+		this.stats.transferBytes += bytes;
 	}
+}
 
-	/** Copy `n` bytes at offset `off` of the backing into `dst` (bytes past the backing stay as they are). */
-	#gather(res: Resource, mem: Uint8Array, off: number, dst: Uint8Array, at: number, n: number): void {
-		const back = res.backing!, starts = res.starts;
-		// The last entry that starts at or before off.
-		let lo = 0, hi = starts.length - 1;
-		while (lo < hi) {
-			const mid = (lo + hi + 1) >> 1;
-			if (starts[mid]! <= off) lo = mid;
-			else hi = mid - 1;
-		}
-		for (let i = lo; n > 0 && i < back.length; i++) {
-			const b = back[i]!, skip = off - starts[i]!;
-			if (skip >= b.len) continue;
-			const k = Math.min(n, b.len - skip);
-			dst.set(mem.subarray(b.addr + skip, b.addr + skip + k), at);
-			at += k;
-			off += k;
-			n -= k;
-		}
+/**
+ * Convert pixels in place to XRGB8888 with the X byte set, from a format whose
+ * blue is byte `first` (FORMATS). The guest's own driver uses only the
+ * formats that need none of this, so it is a plain loop.
+ */
+function toXrgb(px: Uint32Array, from: number, to: number, first: number): void {
+	if (first === 2) for (let i = from; i < to; i++) {
+		const w = px[i]!;
+		px[i] = (w & 0xff00) | ((w & 0xff) << 16) | ((w >>> 16) & 0xff) | 0xff000000;
+	} else if (first === 3) for (let i = from; i < to; i++) {
+		const w = px[i]!;
+		px[i] = (w >>> 24) | ((w >>> 8) & 0xff00) | ((w & 0xff00) << 8) | 0xff000000;
+	} else for (let i = from; i < to; i++) px[i] = (px[i]! >>> 8) | 0xff000000;
+}
+
+/** Index of the last backing entry that starts at or before `off`. */
+function findBacking(starts: number[], off: number): number {
+	let lo = 0, hi = starts.length - 1;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >> 1;
+		if (starts[mid]! <= off) lo = mid;
+		else hi = mid - 1;
 	}
+	return lo;
+}
+
+/** Copy up to `n` bytes at `off` of the backing (starting at entry `idx`) into `dst[at..]`; returns bytes copied. */
+function gatherFrom(back: GxVirtqBuffer[], starts: number[], idx: number, mem: Uint8Array, off: number, dst: Uint8Array, at: number, n: number): number {
+	let copied = 0;
+	for (let i = idx; n > 0 && i < back.length; i++) {
+		const b = back[i]!, skip = off - starts[i]!;
+		if (skip >= b.len) continue;
+		const k = n < b.len - skip ? n : b.len - skip;
+		dst.set(mem.subarray(b.addr + skip, b.addr + skip + k), at);
+		at += k;
+		off += k;
+		n -= k;
+		copied += k;
+	}
+	return copied;
 }
 
 /** @internal The device for one kernel: 2D, or with 3D on the backend `makeBackend` gives. */
@@ -660,7 +678,10 @@ export function virtioGpu(makeBackend?: (log: (msg: string) => void) => GpuBacke
 /** A response of `size` bytes with only the type set. */
 function resp(type: number, size = HDR): Uint8Array {
 	const b = new Uint8Array(size);
-	new DataView(b.buffer).setUint32(0, type, true);
+	b[0] = type;
+	b[1] = type >>> 8;
+	b[2] = type >>> 16;
+	b[3] = type >>> 24;
 	return b;
 }
 
