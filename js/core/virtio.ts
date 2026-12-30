@@ -100,7 +100,6 @@ export class Virtqueue {
 	alive = true;
 	#mem: () => WebAssembly.Memory;
 	#onPush: (q: Virtqueue) => void;
-	#mask: number;
 	#buf: ArrayBufferLike | null = null;
 	#dvCache!: DataView;
 	#u8Cache!: Uint8Array;
@@ -117,9 +116,9 @@ export class Virtqueue {
 		this.used = used;
 		this.#mem = mem;
 		this.#onPush = onPush;
-		this.#mask = num > 0 && (num & (num - 1)) === 0 ? num - 1 : -1;
 	}
 
+	/** The views of the memory, made anew when it has another buffer (it grew). */
 	#views(): DataView {
 		const buf = this.#mem().buffer;
 		if (buf !== this.#buf) {
@@ -162,8 +161,7 @@ export class Virtqueue {
 		if (!this.alive || !this.pending()) return null;
 		const dv = this.#dvCache;
 		const size = dv.byteLength;
-		const slot = this.#mask >= 0 ? (this.lastAvail & this.#mask) : (this.lastAvail % this.num);
-		const head = dv.getUint16(this.avail + 4 + 2 * slot, true);
+		const head = dv.getUint16(this.avail + 4 + 2 * (this.lastAvail % this.num), true);
 		this.lastAvail = (this.lastAvail + 1) & 0xffff;
 		if (head >= this.num) throw new Error(`queue ${this.index}: head ${head} out of range`);
 		const readable: VirtqBuffer[] = [];
@@ -243,8 +241,7 @@ export class Virtqueue {
 		if (!this.alive) return;
 		const dv = this.#views();
 		const idx = dv.getUint16(this.used + 2, true);
-		const slot = this.#mask >= 0 ? (idx & this.#mask) : (idx % this.num);
-		const e = this.used + 4 + 8 * slot;
+		const e = this.used + 4 + 8 * (idx % this.num);
 		dv.setUint32(e, chain.head, true);
 		dv.setUint32(e + 4, len, true);
 		const next = (idx + 1) & 0xffff;
