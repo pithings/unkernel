@@ -1203,9 +1203,12 @@ sides can (Amendments, "External present").
   MiB, or one on a submit without a reply fails the submit: the device
   is lost), copies them after its work into one staging buffer, and
   replies once that is mapped, with their bytes back to back as the
-  reply's binary. The ICD merges them into the shadows when it takes the
-  reply, so a fence wait is one round trip instead of two (the reply,
-  then readBuffer). The ranges stay marked until then: a wait that comes
-  first reads them with readBuffer as before. A buffer that a newer read
-  covered keeps that read's bytes; one the ICD has sent bytes of since
-  the submit skips the reply's bytes and is read back by readBuffer.
+  reply's binary. A `sync` sent after the submit is answered after it, as
+  WebGPU settles a queue's mapAsync before a later onSubmittedWorkDone, so
+  a fence is signaled once a wait-idle returns. The ICD merges the bytes
+  into the shadows when it takes the reply, so a fence wait is one round
+  trip instead of two (the reply, then readBuffer). The ranges stay marked
+  until then: a wait that comes first reads them with readBuffer as
+  before. A buffer that a newer read covered keeps that read's bytes; one
+  the ICD has sent bytes of since the submit skips the reply's bytes and
+  is read back by readBuffer.

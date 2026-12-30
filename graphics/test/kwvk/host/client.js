@@ -335,6 +335,9 @@ async function suite(device, adapter, translator, label, shaderBytes) {
 			{ c: "vkCmdDispatch", groupCountX: 1, groupCountY: 1, groupCountZ: 1 },
 		];
 		const rr = await cl.req({ op: "vkQueueSubmit", cmds: dispatch, readback: [{ buffer: sbo, offset: 0, size: 16 }, { buffer: sbo, offset: 248, size: 8 }] });
+		// a sync sent after it is answered after it (a fence is signaled after a wait-idle)
+		const order = [];
+		await Promise.all([cl.req({ op: "vkQueueSubmit", cmds: [], readback: [{ buffer: sbo, offset: 0, size: 256 }] }).then(() => order.push("submit")), cl.req({ op: "sync" }).then(() => order.push("sync"))]);
 		const rw = new Uint32Array(rr.bin.slice().buffer);
 		const after = new Uint32Array((await cl.req({ op: "readBuffer", buffer: sbo, offset: 0, size: 4 })).bin.slice().buffer);
 		// a bad range loses the device, as a submit that fails does, and none of the submit reaches the queue
@@ -352,7 +355,7 @@ async function suite(device, adapter, translator, label, shaderBytes) {
 		}
 		delete queue.submit;
 		bad.conn.close();
-		check(`${label} readback at submit`, h.submitReadback === 1 && rw.join(",") === "4,8,12,16,252,256" && after[0] === 4 && /not 4-aligned/.test(rerr) && /readback/.test(bad.lost) && !queued, `${rw.join(",")} | ${after[0]} | ${rerr} | lost ${bad.lost} | queued ${queued}`);
+		check(`${label} readback at submit`, h.submitReadback === 1 && rw.join(",") === "4,8,12,16,252,256" && order.join() === "submit,sync" && after[0] === 4 && /not 4-aligned/.test(rerr) && /readback/.test(bad.lost) && !queued, `${rw.join(",")} | ${after[0]} | ${rerr} | lost ${bad.lost} | queued ${queued} | ${order}`);
 	}
 
 	// (d1) consecutive binding updates: a write spilling from binding 0 into 1,

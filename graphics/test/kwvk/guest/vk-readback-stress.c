@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Marcel
 // kwvk readback test: every fence wait sees its own submit's GPU results, never a neighbouring submit's, and no
 // readback reverts a CPU write (graphics/kwvk/PROTOCOL.md, Amendments, "Readback at submit").
 //
