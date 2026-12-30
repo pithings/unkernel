@@ -278,8 +278,8 @@ jobs:
             vendor/build/kernel-smp
           key: ${{ steps.kernel-out.outputs.cache-primary-key }}
 
-      # The distro images' build runs the SDK from source (the Debian image
-      # boots on the base bundle at build time: distros/tools/vm-run.ts).
+      # The distro images' build runs the SDK from source (the images boot
+      # on the base bundle at build time: distros/tools/vm-run.ts).
       - name: Install npm dependencies
         run: pnpm install --frozen-lockfile
 
@@ -304,15 +304,14 @@ jobs:
           '
 
       # alpine.erofs and debian.erofs (and .ext4, not released), their ids
-      # and distros.json, after the base bundle: the Debian image boots on it
-      # to make apt's source cache. Network only for the pinned downloads.
+      # and distros.json, after the base bundle: the images boot on it to
+      # install packages and make apt's source cache (KW_RELEASE=1: an image
+      # without these is an error). Network only for the pinned downloads.
       - name: Build the distro images
+        env:
+          KW_KERNEL: vendor/build/bundle/unkernel.wasm # never the pinned release's (distros/base.pin)
         run: |
-          kernel/build.sh distro 2>&1 | tee distro.log
-          if grep -q "has no apt cache" distro.log; then
-            echo "::error::the Debian image was built without apt's cache"
-            exit 1
-          fi
+          kernel/build.sh distro
           cat vendor/build/distro/distros.json
           # shellcheck disable=SC2016 # JavaScript, not shell
           node -e '

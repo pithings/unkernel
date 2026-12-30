@@ -1728,7 +1728,8 @@ parts that are easy to get wrong.
   only that; a guest that gets no USER (a host from before it) runs root's
   session, as before. The SDK's own programs run as root (`guestRun()`:
   `kwbox 9p`, umount, `kwbox cmd sync`, which links into `/run/kw/bin`), so do
-  `distros/tools/vm-run.ts`'s build steps. The console is not a kwtty session:
+  `distros/tools/vm-run.ts`'s build steps (it loads the SDK that `KW_SDK`
+  names, default `js/node.ts`: distros/README.md). The console is not a kwtty session:
   its user is `kw.user=` on the command line (the CLI's `--user`).
 - Connections into the guest (CONNECT, OPENED feature bit 1
   `TTY_FEATURE_CONNECT`): `vm.connect(port, { timeout, signal, ttyPort })`

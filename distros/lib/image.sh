@@ -176,17 +176,17 @@ distro_erofs() {
 	if [ "${KW_DISTRO_HINT:-1}" = 0 ]; then
 		:
 	elif [ "${KW_DISTRO_TRACE:-0}" = 1 ]; then
-		[ -f "$base_bundle" ] && command -v node >/dev/null ||
-			{ echo "distro: KW_DISTRO_TRACE=1 needs $base_bundle (kernel/build.sh base) and node" >&2; exit 1; }
+		[ -n "$have_base" ] ||
+			{ echo "distro: KW_DISTRO_TRACE=1 needs a base bundle and node (need_base, lib/env.sh)" >&2; exit 1; }
 		rm -f "$out"
 		"${mkfs[@]}" -Enoinline_data "$out" "$tar"
-		node "$distros/tools/vm-run.ts" "$base_bundle" "$out" "${KW_TRACE_BOOT[@]}" --timeout 300 --trace "$out.trace" "$KW_BOOT_SCRIPT" ||
+		vm_run "$out" "${KW_TRACE_BOOT[@]}" --timeout 300 --trace "$out.trace" "$KW_BOOT_SCRIPT" ||
 			{ echo "distro: $name.erofs (uncompressed) does not boot (vm-run.ts)" >&2; exit 1; }
 		python3 -I "$distros/tools/erofs-trace.py" "$out" "$out.trace" > "$boot"
 		{ boot_files_header "$name"; cat "$boot"; } > "$rec"
 		echo "distro: $name: recorded $rec" >&2
 		if [ -n "$KW_WARM_SCRIPT" ]; then
-			node "$distros/tools/vm-run.ts" "$base_bundle" "$out" "${KW_TRACE_BOOT[@]}" --timeout 600 --trace "$out.trace" \
+			vm_run "$out" "${KW_TRACE_BOOT[@]}" --timeout 600 --trace "$out.trace" \
 				"$KW_BOOT_SCRIPT; $KW_WARM_SCRIPT" >/dev/null ||
 				{ echo "distro: the warm script fails in $name.erofs (uncompressed) (vm-run.ts)" >&2; exit 1; }
 			python3 -I "$distros/tools/erofs-trace.py" "$out" "$out.trace" > "$out.files"
@@ -307,7 +307,7 @@ distro_hint() {
 		[ "$cut" != 0 ] || cut=$size
 		trace="$img.trace"
 		if [ "${KW_DISTRO_TRACE:-0}" = 1 ]; then
-			node "$distros/tools/vm-run.ts" "$base_bundle" "$img" "${KW_TRACE_BOOT[@]}" --timeout 300 --trace "$trace" "$KW_BOOT_SCRIPT" ||
+			vm_run "$img" "${KW_TRACE_BOOT[@]}" --timeout 300 --trace "$trace" "$KW_BOOT_SCRIPT" ||
 				{ echo "distro: ${img##*/} does not boot (vm-run.ts)" >&2; exit 1; }
 		else
 			: > "$trace"

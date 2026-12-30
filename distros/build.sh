@@ -12,7 +12,9 @@
 #   distros/build.sh list               the distros and their pinned versions
 #
 # A distro is a directory NAME/ here with build.sh and pins.sh; nothing
-# lists them. Environment (see README.md): KW_BUILD, KW_BASE_OUT,
+# lists them. The images boot on a base bundle at build time, by default the
+# local one, else a pinned release's (lib/env.sh need_base, base.pin).
+# Environment (see README.md): KW_BUILD, KW_KERNEL, KW_BASE_OUT, KW_SDK,
 # KW_DISTRO_OUT, KW_DISTRO_FORMATS, KW_EROFS_COMPRESS, KW_EROFS_OPTS,
 # KW_RELEASE, NAME_TARBALL=file. A distro's build.sh gets KW_DISTRO (its
 # name) and KW_DISTRO_DIR (its directory).

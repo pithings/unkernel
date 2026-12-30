@@ -77,13 +77,14 @@
 # desktop); refused with KW_RELEASE=1.
 set -euo pipefail
 
-. "$(dirname "$0")/../lib/env.sh"     # root, build, distros, dl, base_bundle, fetch_verified
+. "$(dirname "$0")/../lib/env.sh"     # root, build, distros, dl, need_base, vm_run, fetch_verified
 . "$distros/lib/stage.sh"             # distro_unpack, install_tree, install_common
 . "$distros/lib/image.sh"             # distro_images, distro_out
 . "$distros/debian/pins.sh"           # DEBIAN_*, WLANDR_*, XWS_*
 umask 022
 here="$distros/debian"
 
+need_base "no apt cache (apt parses the package lists, 12 s, at its first command) and no DEBIAN_PACKAGES (curl, sudo, ...), so no user"
 distro_unpack debian DEBIAN   # $stage, $DEBIAN_TARBALL
 
 # apt (no recommends, no pdiffs, no pty: rootfs/etc/apt/apt.conf.d/90kw,
@@ -275,15 +276,12 @@ DEBIAN_PACKAGES="curl wget ca-certificates unzip procps less vim-tiny xz-utils z
 #    files root:root, their modes and the upstream epoch, so a rebuild is
 #    identical.
 mktree_opts=(--keep-mtime var/lib/apt/lists)
-kernel="$base_bundle"
 gen=debian-aptgen
 genimage() { (KW_DISTRO_FORMATS=erofs KW_EROFS_COMPRESS=none KW_DISTRO_HINT=0 distro_images "$gen" "$stage" "$DEBIAN_TARBALL" "debian-$DEBIAN_VERSION" "${mktree_opts[@]}") >/dev/null; }
-if [ ! -f "$kernel" ] || ! command -v node >/dev/null; then
-	echo "debian: WARNING: no $kernel (kernel/build.sh base) or no node: the image has no apt cache" \
-		"(apt parses the package lists, 12 s, at its first command) and not $DEBIAN_PACKAGES" >&2
-else
+if [ -n "$have_base" ]; then
 	script='set -e' gets=()
 	if [ "${KW_DEBIAN_APT_CACHE:-1}" = 0 ]; then
+		[ "${KW_RELEASE:-}" != 1 ] || { echo "KW_DEBIAN_APT_CACHE=0 is for development: a release's image has apt's cache" >&2; exit 1; }
 		echo "debian: KW_DEBIAN_APT_CACHE=0: no apt cache in the image" >&2
 	else
 		script+='; apt-cache gencaches; [ ! -e /var/cache/apt/pkgcache.bin ]'
@@ -291,7 +289,7 @@ else
 	fi
 	script+="; apt-get install -qq --print-uris --no-install-recommends $DEBIAN_PACKAGES > /tmp/kw-uris"
 	genimage
-	node "$distros/tools/vm-run.ts" "$kernel" "$distro_out/$gen.erofs" --timeout 300 \
+	vm_run "$distro_out/$gen.erofs" --timeout 300 \
 		"${gets[@]}" --get /tmp/kw-uris="$distro_out/$gen.uris" "$script" ||
 		{ echo "debian: apt-cache gencaches or apt-get --print-uris in the image failed" >&2; exit 1; }
 	if [ "${KW_DEBIAN_APT_CACHE:-1}" != 0 ]; then
@@ -325,7 +323,7 @@ else
 	echo "debian: installing $DEBIAN_PACKAGES ($n packages) in the image" >&2
 	genimage
 	u=/run/kw-lower/kw/tmp/upper
-	node "$distros/tools/vm-run.ts" "$kernel" "$distro_out/$gen.erofs" --timeout 900 \
+	vm_run "$distro_out/$gen.erofs" --timeout 900 \
 		--get /tmp/kw-pkgs.tar="$distro_out/$gen.pkgs.tar" --get /tmp/kw-gone="$distro_out/$gen.gone" "
 		set -e
 		[ -d $u ]
@@ -429,7 +427,7 @@ distro_images debian "$stage" "$DEBIAN_TARBALL" "debian-$DEBIAN_VERSION" "${mktr
 # been written to the upper layer, with a new mtime.
 if [ -f "$stage/var/cache/apt/srcpkgcache.bin" ]; then
 	for fmt in $KW_DISTRO_FORMATS; do
-		node "$distros/tools/vm-run.ts" "$kernel" "$distro_out/debian.$fmt" --timeout 120 \
+		vm_run "$distro_out/debian.$fmt" --timeout 120 \
 			'apt-cache policy bash >/dev/null && c=/var/cache/apt/srcpkgcache.bin &&
 			[ "$(stat -c %Y $c)" = "$(stat -c %Y /etc/apt/sources.list.d/debian.sources)" ]' ||
 			{ echo "debian: apt in debian.$fmt does not take its srcpkgcache.bin" >&2; exit 1; }

@@ -47,13 +47,14 @@
 # ALPINE_TARBALL=file overrides the pinned release (pins.sh).
 set -euo pipefail
 
-. "$(dirname "$0")/../lib/env.sh"     # root, build, distros, dl, base_bundle, fetch_verified
+. "$(dirname "$0")/../lib/env.sh"     # root, build, distros, dl, need_base, vm_run, fetch_verified
 . "$distros/lib/stage.sh"             # distro_unpack, install_tree, install_common
 . "$distros/lib/image.sh"             # distro_images
 . "$distros/alpine/pins.sh"           # ALPINE_*
 umask 022
 here="$distros/alpine"
 
+need_base "no doas, no sudo, so no user: every session is root's"
 distro_unpack alpine ALPINE   # $stage, $ALPINE_TARBALL
 # apk starts with main only. Every apk command that loads the indexes parses
 # all of them, and community (21k packages to main's 6k) makes that ~2.7 s
@@ -87,10 +88,7 @@ install_x86_ld "$stage" x86_64:/lib/ld-musl-x86_64.so.1 x86_64:/lib64/ld-linux-x
 # stat. mktree.py then gives the new files root:root and the upstream
 # epoch, so a rebuild is identical.
 gen=alpine-apkgen
-if [ ! -f "$base_bundle" ] || ! command -v node >/dev/null; then
-	echo "alpine: WARNING: no $base_bundle (kernel/build.sh base) or no node: no doas, no sudo," \
-		"so no user: every session is root's" >&2
-else
+if [ -n "$have_base" ]; then
 	mkdir "$stage/kw-apks"
 	while read -r f sum; do
 		[ -n "$f" ] || continue
@@ -100,7 +98,7 @@ else
 	(KW_DISTRO_FORMATS=erofs KW_EROFS_COMPRESS=none KW_DISTRO_HINT=0 \
 		distro_images "$gen" "$stage" "$ALPINE_TARBALL" "alpine-$ALPINE_VERSION") >/dev/null
 	u=/run/kw-lower/kw/tmp/upper
-	node "$distros/tools/vm-run.ts" "$base_bundle" "$distro_out/$gen.erofs" --timeout 300 \
+	vm_run "$distro_out/$gen.erofs" --timeout 300 \
 		--get /tmp/kw-pkgs.tar="$distro_out/$gen.pkgs.tar" --get /tmp/kw-gone="$distro_out/$gen.gone" "
 		set -e
 		[ -d $u ]

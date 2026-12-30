@@ -168,8 +168,8 @@ it a smoke run). One job builds everything from source with
 base-test.cpio brings them): the patched wasm-ld, both kernels, the data
 disk template, the base bundle `unkernel.wasm` (`KW_SMP=1`: it must carry
 the SMP patch; its ABI must be `include/kw_emu.h`'s), then the distro images (`kernel/build.sh distro`: the
-Debian image boots on that bundle to make apt's cache, and the step fails
-if it was left out) and `distros.json`, which it checks against
+images boot on that bundle to install packages and make apt's cache, and
+with `KW_RELEASE=1` the build fails if it cannot) and `distros.json`, which it checks against
 the images (sha256, size, ids; exactly
 alpine and debian, erofs), and the guest GL renderer the package carries
 (`graphics/virgl/wasm/build.sh`: emscripten and virglrenderer, pinned). Network is

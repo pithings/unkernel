@@ -15,17 +15,33 @@ distros/build.sh list                # the distros and their versions
 kernel/build.sh distro [NAME...]     # the same as distros/build.sh distro
 ```
 
-The builds boot the images on the base bundle, so `kernel/build.sh base`
-comes first (without the bundle an image lacks what its own programs
-install, with a warning). They use no file of `base/`: what both need is in
-the repository's `tools/`.
+The builds boot the images, on a base bundle and with an SDK. Both are
+inputs, which `need_base` (`lib/env.sh`) picks:
+
+- the bundle: `KW_KERNEL=file`, else `$KW_BASE_OUT/unkernel.wasm`, else
+  `vendor/build/bundle/unkernel.wasm` (`kernel/build.sh base`) if it
+  exists, else the pinned release's (`base.pin`), downloaded;
+- the SDK: `KW_SDK=file`, a module (`dist/node.mjs` of an unpacked npm
+  package), else this checkout's `js/node.ts`; the pinned release's bundle
+  always runs with that release's own. For another released bundle in
+  `KW_KERNEL`, give its SDK too.
+
+An image may meet a newer base than the one it was built on, never an older
+one. Apart from these inputs and pinned downloads the builds use nothing of
+the repository but `tools/`.
+
+Without node, or without a bundle in `KW_BASE_OUT`, an image lacks what its
+own programs install, with a warning: Alpine doas, sudo and the user, Debian
+apt's cache, its packages and the user. With `KW_RELEASE=1` that is an
+error.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
 | `build.sh` | the driver; it finds the distros as `*/build.sh` |
-| `lib/` | bash, sourced only: `env.sh` (the paths; sources the repository's `tools/env.sh`: `cc_guest`, `need_zig`), `stage.sh` (`distro_unpack`, `install_common`, `install_x86_ld`, `install_user`, `install_readme`; sources `tools/install-tree.sh`: `install_tree`), `image.sh` (`distro_images`: the erofs and ext4 images) |
+| `base.pin` | the unkernel release to build on without a local bundle: its tag and the checksums of its `unkernel.wasm` and `unkernel.tgz` |
+| `lib/` | bash, sourced only: `env.sh` (the paths, the base bundle and the SDK: `need_base`, `vm_run`; sources the repository's `tools/env.sh`: `cc_guest`, `need_zig`), `stage.sh` (`distro_unpack`, `install_common`, `install_x86_ld`, `install_user`, `install_readme`; sources `tools/install-tree.sh`: `install_tree`), `image.sh` (`distro_images`: the erofs and ext4 images) |
 | `common/` | what every distro image has from a source of its own: `README` (the user's `/home/user/README`, rendered per distro by `install_readme`: `@KEY@` values, `@if DISTRO` ... `@end` blocks) |
 | `src/` | programs compiled into the images (`lib/stage.sh`): `glimmer` (`install_common`), which every image gets, and `kw-x86-ld`, the stand-in x86 loaders (`install_x86_ld`) |
 | `tools/` | host tools: `mktree.py` (an image's tar stream and id), `erofs-utils.sh` (pinned mkfs.erofs, with `erofs-utils-patches/`), `erofs-trace.py` (the files a traced boot read), `distros-json.mjs` (the index), `vm-run.ts` (run a command in an image at build time); `pins.sh` (erofs-utils, lz4, zstd) |
@@ -77,18 +93,20 @@ older release's has the fields `abi` and `base`, which readers ignore.
   --MZ-front`). An image of at most `KW_PREFETCH_WHOLE_MAX` bytes (16 MiB)
   is fetched whole; for a larger one `prefetch` is what a boot of the
   final image reads of that piece, rounded up to 1 MiB, and `background`
-  the end of the warm set's data, rounded up to 1 MiB. Both need the base
-  bundle and node, like Debian's apt cache; without them the image is not
-  ordered, and a larger one gets `prefetch` 0.
+  the end of the warm set's data, rounded up to 1 MiB. Recording the lists
+  (`KW_DISTRO_TRACE=1`) needs the base bundle and node; without a list the
+  image is not ordered, and a larger one gets `prefetch` 0.
 
 ## Environment
 
-`KW_BUILD` (output root, default `vendor/build`), `KW_BASE_OUT` (where the
-base bundle `unkernel.wasm` is, else `vendor/build/bundle`),
+`KW_BUILD` (output root, default `vendor/build`), `KW_KERNEL`,
+`KW_BASE_OUT` and `KW_SDK` (the base bundle and the SDK, above),
+`KW_RELEASE=1` (no lesser image, above),
 `KW_DISTRO_OUT` (images and staging trees), `KW_DISTRO_FORMATS` (`erofs
 ext4`), `KW_EROFS_COMPRESS`, `KW_EROFS_OPTS`, `KW_EXT4_SLACK`,
 `KW_WLANDR=file` (a local wland relay in Debian's image, refused with
-`KW_RELEASE=1`), `NAME_TARBALL=file` (another upstream tarball), `KW_DEBIAN_APT_CACHE=0`,
+`KW_RELEASE=1`), `NAME_TARBALL=file` (another upstream tarball), `KW_DEBIAN_APT_CACHE=0`
+(no apt cache in Debian's image, refused with `KW_RELEASE=1`),
 `KW_DISTRO_HINT=0` (no distro header, no boot layout), `KW_DISTRO_TRACE=1`
 (boot the image here and record `NAME/boot-files` again: what a
 boot reads, laid out first in the erofs image; and `warm-files`, where the

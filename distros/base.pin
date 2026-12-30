@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+# The unkernel release whose base bundle and SDK (its npm package) build the
+# images when there is no local bundle, sourced (need_base in lib/env.sh).
+UNKERNEL_TAG=v0.3.0-261211-8c60aa6
+UNKERNEL_URL="https://github.com/pithings/unkernel/releases/download/$UNKERNEL_TAG"
+UNKERNEL_WASM_SHA256=462be42ae29e3b0797dbb49fd55bf1a092d8b7f31c4dcd781c42038edd52d61b
+UNKERNEL_TGZ_SHA256=8171889657a74a951d824f1bc9ab8b0347b3f124aa313a3cf4f6acd64ec75a74

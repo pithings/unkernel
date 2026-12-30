@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Boot a distro image on the distroless kernel bundle (the Node SDK, from
-// source) and run a shell script in it: for build steps that need the
-// image's own programs (distros/debian/build.sh: apt's source cache).
+// Boot a distro image on a base bundle (KERNEL) and run a shell script in it:
+// for build steps that need the image's own programs
+// (distros/debian/build.sh: apt's source cache). It boots with the SDK that
+// KW_SDK names, a module file (dist/node.mjs of an unpacked npm package),
+// default: this checkout's js/node.ts. The build scripts run it through
+// vm_run (distros/lib/env.sh), which picks both.
 //
 //   node vm-run.ts KERNEL IMAGE [--mem MiB] [--net] [--shm] [--append ARGS] [--data FILE]
 //                  [--timeout s] [--shell PROGRAM] [--get GUESTFILE=HOSTFILE]... [--trace FILE] SCRIPT
@@ -24,8 +27,33 @@
 // A failed run prints the end of the console, and on a guest booted with
 // systemd also `systemctl --failed`, its jobs and the boot's journal.
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { bundledBoot, createKernel, directBackend, FileDisk, NetStack, type BlockDevice } from "../../js/node.ts";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// What this file uses of the SDK.
+interface BlockDevice {
+	size: number;
+	readOnly?: boolean;
+	read(off: number, views: Uint8Array[]): unknown;
+	write(off: number, views: Uint8Array[]): unknown;
+}
+interface ExecResult<T> { exitCode: number | null; signal: string | null; stdout: T; stderr: T }
+interface ExecOptions { timeout: number; user: string; maxBuffer?: number }
+interface Vm {
+	exec(file: string, args: string[], opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
+	exec(file: string, args: string[], opts: ExecOptions): Promise<ExecResult<string>>;
+	write(s: string): void;
+	stop(why: { reason: string }): void;
+	exited: Promise<unknown>;
+}
+interface Sdk {
+	bundledBoot(module: WebAssembly.Module): { cmdline?: string };
+	createKernel(opts: Record<string, unknown>): Promise<Vm>;
+	directBackend(): unknown;
+	FileDisk: new (file: string, opts: { readOnly: boolean }) => BlockDevice;
+	NetStack: new (opts: Record<string, unknown>) => unknown;
+}
 
 const args = process.argv.slice(2);
 const pos: string[] = [];
@@ -52,6 +80,13 @@ if (pos.length !== 3) {
 	process.exit(2);
 }
 const [kernel, image, script] = pos as [string, string, string];
+
+const sdkFile = process.env.KW_SDK ? path.resolve(process.env.KW_SDK) : fileURLToPath(new URL("../../js/node.ts", import.meta.url));
+if (!existsSync(sdkFile)) {
+	console.error(`vm-run: no SDK ${sdkFile} (KW_SDK=file)`);
+	process.exit(2);
+}
+const { bundledBoot, createKernel, directBackend, FileDisk, NetStack } = await import(pathToFileURL(sdkFile).href) as Sdk;
 
 const module = await WebAssembly.compile(readFileSync(kernel));
 let reads: string[] | null = null, distro: string | BlockDevice = image;
