@@ -1091,8 +1091,10 @@ parts that are easy to get wrong.
   cache, cleared when its machine stops; machines served on one thread
   share a module through a weak index (`sharedModules`): one that is sent
   bytes another live machine keeps takes that one's compiled module
-  instead of compiling, and the last machine to drop it frees it (nothing
-  outlives the machines; a host-wide cache would). The host answers MODULE 0 (it has it) or 1:
+  instead of compiling (if both or neither pass requests as messages, as
+  `shareMemory()` rewrites a module for the shared path only), and the last
+  machine to drop it frees it (nothing outlives the machines; a host-wide
+  cache would). The host answers MODULE 0 (it has it) or 1:
   kwwasi then sends the file in 256 KiB DATA frames, reading it as it goes
   (it never holds it whole), and END with the identity after reading; the
   host maps the identity only if END's is START's. A START whose identity

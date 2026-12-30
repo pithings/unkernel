@@ -93,8 +93,9 @@ export interface WasiExecOptions {
 	 * Compiled modules kept, least recently used dropped first: at most
 	 * `count` (default 16) and `bytes` of module files (default 512 MiB; the
 	 * newest is kept even when larger). Another machine served on this
-	 * thread that compiles the same bytes while this one keeps them gets
-	 * this one's module; a stopped machine keeps none.
+	 * thread, with the same `sharedMemory`, that compiles the same bytes
+	 * while this one keeps them gets this one's module; a stopped machine
+	 * keeps none.
 	 */
 	moduleCache?: { count?: number; bytes?: number };
 	/**
@@ -438,7 +439,9 @@ type CacheEntry = { module: Promise<Compiled>; bytes: number };
  * ModuleCache that compiles bytes another one keeps takes that one's entry
  * (one compile for several machines), and the last ModuleCache to drop an
  * entry frees it (a stopped machine's cache is cleared), so nothing is kept
- * for machines that are gone.
+ * for machines that are gone. The key also says when requests go as
+ * messages: shareMemory() is for the shared path only, so machines on
+ * different paths do not share.
  */
 const sharedModules = new Map<string, WeakRef<CacheEntry>>();
 const sharedGone = new FinalizationRegistry<string>((key) => {
@@ -557,7 +560,7 @@ class ModuleCache {
 	async compile(bytes: Uint8Array): Promise<{ key: string; module: Promise<Compiled> }> {
 		const subtle = globalThis.crypto?.subtle;
 		const key = subtle
-			? Array.from(new Uint8Array(await subtle.digest("SHA-256", bytes as BufferSource)), (b) => b.toString(16).padStart(2, "0")).join("")
+			? (this.#shared ? "" : "messages:") + Array.from(new Uint8Array(await subtle.digest("SHA-256", bytes as BufferSource)), (b) => b.toString(16).padStart(2, "0")).join("")
 			: `#${++this.#serial}`;
 		const had = this.#touch(key) ?? this.#adopt(key);
 		if (had) return { key, module: had.module };

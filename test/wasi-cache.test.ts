@@ -3,7 +3,8 @@
 // node --test test/wasi-cache.test.ts (uses the bundled kernel, or UNKERNEL_TEST_KERNEL).
 // Machines served on one thread share a compiled WASI module while one of
 // them keeps it, and a stopped machine keeps none: once every machine that
-// had it stopped (and a GC ran), the next one compiles it again.
+// had it stopped (and a GC ran), the next one compiles it again. Machines with
+// different `sharedMemory` do not share: the module is not the same for both.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -75,4 +76,32 @@ test("machines share a compiled module while one keeps it", { timeout: 60_000 },
 	const d = await boot();
 	await run(d);
 	assert.equal(compiles(), 2);
+});
+
+/** _start: proc_exit(sigword(16)), with a memory of its own, which is made a shared one where requests are not messages. */
+const str = (s: string) => [s.length, ...Buffer.from(s)], section = (id: number, ...b: number[]) => [id, b.length, ...b];
+const sigword = Uint8Array.of(
+	0, 97, 115, 109, 1, 0, 0, 0,
+	...section(1, 3, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 0, 0x60, 0, 0),
+	...section(2, 2, ...str("posix_v0"), ...str("sigword"), 0, 0, ...str("wasi_snapshot_preview1"), ...str("proc_exit"), 0, 1),
+	...section(3, 1, 2),
+	...section(5, 1, 1, 1, 2),
+	...section(7, 2, ...str("memory"), 2, 0, ...str("_start"), 0, 2),
+	...section(10, 1, 8, 0, 0x41, 16, 0x10, 0, 0x10, 1, 0x0b),
+);
+
+test("machines with and without shared memory do not share a module", { timeout: 60_000 }, async (t) => {
+	const dir = mkdtempSync(path.join(tmpdir(), "unkernel-wasi-cache-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	writeFileSync(path.join(dir, "prog"), sigword, { mode: 0o755 });
+	const kernel = await loadKernelModule(readFileSync(process.env.UNKERNEL_TEST_KERNEL ?? bundledKernelUrl));
+	// The first machine still runs when the second is sent the module.
+	for (const [sharedMemory, code] of [[false, 52 /* ENOSYS */], [true, 0]] as const) {
+		const vm = await createKernel({ kernel, mounts: { "/mnt/wasi": { fs: nodeFs(dir), readOnly: true } } });
+		t.after(() => vm.stop());
+		assert.ok(vm.vsock);
+		serveWasiPrograms(vm.vsock, { sharedMemory });
+		const r = await vm.exec("/mnt/wasi/prog", [], { user: "root" });
+		assert.equal(r.exitCode, code, `sharedMemory ${sharedMemory}: ${r.stderr}`);
+	}
 });
