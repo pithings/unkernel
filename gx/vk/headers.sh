@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# Sourced after kernel/tools/env.sh (root, vendor, build, fetch_verified).
+# Sourced after tools/env.sh (root, vendor, build, fetch_verified).
 # vk_headers DIR: the pinned Vulkan headers (gx/vk/pins.sh) into DIR/vulkan and
 # DIR/vk_video, downloaded once into vendor/downloads ($KW_VK_DOWNLOADS
 # overrides the directory) and checked against their SHA-256 sum.

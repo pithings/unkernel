@@ -10,7 +10,7 @@
 #
 #   gx/test/gl/build-guest-state.sh [OUT [SRC]]    (default: $build/gl/kwgl-state-aarch64, gx/test/gl/kwgl-state.c)
 set -eu
-. "$(cd "$(dirname "$0")/../../.." && pwd)/guest/lib/env.sh"
+. "$(cd "$(dirname "$0")/../../.." && pwd)/tools/env.sh"
 need_zig
 out=${1:-$build/gl/kwgl-state-aarch64}
 src=${2:-$root/gx/test/gl/kwgl-state.c}

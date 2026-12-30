@@ -44,7 +44,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-. "$here/../../../kernel/tools/env.sh"   # root, vendor, build, fetch_verified
+. "$here/../../../tools/env.sh"   # root, vendor, build, fetch_verified
 . "$here/pins.sh"
 
 emroot="$vendor/toolchain/emscripten-$EMSCRIPTEN_VERSION"

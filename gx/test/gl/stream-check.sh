@@ -18,7 +18,7 @@
 # for the server here. --guest runs the guest's build of the bridge
 # (gx/gl/bridge/build-guest.sh: static aarch64-linux-musl, stream link only)
 # under qemu-aarch64 user mode (QEMU names it). Needs: what vtest-check.sh
-# needs, cc, node; with --guest zig (guest/lib/env.sh) and qemu-aarch64.
+# needs, cc, node; with --guest zig (tools/env.sh) and qemu-aarch64.
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)

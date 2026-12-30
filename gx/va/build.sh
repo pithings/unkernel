@@ -14,7 +14,7 @@
 # The libva headers are pinned (gx/va/pins.sh, fetched by gx/va/headers.sh), so
 # the build needs none on the host; neither program links libva.
 set -eu
-. "$(cd "$(dirname "$0")/../.." && pwd)/kernel/tools/env.sh"
+. "$(cd "$(dirname "$0")/../.." && pwd)/tools/env.sh"
 mode=${1:-guest}
 src="$root/gx/va"
 . "$root/gx/va/headers.sh"

@@ -5,7 +5,7 @@
 # $KW_BUILD/wine/pe/{i386,x86_64,aarch64}/.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-. "$here/../../../kernel/tools/env.sh"
+. "$here/../../../tools/env.sh"
 need_zig
 for a in x86:i386 x86_64:x86_64 aarch64:aarch64; do
 	o="$build/wine/pe/${a#*:}"

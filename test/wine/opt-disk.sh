@@ -11,7 +11,7 @@
 # mkfs.ext4.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-. "$root/kernel/tools/env.sh"
+. "$root/tools/env.sh"
 . "$root/test/wine/pins.sh"
 out="${1:-$build/wine/wine-opt.ext4}"
 mkdir -p "$(dirname "$out")"

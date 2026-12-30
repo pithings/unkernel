@@ -20,7 +20,7 @@
 #   bin/                   kw-wine, kw-wine-env, kw-dxvk (test/wine/)
 # Our own programs for it are not here, but in programs.sh's archive.
 set -euo pipefail
-. "$(dirname "$0")/../../kernel/tools/env.sh"
+. "$(dirname "$0")/../../tools/env.sh"
 . "$root/test/wine/pins.sh"
 
 # Left out of both the arm64 and the i386 DLLs (names in lib/wine/ARCH-windows).

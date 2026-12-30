@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 # Builds vtest-bridge for the guest: static aarch64-linux-musl with the
-# guest toolchain (cc_guest, guest/lib/env.sh; zig on PATH or $ZIG), the
+# guest toolchain (cc_guest, tools/env.sh; zig on PATH or $ZIG), the
 # stream link only (no WebSocket, no helper), so libc is all it needs.
 #
 #   gx/gl/bridge/build-guest.sh [OUT]    (default: $build/gl/vtest-bridge)
 set -eu
-. "$(cd "$(dirname "$0")/../../.." && pwd)/guest/lib/env.sh"
+. "$(cd "$(dirname "$0")/../../.." && pwd)/tools/env.sh"
 need_zig
 out=${1:-$build/gl/vtest-bridge}
 mkdir -p "$(dirname "$out")"

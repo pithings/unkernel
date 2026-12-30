@@ -21,7 +21,7 @@
 # them, not installed.
 set -euo pipefail
 
-. "$(dirname "$0")/kernel/tools/env.sh"   # root, vendor, zig, real_bin, ...
+. "$(dirname "$0")/tools/env.sh"   # root, vendor, zig, real_bin, ...
 cd "$root"
 export PATH="$PATH:/usr/sbin:/sbin"   # e2fsprogs live in sbin on some distros
 

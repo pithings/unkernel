@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Jeremy Su
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-. kernel/tools/env.sh
+. tools/env.sh
 need_zig
 out="$build/i386"
 mkdir -p "$out/libs" "$out/glibc" "$out/musl-root" "$out/busybox-root"

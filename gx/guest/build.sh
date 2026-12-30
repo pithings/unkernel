@@ -55,8 +55,8 @@
 # pinned (gx/vk/pins.sh, gx/va/pins.sh).
 set -euo pipefail
 
-. "$(cd "$(dirname "$0")/../.." && pwd)/guest/lib/env.sh"   # root, build, zig, cc_guest, need_zig
-. "$guest/lib/stage.sh"                                     # install_tree
+. "$(cd "$(dirname "$0")/../.." && pwd)/tools/env.sh"   # root, build, zig, cc_guest, need_zig
+. "$root/tools/install-tree.sh"                       # install_tree
 need_zig
 umask 022
 gx="$root/gx"

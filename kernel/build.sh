@@ -109,7 +109,7 @@
 #                  then PATH); `lower` redoes only that step on existing vmlinux files
 set -euo pipefail
 
-. "$(dirname "$0")/tools/env.sh"   # root, vendor, build, zig, pins, real_bin, ...
+. "$(dirname "$0")/../tools/env.sh"   # root, vendor, build, zig, pins, real_bin, ...
 jobs="${JOBS:-$(nproc)}"
 what="${1:-all}"
 use_real_host_tools

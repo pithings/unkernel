@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# Sourced after kernel/tools/env.sh (root, vendor, fetch_verified).
+# Sourced after tools/env.sh (root, vendor, fetch_verified).
 # va_headers DIR: the pinned libva headers (gx/va/pins.sh) into DIR/va, with the
 # va_version.h meson would generate, downloaded once into vendor/downloads
 # ($KW_VA_DOWNLOADS overrides the directory) and checked against their

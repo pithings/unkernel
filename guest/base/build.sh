@@ -8,7 +8,7 @@
 # device, and makes the root an overlay of it with the changes on the data
 # disk (/data/distros/NAME) or in memory; with no distro it starts the base
 # shell. The files are real files in initramfs/ and rootfs/, at their
-# installed paths (guest/lib/stage.sh: install_tree); initramfs/init has
+# installed paths (tools/install-tree.sh); initramfs/init has
 # the boot sequence and the state on /data.
 #
 #   /init, /bin/busybox     initramfs/init; Alpine's static busybox

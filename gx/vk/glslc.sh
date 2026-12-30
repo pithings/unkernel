@@ -18,7 +18,7 @@
 #                            prints the directory
 set -euo pipefail
 
-. "$(cd "$(dirname "$0")/../.." && pwd)/kernel/tools/env.sh"   # root, vendor, fetch_verified
+. "$(cd "$(dirname "$0")/../.." && pwd)/tools/env.sh"   # root, vendor, fetch_verified
 . "$root/gx/vk/pins.sh"                                            # SHADERC_*, GLSLANG_*, SPIRV_*
 dest="$vendor/toolchain/glslc"
 dl="${KW_VK_DOWNLOADS:-$vendor/downloads}"

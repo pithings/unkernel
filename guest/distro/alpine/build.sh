@@ -10,8 +10,7 @@
 # tools, the runtime its init calls (/usr/lib/kw/) and the overlay root's
 # boot logic come from the base. An `apk add` that was cut off needs no
 # cleanup: run it again, and apk replaces what it left. The files unkernel
-# adds are in rootfs/, at their installed paths (guest/lib/stage.sh:
-# install_tree).
+# adds are in rootfs/, at their installed paths (tools/install-tree.sh).
 #
 #   /sbin/init                busybox init (the minirootfs's), etc/inittab:
 #                             the kw layer's rc, welcome and net (/usr/lib/kw/),

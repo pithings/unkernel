@@ -9,7 +9,7 @@
 # runtime its init calls (/usr/lib/kw/: mounts, network by DHCP, welcome,
 # shutdown) come from the base's kw layer. No pre-overlay hook. The files
 # unkernel adds are in rootfs/, at their installed paths
-# (guest/lib/stage.sh: install_tree).
+# (tools/install-tree.sh).
 #
 #   /sbin/init                -> /usr/local/sbin/kw-init (bash; Debian's
 #                             /sbin is a link to /usr/sbin): the kw layer's

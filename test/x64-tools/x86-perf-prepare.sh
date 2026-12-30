@@ -4,7 +4,7 @@
 # Prepare disposable benchmark inputs, never a persistent guest disk.
 # Usage: test/x64-tools/x86-perf-prepare.sh AARCH64_DEBIAN_ROOT [OUTPUT_DIRECTORY]
 set -euo pipefail
-. "$(dirname "$0")/../../kernel/tools/env.sh"
+. "$(dirname "$0")/../../tools/env.sh"
 debroot="$(realpath "${1:?an extracted aarch64 Debian root is required}")"
 out="$(realpath -m "${2:-$build/x86-perf}")"
 need_zig

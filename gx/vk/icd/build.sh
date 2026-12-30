@@ -31,7 +31,7 @@
 # the build needs none on the host. The test programs link against a stand-in
 # libvulkan.so.1 for the guest and the host's loader natively.
 set -eu
-. "$(cd "$(dirname "$0")/../../.." && pwd)/kernel/tools/env.sh"
+. "$(cd "$(dirname "$0")/../../.." && pwd)/tools/env.sh"
 need_zig
 mode=${1:-guest}
 src="$root/gx/vk/icd"

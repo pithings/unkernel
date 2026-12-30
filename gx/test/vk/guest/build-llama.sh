@@ -20,7 +20,7 @@
 # (shallow, into $build/vk/llamacpp unless present) and the stories260K
 # model (into $build/vk/model-dl).
 set -eu
-. "$(cd "$(dirname "$0")/../../../.." && pwd)/kernel/tools/env.sh"
+. "$(cd "$(dirname "$0")/../../../.." && pwd)/tools/env.sh"
 need_zig
 out="$build/vk/llama"
 src="$build/vk/llamacpp"

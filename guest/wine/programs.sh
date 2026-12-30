@@ -18,7 +18,7 @@
 # is to unpack. The same bytes for the same sources and tools (tar's and gzip's
 # versions can tell; the programs are the same).
 set -euo pipefail
-. "$(dirname "$0")/../../kernel/tools/env.sh"
+. "$(dirname "$0")/../../tools/env.sh"
 apps=$root/test/wine/apps out=$(realpath -m "${1:-$build/wine/wine-programs.bin}")
 key=$(cd "$root" && shopt -s globstar nullglob && LC_ALL=C && for f in guest/wine/programs.sh test/wine/apps/{build,build-apps,toolchain}.sh \
 	test/wine/apps/{common,sanity,d3d,shaders/bytecode}/**; do [ ! -f "$f" ] || sha256sum "$f"; done | sha256sum | cut -d' ' -f1)

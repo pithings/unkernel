@@ -17,10 +17,10 @@
 # relay, the pinned static aarch64 wlandr of guest/distro/debian/pins.sh, at
 # /usr/lib/kw/wlandr (run by the base shell, outside the chroot).
 # Default OUT: $KW_BUILD/vk/x86-root.ext4. Needs curl, xz, ar, mkfs.ext4
-# and zig (kernel/tools/env.sh); downloads about 20 MB from deb.debian.org.
+# and zig (tools/env.sh); downloads about 20 MB from deb.debian.org.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
-. "$root/kernel/tools/env.sh"
+. "$root/tools/env.sh"
 need_zig
 wayland=0
 [ "${1:-}" = --wayland ] && { wayland=1; shift; }
