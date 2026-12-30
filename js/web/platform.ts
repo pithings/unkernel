@@ -13,9 +13,9 @@
 // default kernel's URL, the GL renderer's and the Vulkan translator's (web.ts only), so
 // `new URL(..., import.meta.url)` stays in it.
 
-import type { GlModuleSource } from "../core/gl.ts";
+import type { GlModuleSource } from "../../gx/js/gl.ts";
 import type { Platform } from "../core/instance.ts";
-import type { VkPlatform } from "../core/vk.ts";
+import type { VkPlatform } from "../../gx/js/vk.ts";
 import { DEFAULT_MEMORY_FALLBACK_MIB, autoMemoryMiB } from "./memory.ts";
 import { spawnWebCpu, webCpuBlock } from "./cpu.ts";
 import { webDevices } from "./devices.ts";

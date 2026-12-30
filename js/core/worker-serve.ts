@@ -47,7 +47,7 @@ import { ShmShareServer, type ShmInfo } from "./shm.ts";
 import { serialTransfer, type SerialDown } from "./serial.ts";
 import { btTransfer, type BtDown } from "./bluetooth.ts";
 import { usbTransfer, type UsbBackend, type UsbDeviceKey } from "./usb.ts";
-import { VirglGpuBackend, type GpuInit, type GpuLink, type GpuReply, type GpuRequest } from "./gl-gpu.ts";
+import { VirglGpuBackend, type GpuInit, type GpuLink, type GpuReply, type GpuRequest } from "../../gx/js/gl-gpu.ts";
 import { SnapshotCommitError, awakeTimeout, receivedSnapshot, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotHoldDecision, type SnapshotOptions } from "./snapshot.ts";
 import { type FromWorker, type ToWorker, type WorkerBootSpec, type WorkerExit, type WorkerPort } from "./worker-protocol.ts";
 

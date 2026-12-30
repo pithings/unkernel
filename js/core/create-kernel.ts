@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kotaro Chikuba
 import { CameraFrameStore, prepareCamera } from "./camera.ts";
-import { prepareGl, startGl } from "./gl.ts";
-import { inlineGpuLink, VirglGpuBackend } from "./gl-gpu.ts";
+import { prepareGl, startGl } from "../../gx/js/gl.ts";
+import { inlineGpuLink, VirglGpuBackend } from "../../gx/js/gl-gpu.ts";
 import {
 	attachBluetoothController, attachSerialBackends, bootLocalKernel, prepareKernelBoot,
 	type CreateKernelOptions, type KernelHandle, type KernelInstance, type Platform, type WorkerOption,
 } from "./instance.ts";
 import { watchDefaultUser } from "./tty.ts";
 import { attachUsbBackends } from "./usb.ts";
-import { prepareVa, startVa } from "./va.ts";
-import { prepareVk, startVk } from "./vk.ts";
+import { prepareVa, startVa } from "../../gx/js/va.ts";
+import { prepareVk, startVk } from "../../gx/js/vk.ts";
 import { checkWorkerOptions, createKernelInWorker, type WorkerKernel } from "./worker-host.ts";
 
 /** SDK entry for a platform. Renderer hosts and worker creation live here. */

@@ -22,7 +22,7 @@ import type { ShmCall, ShmCallResult, ShmInfo, ShmPlace } from "./shm.ts";
 import type { SerialDown, SerialUp } from "./serial.ts";
 import type { BtDown, BtUp } from "./bluetooth.ts";
 import type { UsbFromWorker, UsbToWorker } from "./usb.ts";
-import type { GpuInit, GpuReply, GpuRequest } from "./gl-gpu.ts";
+import type { GpuInit, GpuReply, GpuRequest } from "../../gx/js/gl-gpu.ts";
 import type { ExitKind } from "./kernel.ts";
 import type { FetchInit } from "./load.ts";
 import type { BootProgress, InstanceStats } from "./instance.ts";

@@ -30,10 +30,10 @@ import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, 
 import { fetchOver } from "./http.ts";
 import { CommandTable, type HostCommand, type parseCommands } from "./commands.ts";
 import { MountTable, type FsSource, type Mount, type MountOptions, type parseMounts } from "./mounts.ts";
-import type { GlHost } from "./gl.ts";
-import type { VkHost } from "./vk.ts";
-import type { VaHost } from "./va.ts";
-import type { GpuRenderer } from "./gl-gpu.ts";
+import type { GlHost } from "../../gx/js/gl.ts";
+import type { VkHost } from "../../gx/js/vk.ts";
+import type { VaHost } from "../../gx/js/va.ts";
+import type { GpuRenderer } from "../../gx/js/gl-gpu.ts";
 import { CameraBridge, FrameClient, RemoteEvdev, SoundBridge, SoundInBridge } from "./worker-devices.ts";
 import { SharedOwner, newSharedControl, sharedMemoryAvailable, type KernelTransport } from "./worker-shared.ts";
 import type { CreateKernelOptions, InstanceStats, KernelHandle, Platform, BootProgress, VsockOption } from "./instance.ts";

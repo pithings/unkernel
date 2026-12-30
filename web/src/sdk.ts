@@ -62,7 +62,7 @@ export { winePrograms };
 const platform = webPlatform(kernelUrl, glUrl ? { module: glUrl } : undefined, vkShaderUrl ? {
 	shaderWasm: vkShaderUrl,
 	load: async () => {
-		const [host, shader] = await Promise.all([import("../../js/core/vk-host.ts"), import("../../js/core/vk-shader.ts")]);
+		const [host, shader] = await Promise.all([import("../../gx/js/vk-host.ts"), import("../../gx/js/vk-shader.ts")]);
 		return { VkRenderer: host.VkRenderer, loadVkShader: shader.loadVkShader as (wasm: never) => Promise<unknown> };
 	},
 } : undefined);

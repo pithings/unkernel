@@ -21,9 +21,9 @@ import { attachOn, connectOn, execOn, spawnOn, ttySessions, watchDefaultUser, ty
 import { fetchOver } from "./http.ts";
 import { CommandTable, parseCommands, type CommandsOption, type HostCommand } from "./commands.ts";
 import { MountTable, parseMounts, snapshotMountMismatch, type FsSource, type Mount, type MountOptions, type MountsOption } from "./mounts.ts";
-import type { GlHost, GlModuleSource, GlOption } from "./gl.ts";
-import type { VkHost, VkOption, VkPlatform } from "./vk.ts";
-import type { VaHost, VaOption } from "./va.ts";
+import type { GlHost, GlModuleSource, GlOption } from "../../gx/js/gl.ts";
+import type { VkHost, VkOption, VkPlatform } from "../../gx/js/vk.ts";
+import type { VaHost, VaOption } from "../../gx/js/va.ts";
 import { Kernel, bundledBoot, moduleIsMemory64, type ExitResult, type KernelStats, type MemoryStage, type NetDevice } from "./kernel.ts";
 import { BootError, kernelFetchOf, loadBytes, loadKernelModule, type BytesSource, type DownloadProgress, type FetchInit, type KernelSource } from "./load.ts";
 import { NetStack, type NetBackend, type NetStats, type NetTunnel } from "./net.ts";
