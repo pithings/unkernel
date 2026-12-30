@@ -202,6 +202,9 @@ importers:
       '@wterm/dom':
         specifier: 0.6.1
         version: 0.6.1
+      '@wterm/ghostty':
+        specifier: 0.6.1
+        version: 0.6.1
       nitro:
         specifier: npm:nitro-nightly@3.0.1-20261111-232659-0f2a7f49
         version: nitro-nightly@3.0.1-20261111-232659-0f2a7f49
@@ -723,6 +726,9 @@ packages:
 
   '@wterm/dom@0.6.1':
     resolution: {integrity: sha512-NjBEilwXt+UxdFmSRpbxTvtDZu7nhMiUWS03pOlB0c/TutPVzsos/eDEYpizmsgJ7pqR9DLDkduvLjPZL1lijA==}
+
+  '@wterm/ghostty@0.6.1':
+    resolution: {integrity: sha512-cVettxrATTlL4yf/1d9dSoWYI1pLnCw8NjVW9jpDLEzCMFkOiOxNHvHTNr2jYVR8PkgibS0SPjRkh533cNvkKQ==}
 
   '@yuku-core/binding-android-arm64@0.19.0':
     resolution: {integrity: sha512-wdL2XmTiZixAOaHk9Z0JJZ8u9Qm8d333Zjpc6gaxXFX+UR5BlsfxZ7a2+2Rm71pamppsPYGUGFq2oVLbh6DISw==}
@@ -1474,6 +1480,10 @@ snapshots:
   '@wterm/core@0.6.1': {}
 
   '@wterm/dom@0.6.1':
+    dependencies:
+      '@wterm/core': 0.6.1
+
+  '@wterm/ghostty@0.6.1':
     dependencies:
       '@wterm/core': 0.6.1
 

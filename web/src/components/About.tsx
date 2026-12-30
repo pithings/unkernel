@@ -51,7 +51,7 @@ export function AboutInfo() {
 				Built on <A href="https://kernel.org/">Linux</A>, <A href="https://github.com/joelseverin/linux-wasm">linux-wasm</A>,{" "}
 				<A href="https://gitlab.freedesktop.org/virgl/virglrenderer">virglrenderer</A>, <A href="https://mesa3d.org/">Mesa</A>,{" "}
 				<A href="https://emscripten.org/">Emscripten</A>, <A href="https://github.com/pithings/wland">wland</A>,{" "}
-				<A href="https://wterm.dev/">wterm</A>, <A href="https://alpinelinux.org/">Alpine</A> and <A href="https://www.debian.org/">Debian</A>.
+				<A href="https://wterm.dev/">wterm</A>, <A href="https://ghostty.org/">Ghostty</A>, <A href="https://alpinelinux.org/">Alpine</A> and <A href="https://www.debian.org/">Debian</A>.
 			</p>
 			<p className="mt-5 border-t border-line pt-3 text-[12px] text-muted">
 				Made with <span className="text-fg" aria-label="love">♥</span> by <A href="https://x.com/_pi0_">Pooya Parsa</A> (<A href="https://github.com/pi0">pi0</A>){" "}

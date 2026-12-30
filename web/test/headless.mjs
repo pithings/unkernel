@@ -11,6 +11,7 @@
 // with --dev against the Vite dev server.
 //
 // Scenarios:
+//   term-copy, term-copy-resume, term-fallback: Ghostty integration (ghostty.mjs).
 //   desktop   1440x900 on http://127.0.0.1 (a secure context): boot to the
 //             shell prompt, run a command, check that kwemu's JIT tier
 //             compiled hot code (KW.jitStats()), check cross-origin
@@ -43,6 +44,7 @@
 // with class open while shown), and the console is terminal 0 (#term) in its
 // Terminal window.
 // Screenshots go to --shots (default: $TMPDIR/unkernel-shots).
+import { ghosttyScenarios } from "./ghostty.mjs";
 import { mkdirSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
@@ -117,6 +119,7 @@ const SYSTEM_OPEN = "document.getElementById('system')?.classList.contains('open
 // --- scenarios -----------------------------------------------------------------
 const envs = {};
 const scenarios = {
+	...ghosttyScenarios(`http://127.0.0.1:${port}/`),
 	async desktop(page) {
 		await page.emulate(DESKTOP);
 		const t0 = performance.now();
