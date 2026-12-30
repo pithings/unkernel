@@ -2671,8 +2671,9 @@ parts that are easy to get wrong.
   is capped at `HTTP_MAX_HEADER_BYTES` (64 KiB). No body for HEAD, 204,
   205 and 304; else chunked (trailers dropped), Content-Length, or until
   EOF. Connection, Keep-Alive, Transfer-Encoding, Trailer, Upgrade and
-  headers named in Connection are dropped, Content-Length is kept only
-  when it framed the body. A malformed head rejects a TypeError
+  headers named in Connection are dropped; Content-Length is kept when it
+  framed the body, and on HEAD, 205 and 304 unless Transfer-Encoding came
+  with it. A malformed head rejects a TypeError
   (`fetchOver: malformed response: ...`), a truncated or malformed body
   errors the body stream.
 - The body stream has highWaterMark 0 and reads the connection only on a
