@@ -202,3 +202,12 @@ Not in the workflow, so only the full matrix covers them: kwtest without
 the JIT on 2 CPUs, the api tests with `UNKERNEL_TEST_CPUS=2`, `zig build
 test`, the block and net tests, the page (`web/test/`), and
 `fetchDistro()` and the page's build against a real release.
+
+`.github/workflows/gx-release.yml` releases the graphics layer's artifacts
+on their own; the maintainer runs it by hand from main (its `release`
+input unchecked makes it a build only). It runs `gx/release.sh --build`,
+which builds every artifact of `gx/artifacts.ts` and the guest side
+(`gx/guest/build.sh`) and packs them with their index `gx.json` (version,
+commit, each file's size and sha256), then `gx/release.sh --publish`: a
+GitHub release tagged `gx-v<version>`, not marked latest. It runs no
+tests. `gx/release.sh [OUT]` packs a local build the same way.
