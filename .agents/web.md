@@ -2872,7 +2872,7 @@ web/test/autosuspend.test.ts web/test/stats.test.ts`).
   `Atomics.waitAsync` (Chrome 87+, Safari 16.4+; Firefox 162 has it) and
   posting a `WebAssembly.Module` and a shared `WebAssembly.Memory` to a
   worker. Chromium, Safari 27.2 and Firefox 162 have run it (testing.md,
-  Several CPUs).
+  Profiling CPUs and worker mode).
 - JSPI (`WebAssembly.Suspending`/`promising`) is required: Chrome/Edge
   137+, Firefox 153+, Safari 27+ (every iOS browser uses the system
   WebKit). memory64 is not needed, because the page runs the lowered
