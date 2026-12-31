@@ -165,6 +165,9 @@ jobs:
       - name: Check prerequisites
         run: ./setup.sh --check
 
+      - name: Check pinned downloads
+        run: kernel/tools/check-pins.sh
+
       - name: Cache keys
         id: keys
         run: |
