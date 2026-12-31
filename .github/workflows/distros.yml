@@ -9,6 +9,11 @@
 # GitHub release of their own, tagged distros-v<version>. distros/release.sh
 # does each step; this file gives it a runner and its tools.
 #
+# It also fetches and verifies the graphics layer's guest tree, of the
+# graphics release pinned in distros/graphics.pin (distros/build.sh graphics),
+# and warns when a newer one exists. The images do not contain it: the base
+# carries those files.
+#
 # Nothing reads such a release yet: the SDK's fetchDistro(), the CLI and the
 # page download the images of the kernel's release v<version>, which
 # release.yml builds on that release's own bundle. So it is not marked
@@ -22,7 +27,7 @@
 # A run leaves the packed files as its artifact "distros".
 #
 # Cache: the pinned downloads (Alpine's and Debian's root file systems and
-# packages, the sources of erofs-utils, lz4 and zstd, the pinned release),
+# packages, the sources of erofs-utils, lz4 and zstd, the pinned releases),
 # under a key of their own; a run without one starts from release.yml's
 # downloads, which hold nearly all of it. zig cc's outputs (erofs-utils,
 # apt-lz4, the guest programs) are in setup-zig's cache.
@@ -104,10 +109,25 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/downloads
-          key: distros-downloads-${{ hashFiles('tools/env.sh', 'distros/**/pins.sh', 'distros/base.pin', 'distros/debian/build.sh') }}
+          key: distros-downloads-${{ hashFiles('tools/env.sh', 'distros/**/pins.sh', 'distros/base.pin', 'distros/graphics.pin', 'distros/debian/build.sh') }}
           restore-keys: |
             distros-downloads-
             downloads-
+
+      - name: Fetch the graphics layer's guest tree
+        run: distros/build.sh graphics
+
+      - name: Compare the graphics pin with the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          pin="$(distros/build.sh graphics --check)" || status=$?
+          case $status in
+          0) ;;
+          1) echo "::warning file=distros/graphics.pin::a newer graphics release exists; to pin it:%0A${pin//$'\n'/%0A}" ;;
+          *) echo "::warning file=distros/graphics.pin::cannot tell whether a newer graphics release exists (see the log)" ;;
+          esac
 
       - name: Build and pack the images
         env:

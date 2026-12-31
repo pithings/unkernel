@@ -219,5 +219,8 @@ release tagged `distros-v<version>`, not marked latest, which nothing
 downloads yet. It runs `distros/release.sh`: `--build` (with the check of
 `distros.json`), `--test` (boots each image on the pinned release: its id,
 the user, sudo), `--reproduce` (a second build must give the same images)
-and `--publish`. It does not run `pnpm test:distro`, which needs a bundle of
+and `--publish`. Before the build it fetches the graphics guest tree pinned in
+`distros/graphics.pin` (`distros/build.sh graphics`; the images do not contain
+it) and warns when that is not the newest graphics release (`graphics
+--check`). It does not run `pnpm test:distro`, which needs a bundle of
 the same commit; release.yml does.

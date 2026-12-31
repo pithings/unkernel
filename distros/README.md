@@ -12,6 +12,7 @@ images) and `.agents/data-disk.md` (the overlay root on the data disk).
 distros/build.sh distro [NAME...]    # vendor/build/distro/NAME.{erofs,ext4,id}; default: all; then index
 distros/build.sh index               # vendor/build/distro/distros.json for the images there
 distros/build.sh list                # the distros and their versions
+distros/build.sh graphics [--check]  # fetch and list the pinned graphics guest tree; --check: is the pin the newest?
 kernel/build.sh distro [NAME...]     # the same as distros/build.sh distro
 distros/release.sh --build           # both images on the pinned release, checked and packed; then --test, --reproduce, --publish
 ```
@@ -31,6 +32,18 @@ An image may meet a newer base than the one it was built on, never an older
 one. Apart from these inputs and pinned downloads the builds use nothing of
 the repository but `tools/`.
 
+The images do not contain the graphics layer's guest files (the Vulkan ICDs,
+the VA-API driver, `kw-gl.sh`, `kw-kms.conf`): the base carries them.
+`need_graphics` (`lib/env.sh`) gets that tree from a graphics release
+(`graphics/release.sh`), checked and unpacked, and sets `graphics_tree`; only
+`distros/build.sh graphics` calls it. An image build that is to have the
+files calls it and copies `$graphics_tree/root/.` into its `$stage`.
+`KW_GRAPHICS` picks the tree: a directory (`vendor/build/graphics-guest`, from
+`graphics/guest/build.sh`), a `graphics-guest.tar.gz`, or `latest`, the newest
+`graphics-v*` release; unset, the release pinned in `graphics.pin`.
+`distros/build.sh graphics --check` exits 1 when that is not the newest and
+prints the lines to put there.
+
 Without node, or without a bundle in `KW_BASE_OUT`, an image lacks what its
 own programs install, with a warning: Alpine doas, sudo and the user, Debian
 apt's cache, its packages and the user. With `KW_RELEASE=1` that is an
@@ -43,10 +56,11 @@ error.
 | `build.sh` | the driver; it finds the distros as `*/build.sh` |
 | `release.sh` | builds the images on the pinned release whatever is built locally, boots them, compares a second build, and publishes them as the GitHub release `distros-v<version>` (nothing downloads it yet); `.github/workflows/distros.yml` runs it, by hand from main, publishing only when asked |
 | `base.pin` | the unkernel release to build on without a local bundle: its tag and the checksums of its `unkernel.wasm` and `unkernel.tgz` |
-| `lib/` | bash, sourced only: `env.sh` (the paths, the base bundle and the SDK: `need_base`, `vm_run`; sources the repository's `tools/env.sh`: `cc_guest`, `need_zig`), `stage.sh` (`distro_unpack`, `install_common`, `install_x86_ld`, `install_user`, `install_readme`; sources `tools/install-tree.sh`: `install_tree`), `image.sh` (`distro_images`: the erofs and ext4 images) |
+| `graphics.pin` | the graphics release whose guest tree `need_graphics` fetches: its tag and the checksum of its `graphics-guest.tar.gz` |
+| `lib/` | bash, sourced only: `env.sh` (the paths, the base bundle and the SDK: `need_base`, `vm_run`; the graphics guest tree: `need_graphics`; sources the repository's `tools/env.sh`: `cc_guest`, `need_zig`), `stage.sh` (`distro_unpack`, `install_common`, `install_x86_ld`, `install_user`, `install_readme`; sources `tools/install-tree.sh`: `install_tree`), `image.sh` (`distro_images`: the erofs and ext4 images) |
 | `common/` | what every distro image has from a source of its own: `README` (the user's `/home/user/README`, rendered per distro by `install_readme`: `@KEY@` values, `@if DISTRO` ... `@end` blocks) |
 | `src/` | programs compiled into the images (`lib/stage.sh`): `glimmer` (`install_common`), which every image gets, and `kw-x86-ld`, the stand-in x86 loaders (`install_x86_ld`) |
-| `tools/` | host tools: `mktree.py` (an image's tar stream and id), `erofs-utils.sh` (pinned mkfs.erofs, with `erofs-utils-patches/`), `erofs-trace.py` (the files a traced boot read), `distros-json.mjs` (the index), `distros-check.mjs` (checks the index and the images before a release), `vm-run.ts` (run a command in an image at build time); `pins.sh` (erofs-utils, lz4, zstd) |
+| `tools/` | host tools: `mktree.py` (an image's tar stream and id), `erofs-utils.sh` (pinned mkfs.erofs, with `erofs-utils-patches/`), `erofs-trace.py` (the files a traced boot read), `distros-json.mjs` (the index), `distros-check.mjs` (checks the index and the images before a release), `vm-run.ts` (run a command in an image at build time), `graphics-release.py` (picks and unpacks a graphics release); `pins.sh` (erofs-utils, lz4, zstd) |
 | `NAME/` | `build.sh`, `pins.sh`, `rootfs/` (files added to the image); Debian: `tools/` (apt-lz4) |
 
 `distros.json` (written by `distros/build.sh distro` and `index`) indexes
@@ -103,6 +117,7 @@ older release's has the fields `abi` and `base`, which readers ignore.
 
 `KW_BUILD` (output root, default `vendor/build`), `KW_KERNEL`,
 `KW_BASE_OUT` and `KW_SDK` (the base bundle and the SDK, above),
+`KW_GRAPHICS` (the graphics guest tree, above; no image build reads it),
 `KW_RELEASE=1` (no lesser image, above),
 `KW_DISTRO_OUT` (images and staging trees), `KW_DISTRO_FORMATS` (`erofs
 ext4`), `KW_EROFS_COMPRESS`, `KW_EROFS_OPTS`, `KW_EXT4_SLACK`,

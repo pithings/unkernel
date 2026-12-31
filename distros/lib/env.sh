@@ -20,10 +20,22 @@
 #               KW_SDK that is not there always is
 #   vm_run IMAGE ARG...
 #               tools/vm-run.ts on base_bundle with sdk
+#   need_graphics
+#               the graphics layer's guest tree (graphics/guest/build.sh:
+#               root/, files at their guest paths, and kwbox/): sets
+#               graphics_tree, its directory, and graphics_source, the release
+#               tag or the path it came from. $KW_GRAPHICS picks it: a staged
+#               tree or a graphics-guest.tar.gz, or "latest", the newest
+#               graphics-v* release; else the pinned release (graphics.pin).
+#               No image build calls it: the base carries these files
+#   graphics_latest
+#               sets latest_tag, latest_size and latest_sha256: the newest
+#               graphics-v* release and its graphics-guest.tar.gz
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/tools/env.sh"
 distros="$root/distros"
 dl="$vendor/downloads"
-. "$distros/base.pin"   # UNKERNEL_*
+. "$distros/base.pin"       # UNKERNEL_*
+. "$distros/graphics.pin"   # GRAPHICS_*
 base_pinned=
 have_base=
 if [ -n "${KW_KERNEL:-}" ]; then
@@ -78,3 +90,77 @@ fetch_base() {
 }
 
 vm_run() { KW_SDK="$sdk" node "$distros/tools/vm-run.ts" "$base_bundle" "$@"; }
+
+need_graphics() {
+	local archive dir sum
+	case "${KW_GRAPHICS:-}" in
+	"")
+		graphics_source="$GRAPHICS_TAG"
+		archive="$dl/$GRAPHICS_TAG/graphics-guest.tar.gz" sum="$GRAPHICS_GUEST_SHA256"
+		fetch_verified "$GRAPHICS_URL/graphics-guest.tar.gz" "$archive" "$sum" || exit 1
+		dir="$build/release/$GRAPHICS_TAG"
+		;;
+	latest)
+		graphics_latest || exit 1
+		graphics_source="$latest_tag"
+		archive="$dl/$latest_tag/graphics-guest.tar.gz" sum="$latest_sha256"
+		fetch_verified "${GRAPHICS_URL%/*}/$latest_tag/graphics-guest.tar.gz" "$archive" "$sum" || exit 1
+		[ "$(stat -c %s "$archive")" = "$latest_size" ] ||
+			{ echo "distros: $archive is not the $latest_size bytes graphics.json gives" >&2; exit 1; }
+		dir="$build/release/$latest_tag"
+		;;
+	*)
+		graphics_source="$(realpath -m "$KW_GRAPHICS")"
+		if [ -d "$graphics_source" ]; then
+			archive='' dir="$graphics_source"
+		elif [ -f "$graphics_source" ]; then
+			archive="$graphics_source" dir="$build/release/graphics-local"
+			sum="$(sha256sum < "$archive" | cut -d' ' -f1)"
+		else
+			echo "distros: KW_GRAPHICS: no $graphics_source" >&2
+			exit 1
+		fi
+		;;
+	esac
+	if [ -n "$archive" ] && [ "$(cat "$dir/sha256" 2>/dev/null)" != "$sum" ]; then
+		rm -rf "$dir"
+		mkdir -p "$dir"
+		python3 -I "$distros/tools/graphics-release.py" unpack "$archive" "$dir" || exit 1
+		echo "$sum" > "$dir/sha256"
+	fi
+	[ -d "$dir/root" ] && [ -d "$dir/kwbox" ] ||
+		{ echo "distros: $graphics_source is no graphics guest tree (root/ and kwbox/)" >&2; exit 1; }
+	graphics_tree="$dir"
+}
+
+# These releases are not marked latest (that is the kernel's), so GitHub's
+# "latest release" is never one: go through the list.
+graphics_latest() {
+	local releases="${GRAPHICS_URL%/*}" repo list='' page n index
+	repo="${releases#https://github.com/}" repo="${repo%/releases/download}"
+	for ((n = 1; ; n++)); do
+		page="$(github_api "repos/$repo/releases?per_page=100&page=$n")" ||
+			{ echo "distros: cannot list the releases of $repo" >&2; return 1; }
+		# An empty page: gh prints it compact, the API with line breaks.
+		[[ ! $page =~ ^\[[[:space:]]*\]$ ]] || break
+		list+="$page"$'\n'
+	done
+	latest_tag="$(python3 -I "$distros/tools/graphics-release.py" latest <<< "$list")" || return 1
+	index="$(curl -fsSL --retry 3 "$releases/$latest_tag/graphics.json")" ||
+		{ echo "distros: no graphics.json in $latest_tag" >&2; return 1; }
+	index="$(python3 -I "$distros/tools/graphics-release.py" guest "$latest_tag" <<< "$index")" || return 1
+	read -r latest_size latest_sha256 <<< "$index"
+}
+
+# github_api PATH: GET it from GitHub's REST API, with gh, else (no gh, or it
+# fails: not signed in) curl, with $GH_TOKEN or $GITHUB_TOKEN if set.
+github_api() {
+	local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}" out
+	if command -v gh >/dev/null && out="$(gh api "$1")"; then
+		printf '%s\n' "$out"
+		return
+	fi
+	# The header in a file: not in the process list.
+	curl -fsSL --retry 3 -H "Accept: application/vnd.github+json" \
+		-H @<([ -z "$token" ] || printf 'Authorization: Bearer %s\n' "$token") "https://api.github.com/$1"
+}
