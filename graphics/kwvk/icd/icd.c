@@ -579,20 +579,23 @@ static void pd_init(struct kw_physical_device *pd, struct kw_reply *rep, int wgp
 	m->memoryTypes[1].heapIndex = 1;
 }
 
-static API VkResult CALL kw_vkCreateInstance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *a, VkInstance *out)
+/* Open the link and agree on the highest protocol version, `version` or
+ * below, that both sides speak (graphics/kwvk/PROTOCOL.md, "Versions"): the hello's
+ * reply, or NULL (no link, or no common version, which is printed). A host that serves only older versions
+ * refuses the hello with its range and ends the stream, so the next hello
+ * goes over a new one. */
+static struct kw_reply *hello(const VkApplicationInfo *ai, int version, struct kw_link **out)
 {
-	(void)a;
 	struct kw_link *l = link_open();
 	if (!l)
-		return VK_ERROR_INCOMPATIBLE_DRIVER;
+		return NULL;
 	struct jb b = {0};
 	/* the subgroup size to report: KWVK_SUBGROUP_SIZE, else 0 (the host's
 	 * choice); the reply says what the host translates for (pd_init) */
-	jb_printf(&b, "{\"op\":\"hello\",\"version\":1,\"subgroupSize\":%u", kw_subgroup_request());
+	jb_printf(&b, "{\"op\":\"hello\",\"version\":%d,\"subgroupSize\":%u", version, kw_subgroup_request());
 	/* the engine's name: a hint for which way the app's viewports point,
 	 * so pipelines are made for that first (graphics/kwvk/PROTOCOL.md, Amendments,
 	 * "Y flip hint") */
-	const VkApplicationInfo *ai = ci ? ci->pApplicationInfo : NULL;
 	if (ai && ai->pEngineName) {
 		jb_printf(&b, ",\"engineName\":");
 		jb_str(&b, ai->pEngineName);
@@ -600,11 +603,47 @@ static API VkResult CALL kw_vkCreateInstance(const VkInstanceCreateInfo *ci, con
 	jb_printf(&b, "}");
 	struct kw_reply *rep = link_call(l, &b, NULL, 0);
 	jb_free(&b);
-	if (!rep || js_get(rep->json, "err")) {
+	if (!rep) {
+		link_close(l);
+		return NULL;
+	}
+	const char *err = js_get(rep->json, "err");
+	double got = js_num(js_get(rep->json, "version"), 0);
+	double lo = js_num(js_get(rep->json, "minVersion"), 0), hi = js_num(js_get(rep->json, "maxVersion"), 0);
+	/* a host that predates the negotiation answers 1, without a range */
+	if (!err && got >= KWVK_VERSION_MIN && got <= version) {
+		kw_log("protocol version %.0f", got);
+		*out = l;
+		return rep;
+	}
+	if (err && hi >= KWVK_VERSION_MIN && hi < version) {
 		reply_free(rep);
 		link_close(l);
-		return VK_ERROR_INCOMPATIBLE_DRIVER;
+		return hello(ai, (int)hi, out);
 	}
+	if (err && !hi) {
+		char why[768];
+		js_strcpy(err, why, sizeof why);
+		kw_err("the host refused the link: %s", why);
+	} else {
+		if (!hi)
+			lo = hi = got;
+		kw_err("the host speaks protocol versions %.0f to %.0f, this ICD %d to %d: update the %s", lo, hi, KWVK_VERSION_MIN, KWVK_VERSION,
+		       hi < KWVK_VERSION_MIN ? "SDK" : "distro image");
+	}
+	reply_free(rep);
+	link_close(l);
+	return NULL;
+}
+
+static API VkResult CALL kw_vkCreateInstance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *a, VkInstance *out)
+{
+	(void)a;
+	const VkApplicationInfo *ai = ci ? ci->pApplicationInfo : NULL;
+	struct kw_link *l;
+	struct kw_reply *rep = hello(ai, KWVK_VERSION, &l);
+	if (!rep)
+		return VK_ERROR_INCOMPATIBLE_DRIVER;
 	struct kw_instance *inst = calloc(1, sizeof *inst);
 	set_loader_magic_value(inst);
 	set_loader_magic_value(&inst->pd);

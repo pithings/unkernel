@@ -42,8 +42,9 @@
 #                (kwbox-tools.h here), as tools.h and one *.o each, for the
 #                guest programs' target (cc_guest)
 #
-# All of it is in the base, not in the distro images, because its link
-# protocols belong to the SDK shipped with the kernel. KW_VK=0 leaves
+# All of it is in the base, not in the distro images. The VA-API driver
+# must speak the SDK's own version of its link protocol; the ICDs may be
+# older than the SDK (graphics/kwvk/PROTOCOL.md, "Versions"). KW_VK=0 leaves
 # the ICDs out, KW_VA=0 the VA-API driver. The headers the drivers need are
 # pinned (graphics/kwvk/pins.sh, graphics/kwva/pins.sh).
 set -euo pipefail

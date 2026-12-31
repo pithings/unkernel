@@ -3,7 +3,10 @@
 `createKernel({ vk: true })` in a browser with WebGPU gives the guest a
 Vulkan 1.2 device, "kwvk (WebGPU)". The contract between the three parts is
 `kwvk/PROTOCOL.md` (framing, messages, shader rules, and its Amendments,
-which override the body); read it before changing any of them. The page's
+which override the body); read it before changing any of them. The ICD may
+be older than the host, so they agree on a protocol version in the hello,
+and a change an older peer would misread bumps it (kwvk/PROTOCOL.md,
+"Versions"). The page's
 Guest Vulkan option is in ../.agents/web.md (Guest Vulkan). State as of 2026-11-24.
 
 ```
@@ -188,9 +191,14 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   ends closed only after its last frame, a lost device and a new one for
   the next program), `prepareVk`'s refusals, distinct host vsock
   ports (9p, GL, commands, WASI exec, tty, Vulkan, the page's Wayland),
-  the renderer's frame parsing in any chunking (`Conn.feed`), and
+  the renderer's frame parsing in any chunking (`Conn.feed`), the hello of
+  each protocol version served and the refusal of others, and
   the translator on `test/kwvk/guest/double.comp` (skipped without
   `kwvk-naga.wasm`).
+- `node test/kwvk/icd-hello.mjs` (no browser or GPU; the native ICD, the
+  host's Vulkan loader and headers): the ICD's side of the version
+  negotiation against stand-in hosts: what vkCreateInstance returns and
+  what the ICD prints.
 - `node test/kwvk/host/check.mjs`: the host renderer alone in headless Chrome
   with a fake client (261 cases, the failures that must reach the guest
   included: refused and unusable pipelines, lost devices; a pipeline made
@@ -931,6 +939,9 @@ a line on the guest's stderr (`kwvk: ...`) and on the host's log
 (`[vk] kwvk: ...`, counted in `stats.renderer.errors`); kwvk/PROTOCOL.md,
 Amendments, "Loud failures", is the contract.
 
+- At vkCreateInstance: VK_ERROR_INCOMPATIBLE_DRIVER without a host, or when
+  the two have no protocol version in common (the line names both sides'
+  and what to update; kwvk/PROTOCOL.md, "Versions").
 - At the call: pipelines are requests whose reply waits for WGSL
   compilation and WebGPU's validation, so vkCreate{Compute,Graphics}Pipelines
   returns VK_ERROR_INVALID_SHADER_NV (translation or Tint errors, e.g. a

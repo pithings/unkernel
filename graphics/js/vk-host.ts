@@ -213,6 +213,14 @@ export const VK_SUBGROUP_SIZE = 32;
  */
 const NO_FLIP_ENGINES = new Set(["wgpu-hal", "DXVK"]);
 
+/**
+ * The protocol versions this host serves (graphics/kwvk/PROTOCOL.md, "Versions"): an ICD
+ * of any version from VK_VERSION_MIN to VK_VERSION, as its hello says. A
+ * distro image's ICD may be older than the SDK.
+ */
+export const VK_VERSION = 2;
+export const VK_VERSION_MIN = 1;
+
 /** Limits on what one guest stream may make the host hold (the guest is untrusted). */
 export const VK_MAX_FRAME = 1 << 28;
 export const VK_MAX_OBJECTS = 1 << 20;
@@ -698,6 +706,14 @@ export class Conn implements VkConnection {
 
 	log(line: string): void {
 		this.r.log(line);
+	}
+
+	/** A hello of a version this host does not serve: its reply says so with the range it serves, then the stream ends. */
+	refuse(msg: any, why: string): void {
+		this.stats.errors++;
+		this.log(`kwvk: connection ${this.id}: refused: ${why}`);
+		if (msg.r) this.send({ r: msg.r, err: why, minVersion: VK_VERSION_MIN, maxVersion: VK_VERSION });
+		this.lose(why);
 	}
 
 	/**
@@ -2070,6 +2086,11 @@ type Handler = (c: Conn, msg: any, bin: Uint8Array) => Reply | Deferred | undefi
 
 const handlers: Record<string, Handler> = {
 	hello(c, msg) {
+		const version = msg.version;
+		const serves = `the host speaks ${VK_VERSION_MIN} to ${VK_VERSION}`;
+		if (!Number.isInteger(version)) return void c.refuse(msg, `the ICD's hello names no protocol version, ${serves}`);
+		if (version < VK_VERSION_MIN) return void c.refuse(msg, `the ICD speaks protocol version ${version}, ${serves}: update the distro image`);
+		if (version > VK_VERSION) return void c.refuse(msg, `the ICD speaks protocol version ${version}, ${serves}: update the SDK`);
 		const dev = c.dev;
 		// the ICD reports what this reply says: the size it asked for
 		// (KWVK_SUBGROUP_SIZE), else the host's; an older ICD asks nothing
@@ -2094,7 +2115,9 @@ const handlers: Record<string, Handler> = {
 		}
 		return {
 			json: {
-				version: 1,
+				version,
+				// version 1 is the hello without negotiation: its reply has no range
+				...(version >= 2 ? { minVersion: VK_VERSION_MIN, maxVersion: VK_VERSION } : {}),
 				adapter: { vendor: ai.vendor || "", architecture: ai.architecture || "", device: ai.device || "", description: ai.description || "" },
 				limits,
 				features,

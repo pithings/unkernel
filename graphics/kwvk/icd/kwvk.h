@@ -14,6 +14,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The protocol versions this ICD speaks (graphics/kwvk/PROTOCOL.md, "Versions"):
+ * the newest, which its hello asks for, and the oldest host it still works
+ * with. */
+#define KWVK_VERSION 2
+#define KWVK_VERSION_MIN 1
+
 #define KW_EXPORT __attribute__((visibility("default")))
 
 /* KWVK_DEBUG=1: debugging lines on stderr */
