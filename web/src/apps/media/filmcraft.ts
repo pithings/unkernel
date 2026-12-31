@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // FilmCraft: the video editor (pure Rust, wgpu and egui) as a window on the
 // page's Wayland desktop, its renderer and its effects (wgpu compute
-// shaders) on guest Vulkan, which here is this browser's WebGPU (the base's
+// shaders) on guest Vulkan, which here is this browser's WebGPU (the image's
 // ICD, graphics/.agents/vk.md) (Debian).
 //
 // Nothing of FilmCraft is in the page or in Debian. The page fetches its

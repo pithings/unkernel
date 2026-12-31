@@ -26,8 +26,10 @@
 #               graphics_tree, its directory, and graphics_source, the release
 #               tag or the path it came from. $KW_GRAPHICS picks it: a staged
 #               tree or a graphics-guest.tar.gz, or "latest", the newest
-#               graphics-v* release; else the pinned release (graphics.pin).
-#               No image build calls it: the base carries these files
+#               graphics-v* release; else $build/graphics-guest if it exists
+#               (kernel/build.sh distro stages it), else the pinned release
+#               (graphics.pin). lib/stage.sh install_graphics puts a distro's
+#               part of it into an image
 #   graphics_latest
 #               sets latest_tag, latest_size and latest_sha256: the newest
 #               graphics-v* release and its graphics-guest.tar.gz
@@ -92,8 +94,9 @@ fetch_base() {
 vm_run() { KW_SDK="$sdk" node "$distros/tools/vm-run.ts" "$base_bundle" "$@"; }
 
 need_graphics() {
-	local archive dir sum
-	case "${KW_GRAPHICS:-}" in
+	local archive dir sum pick="${KW_GRAPHICS:-}"
+	[ -n "$pick" ] || [ ! -d "$build/graphics-guest" ] || pick="$build/graphics-guest"
+	case "$pick" in
 	"")
 		graphics_source="$GRAPHICS_TAG"
 		archive="$dl/$GRAPHICS_TAG/graphics-guest.tar.gz" sum="$GRAPHICS_GUEST_SHA256"
@@ -110,7 +113,7 @@ need_graphics() {
 		dir="$build/release/$latest_tag"
 		;;
 	*)
-		graphics_source="$(realpath -m "$KW_GRAPHICS")"
+		graphics_source="$(realpath -m "$pick")"
 		if [ -d "$graphics_source" ]; then
 			archive='' dir="$graphics_source"
 		elif [ -f "$graphics_source" ]; then
@@ -131,6 +134,7 @@ need_graphics() {
 	[ -d "$dir/root" ] && [ -d "$dir/kwbox" ] ||
 		{ echo "distros: $graphics_source is no graphics guest tree (root/ and kwbox/)" >&2; exit 1; }
 	graphics_tree="$dir"
+	echo "distros: graphics guest tree $graphics_source" >&2
 }
 
 # These releases are not marked latest (that is the kernel's), so GitHub's

@@ -6,7 +6,8 @@
 # under the root overlay: the aarch64 minirootfs as Alpine builds it, apk
 # with lazy repositories and command-not-found installs, qemu-user for
 # riscv64 and arm binaries (x86 ones run on the kernel's x86 front end,
-# their libraries installed on first use), the curl shim, the X.Org config. The kw guest
+# their libraries installed on first use), the curl shim, the graphics
+# layer's shell profile and X.Org config. The kw guest
 # tools, the runtime its init calls (/usr/lib/kw/) and the overlay root's
 # boot logic come from the base. An `apk add` that was cut off needs no
 # cleanup: run it again, and apk replaces what it left. The files unkernel
@@ -23,6 +24,8 @@
 #                             ld-ARCH) until the first dynamic x86 program
 #                             makes the x86 root /usr/lib/kw-ARCH
 #                             (/usr/lib/kw/x86/install) and links them there
+#   /etc/profile.d/kw-gl.sh, /etc/X11/kw-kms.conf  of the graphics layer's
+#                             guest tree (need_graphics, install_graphics)
 #   /usr/lib/kw-distro        "alpine"
 #   /usr/lib/kw-image         alpine-<version>-<hash of the tree>
 #   doas, doas-sudo-shim      `sudo` (pinned in pins.sh: ALPINE_APKS), which
@@ -47,14 +50,15 @@
 # ALPINE_TARBALL=file overrides the pinned release (pins.sh).
 set -euo pipefail
 
-. "$(dirname "$0")/../lib/env.sh"     # root, build, distros, dl, need_base, vm_run, fetch_verified
-. "$distros/lib/stage.sh"             # distro_unpack, install_tree, install_common
+. "$(dirname "$0")/../lib/env.sh"     # root, build, distros, dl, need_base, need_graphics, vm_run, fetch_verified
+. "$distros/lib/stage.sh"             # distro_unpack, install_tree, install_common, install_graphics
 . "$distros/lib/image.sh"             # distro_images
 . "$distros/alpine/pins.sh"           # ALPINE_*
 umask 022
 here="$distros/alpine"
 
 need_base "no doas, no sudo, so no user: every session is root's"
+need_graphics
 distro_unpack alpine ALPINE   # $stage, $ALPINE_TARBALL
 # apk starts with main only. Every apk command that loads the indexes parses
 # all of them, and community (21k packages to main's 6k) makes that ~2.7 s
@@ -68,6 +72,8 @@ grep -v '/community$' "$r" > "$r.kw" && cat "$r.kw" > "$r" && rm "$r.kw"
 install_tree "$here/rootfs" "$stage"
 chmod 400 "$stage/etc/doas.d/kw-user.conf"
 install_common "$stage"
+# No ICDs: they link glibc.
+install_graphics "$stage" profile
 echo 'hvc0' >> "$stage/etc/securetty"
 # x86 programs run on the kernel's x86 front end; a dynamic one finds a
 # stand-in at its loader's path until /usr/lib/kw/x86/install has made an

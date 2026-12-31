@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# Builds the graphics layer's guest side and stages it for the base's kw
-# layer, on top of every distro's root. base/build.sh copies it there
-# without knowing what is in it; the distro images carry none of it.
+# Builds the graphics layer's guest side and stages it, for the base
+# (base/build.sh) and the distro images (kernel/build.sh distro; a graphics
+# release packs it for distros/, graphics/release.sh).
 #
-#   graphics/guest/build.sh [OUT]   OUT (default $build/graphics-guest) gets,
-#                                   made anew:
+#   graphics/guest/build.sh [--base] [OUT]
+#                                   OUT (default $build/graphics-guest) gets,
+#                                   made anew, the whole tree; with --base
+#                                   only what the base carries, marked (base)
 #
 #   OUT/root/    files at their guest paths, with their modes:
 #     /etc/profile.d/kw-gl.sh, /etc/X11/kw-kms.conf   rootfs/ here (a mirror
@@ -18,7 +20,7 @@
 #                           search path, so a distro's loader (Debian:
 #                           libvulkan1) finds it with no environment
 #                           variables
-#     /usr/lib/aarch64-linux-gnu/dri/kw_drv_video.so
+#     /usr/lib/aarch64-linux-gnu/dri/kw_drv_video.so (base)
 #                           guest VA-API's driver (graphics/kwva, graphics/.agents/va.md):
 #                           libva's driver for the SDK's `va` option. libva
 #                           names the driver after the DRM device's kernel
@@ -38,14 +40,16 @@
 #                           program names it with VK_DRIVER_FILES (the
 #                           page's x86vk.sh does). Under box64 the arm64
 #                           loader and ICD serve x86-64 programs
-#   OUT/kwbox/   the tools kwbox carries for the graphics layer
+#   OUT/kwbox/   (base) the tools kwbox carries for the graphics layer
 #                (kwbox-tools.h here), as tools.h and one *.o each, for the
 #                guest programs' target (cc_guest)
 #
-# All of it is in the base, not in the distro images. The VA-API driver
-# must speak the SDK's own version of its link protocol; the ICDs may be
-# older than the SDK (graphics/kwvk/PROTOCOL.md, "Versions"). KW_VK=0 leaves
-# the ICDs out, KW_VA=0 the VA-API driver. The headers the drivers need are
+# The VA-API driver must speak the SDK's own version of its link protocol, so
+# it is in the base, which comes with the SDK. The ICDs may be older than the
+# SDK (graphics/kwvk/PROTOCOL.md, "Versions"), so the images carry them, with
+# the files of rootfs/ (distros/lib/stage.sh install_graphics picks each
+# distro's). KW_VK=0 leaves the ICDs out (the images are then built without
+# them, with a warning), KW_VA=0 the VA-API driver. The headers the drivers need are
 # pinned (graphics/kwvk/pins.sh, graphics/kwva/pins.sh).
 set -euo pipefail
 
@@ -54,6 +58,12 @@ set -euo pipefail
 need_zig
 umask 022
 gx="$root/graphics"
+for_base=
+[ "${1:-}" != --base ] || { for_base=1; shift; }
+case "$#:${1:-}" in
+0: | 1:[!-]*) ;;
+*) echo "usage: graphics/guest/build.sh [--base] [OUT]" >&2; exit 2 ;;
+esac
 out="$(realpath -m "${1:-$build/graphics-guest}")"
 rm -rf "${out:?}/root" "${out:?}/kwbox"
 mkdir -p "$out/root"
@@ -68,8 +78,8 @@ install_icd() {
 	install -D -m 644 "$from/kw_icd.json" "$out/root$3/kw_icd.json"
 }
 
-install_tree "$gx/guest/rootfs" "$out/root"
-if [ "${KW_VK:-1}" != 0 ]; then
+[ -n "$for_base" ] || install_tree "$gx/guest/rootfs" "$out/root"
+if [ -z "$for_base" ] && [ "${KW_VK:-1}" != 0 ]; then
 	install_icd guest /usr/lib/kw /usr/share/vulkan/icd.d
 	for a in x86_64 i386; do install_icd "$a" "/usr/lib/kw/$a" "/usr/lib/kw/$a"; done
 fi

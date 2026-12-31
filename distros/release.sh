@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# Builds the distro images on the pinned unkernel release (base.pin), with no
-# kernel build, tests them, and publishes them as a GitHub release of their
+# Builds the distro images on the pinned unkernel release (base.pin) with the
+# files of the pinned graphics release (graphics.pin), with no kernel build,
+# tests them, and publishes them as a GitHub release of their
 # own (tag distros-v<version>). The workflow .github/workflows/distros.yml
 # runs each step; so can a developer.
 #
@@ -19,12 +20,14 @@
 # OUT gets the images (alpine.erofs, debian.erofs), their index distros.json
 # and
 #   build.json   {"version", "commit", "base": {"tag", "wasm_sha256",
-#                "tgz_sha256"}}: what the images were built from: this
-#                repository's commit, and the unkernel release of base.pin
-#                with the checksums of its unkernel.wasm and unkernel.tgz
+#                "tgz_sha256"}, "graphics": {"tag", "guest_sha256"}}: what
+#                the images were built from: this repository's commit, the
+#                unkernel release of base.pin with the checksums of its
+#                unkernel.wasm and unkernel.tgz, and the graphics release of
+#                graphics.pin with that of its graphics-guest.tar.gz
 #
 # The builds use a build root of their own, $build/distros-release, which
-# has no local bundle, and none of the caller's other KW_* variables or
+# has no local bundle or graphics tree, and none of the caller's other KW_* variables or
 # NAME_TARBALL: what they make depends on the checkout and its pins only.
 #
 # The version is $DISTROS_VERSION, else <package.json's version>-<YYMMDD>-
@@ -56,8 +59,9 @@ for d in "$root"/distros/*/pins.sh; do
 	unset "${d^^}_TARBALL"
 done
 export KW_BUILD="$work" KW_RELEASE=1
-. "$root/distros/lib/env.sh"   # distros, UNKERNEL_*, base_pinned, need_base, vm_run
+. "$root/distros/lib/env.sh"   # distros, UNKERNEL_*, GRAPHICS_*, base_pinned, need_base, vm_run
 [ -n "$base_pinned" ] || die "$base_bundle is in the way of the pinned release (base.pin)"
+[ ! -e "$build/graphics-guest" ] || die "$build/graphics-guest is in the way of the pinned release (graphics.pin)"
 
 packed() {
 	[ -f "$out/build.json" ] || die "$out/build.json is missing: build first (distros/release.sh --build $out)"
@@ -82,8 +86,10 @@ case "$mode" in
 	done < <(echo distros.json; jq -r '.distros[].file' "$work/distro/distros.json")
 	jq -n --arg version "$DISTROS_VERSION" --arg commit "$commit" --arg tag "$UNKERNEL_TAG" \
 		--arg wasm "$UNKERNEL_WASM_SHA256" --arg tgz "$UNKERNEL_TGZ_SHA256" \
-		'{version: $version, commit: $commit, base: {tag: $tag, wasm_sha256: $wasm, tgz_sha256: $tgz}}' > "$out/build.json"
-	echo "distros $DISTROS_VERSION ($commit) on unkernel $UNKERNEL_TAG in $out:"
+		--arg gtag "$GRAPHICS_TAG" --arg guest "$GRAPHICS_GUEST_SHA256" \
+		'{version: $version, commit: $commit, base: {tag: $tag, wasm_sha256: $wasm, tgz_sha256: $tgz},
+		graphics: {tag: $gtag, guest_sha256: $guest}}' > "$out/build.json"
+	echo "distros $DISTROS_VERSION ($commit) on unkernel $UNKERNEL_TAG with $GRAPHICS_TAG in $out:"
 	jq -r '.distros[] | "  \(.file)\t\(.size)\t\(.sha256)\t\(.image)"' "$out/distros.json"
 	;;
 
@@ -123,12 +129,12 @@ case "$mode" in
 --publish)
 	need gh jq node
 	packed
-	version="$(jq -er .version "$out/build.json")" commit="$(jq -er .commit "$out/build.json")" base="$(jq -er .base.tag "$out/build.json")"
+	version="$(jq -er .version "$out/build.json")" commit="$(jq -er .commit "$out/build.json")" base="$(jq -er .base.tag "$out/build.json")" graphics="$(jq -er .graphics.tag "$out/build.json")"
 	files=("$out/distros.json" "$out/build.json")
 	while read -r f; do files+=("$out/$f"); done < <(jq -r '.distros[].file' "$out/distros.json")
 	tag="distros-v$version"
 	! gh release view "$tag" >/dev/null 2>&1 || die "release $tag exists"
 	gh release create "$tag" "${files[@]}" --target "$commit" --latest=false --title "$tag" \
-		--notes "The distro images, built from $commit on the base bundle and SDK of unkernel $base. \`distros.json\` lists each image's size, sha256 and id; \`build.json\` has the commit and the base release with its checksums."
+		--notes "The distro images, built from $commit on the base bundle and SDK of unkernel $base, with the guest files of $graphics. \`distros.json\` lists each image's size, sha256 and id; \`build.json\` has the commit and both releases with their checksums."
 	;;
 esac

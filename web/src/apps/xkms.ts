@@ -3,7 +3,7 @@
 // X.Org on the guest's DRM device, for the apps that need X (Debian): the
 // X + glamor demo (gl/xglamor.ts) and the games without a Wayland backend
 // that works here (SFML's, and GLEW's glewInit(), which fails without a
-// GLX display). The modesetting driver with glamor (the kw layer's
+// GLX display). The modesetting driver with glamor (the image's
 // /etc/X11/kw-kms.conf) shows on the page's Display window, through Mesa's
 // virgl driver and the page's WebGL2; there is no window manager, so a
 // client's window sits at the top left (KW_X_SIZE, the screen's size, lets a

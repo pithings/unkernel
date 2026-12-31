@@ -11,8 +11,8 @@
 #          target), which `pnpm build` copies to dist/kwvk-naga.wasm
 #   icd    the guest's ICD and its test programs for aarch64,
 #          $KW_BUILD/vk/libvulkan_kw.so, kw_icd.json, vk-* (graphics/kwvk/icd/build.sh;
-#          zig and the pinned Vulkan headers, graphics/kwvk/pins.sh), which the base
-#          build (base/build.sh) also runs for the kw layer
+#          zig and the pinned Vulkan headers, graphics/kwvk/pins.sh), which
+#          graphics/guest/build.sh also runs, for the distro images
 #
 # `all` builds the translator only where cargo can target wasm32 (else it
 # says so and goes on: the SDK then has no guest Vulkan).

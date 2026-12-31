@@ -3,22 +3,22 @@
 #
 # Distros: build the distro images alpine.erofs and debian.erofs with their
 # index distros.json on the unkernel release pinned in distros/base.pin (its
-# unkernel.wasm and the SDK of its npm tarball), so with no kernel build:
+# unkernel.wasm and the SDK of its npm tarball) with the graphics layer's
+# guest files (the Vulkan ICDs, kw-gl.sh, kw-kms.conf) of the graphics release
+# pinned in distros/graphics.pin, so with no kernel build:
 # check the index, boot each image on that release, and build a second time
 # to check that the images are reproducible. For a release, publish them as a
 # GitHub release of their own, tagged distros-v<version>. distros/release.sh
 # does each step; this file gives it a runner and its tools.
 #
-# It also fetches and verifies the graphics layer's guest tree, of the
-# graphics release pinned in distros/graphics.pin (distros/build.sh graphics),
-# and warns when a newer one exists. The images do not contain it: the base
-# carries those files.
+# It lists the pinned graphics tree (distros/build.sh graphics) and warns when
+# a newer graphics release exists.
 #
 # Nothing reads such a release yet: the SDK's fetchDistro(), the CLI and the
 # page download the images of the kernel's release v<version>, which
 # release.yml builds on that release's own bundle. So it is not marked
 # latest, and its tag does not match release.yml's v*. Its build.json (and
-# the notes) name the commit and the pinned release.
+# the notes) name the commit and the pinned releases.
 #
 # Runs by hand from main (Actions > Distros > Run workflow): build, check
 # and test, a dry run, unless "release" is checked. The version is

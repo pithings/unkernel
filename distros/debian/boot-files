@@ -22,6 +22,7 @@ etc/nsswitch.conf
 etc/passwd
 etc/profile
 etc/profile.d/kw-apt.sh
+etc/profile.d/kw-gl.sh
 etc/profile.d/kw-prompt.sh
 etc/resolv.conf
 home/user/.bashrc

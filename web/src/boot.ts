@@ -1552,7 +1552,7 @@ export function start(): void {
 			ui.check("vk", "Guest Vulkan", "fail", "unavailable", "the SDK started no Vulkan renderer (the Kernel log says why)");
 			return;
 		}
-		const how = "Vulkan through the base's ICD (/usr/lib/kw/libvulkan_kw.so) on vsock port 1018; try: sudo apt-get install vulkan-tools, then vulkaninfo --summary, or vkcube --wsi wayland (the launcher's vkcube, vkmark)";
+		const how = "Vulkan through the image's ICD (/usr/lib/kw/libvulkan_kw.so) on vsock port 1018; try: sudo apt-get install vulkan-tools, then vulkaninfo --summary, or vkcube --wsi wayland (the launcher's vkcube, vkmark)";
 		let shown = "", reported = false, frames = "";
 		let prev: Record<string, number> | null = null, prevAt = performance.now();
 		const show = () => {
@@ -1849,7 +1849,7 @@ export function start(): void {
 		// The bundle's own command line unless ?append= gives one, with ?root= (kw.root=) after it.
 		if (!cfg.append && bundle.cmdline) cfg.cmdline = cfg.root ? `${bundle.cmdline} kw.root=${cfg.root}` : bundle.cmdline;
 		// Guest GL: the guest's shells point Mesa at virgl, at the vtest link where there is no
-		// /dev/dri render node (kw-gl.sh in the base's kw layer).
+		// /dev/dri render node (the image's kw-gl.sh).
 		if (cfg.gl) cfg.cmdline += " kw.gl=1";
 		// The Wayland desktop: with kwshm the page listens for wland's relay (attachWayland()), and
 		// kw.wayland=1 has the guest start the relay at boot, which dials only when an app connects,

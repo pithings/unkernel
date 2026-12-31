@@ -1657,7 +1657,7 @@ parts that are easy to get wrong.
   GL clients end), the forwarder in the restored guest reconnects by itself,
   and the new host's forwarder start exits 0 (one already runs).
 - The guest's environment is the caller's: with `kw.gl=1` on the command
-  line the base's `/etc/profile.d/kw-gl.sh` sets `GALLIUM_DRIVER=virpipe
+  line the image's `/etc/profile.d/kw-gl.sh` sets `GALLIUM_DRIVER=virpipe
   LIBGL_ALWAYS_SOFTWARE=1` for the guest's shells where there is no DRM
   render node (with `gpu` Mesa finds `/dev/dri` itself; the page adds
   `kw.gl=1` with its GL option); `gl` alone does not add it.

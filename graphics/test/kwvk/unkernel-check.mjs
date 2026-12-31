@@ -9,7 +9,7 @@
 // software). The page (unkernel-page.js) puts the ICD
 // ($KW_BUILD/vk/libvulkan_kw.so) and its manifest into the guest at
 // /usr/lib/kw/libvulkan_kw.so and /usr/share/vulkan/icd.d/kw_icd.json
-// (where the base's kw layer will carry them; --no-push uses the base's),
+// (where the Debian image carries its own; --no-push uses those),
 // then runs, in the guest, with no Vulkan environment variables:
 //
 //   h  the link without the ICD: a hello frame (graphics/kwvk/PROTOCOL.md) through
@@ -72,9 +72,7 @@
 // SwiftShader's GPU time. --profile N: an instruction sample every N guest
 // user instructions (js/core/profile.ts) while --cmd runs, written to
 // profile.json in the out dir (symbolizeProfile reads it with a host copy of
-// the guest's files). --kernel boots another bundle than dist's (e.g. one whose base carries
-// the ICD: KW_BASE_OUT=DIR base/build.sh, then kernel/tools/bundle.mjs;
-// with --no-push). --source runs the SDK from its sources instead of dist/ (no pnpm build):
+// the guest's files). --kernel boots another bundle than dist's. --source runs the SDK from its sources instead of dist/ (no pnpm build):
 // js/ served as JavaScript through Node's module.stripTypeScriptTypes, and
 // /js/kwvk-naga.wasm from $KW_BUILD/vk.
 //
@@ -148,10 +146,10 @@ if (!source && (!existsSync(join(root, "dist/web.mjs")) || !existsSync(join(root
 }
 if (!opt("--disk")) step("the prepared disk", process.execPath, [join(here, "debian-disk.mjs"), ...(apps ? ["--apps"] : []), "--out", disk]);
 if (push && !existsSync(icd)) {
-	console.log(`(no ${icd} (graphics/kwvk/icd): the guest gets the base's ICD, if it has one)`);
+	console.log(`(no ${icd} (graphics/kwvk/icd): the guest gets the image's ICD, if it has one)`);
 	push = false;
 }
-// The manifest graphics/kwvk/icd/build.sh writes (as the kw layer has it), or one like it.
+// The manifest graphics/kwvk/icd/build.sh writes (as the image has it), or one like it.
 if (manifest !== builtManifest) writeFileSync(manifest, JSON.stringify({ file_format_version: "1.0.0", ICD: { library_path: "/usr/lib/kw/libvulkan_kw.so", api_version: "1.0.0" } }, null, "\t") + "\n");
 const tests = skip.has("b") || !existsSync(testDir) ? [] : readdirSync(testDir).filter((f) => {
 	const st = statSync(join(testDir, f));

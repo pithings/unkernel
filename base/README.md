@@ -21,13 +21,13 @@ kernel/build.sh base                 # the same, then the bundle vendor/build/bu
 | --- | --- |
 | `build.sh`, `pins.sh` | the build, and its pinned static busybox |
 | `initramfs/` | the cpio root: `/init`, the base shell |
-| `rootfs/` | the kw layer, `/kw/layer`: on top of every distro's root; `build.sh` adds the graphics layer's files to it, which `graphics/guest/build.sh` builds and lists: guest Vulkan's ICDs, the VA-API driver, `kw-gl.sh`, `kw-kms.conf`, and `kwbox`'s GL forwarder |
+| `rootfs/` | the kw layer, `/kw/layer`: on top of every distro's root; `build.sh` adds what the base carries of the graphics layer (`graphics/guest/build.sh --base`): the VA-API driver and `kwbox`'s GL forwarder; the distro images carry its other files |
 | `src/` | the guest programs in the kw layer: `kwtty`, `kw9p`, `kwvsock`, `kwshm`, `kwwasi`, `kwcmd`, `kwhotplug`, linked as one program with `kwbox.c` (`/usr/bin/kwbox`: `kwbox TOOL ARGS`); `src/test/`: `kwtest`, `kwbench`, `abitest` (base-test.cpio) |
 | `tools/` | `mkcpio.py` (cpio archives) |
 
 ## Conventions
 
-- `initramfs/`, `rootfs/` and `graphics/guest/rootfs/`
+- `initramfs/` and `rootfs/` (and `graphics/guest/rootfs/`, for the images)
   are mirror trees: each file at its installed path and name. `install_tree`
   (the repository's `tools/install-tree.sh`) copies one
   into a staged root without the file's leading header (an optional `#!`

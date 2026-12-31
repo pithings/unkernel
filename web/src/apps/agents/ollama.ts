@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Ollama: its server and `ollama run` with every layer on the guest's Vulkan,
-// which here is this browser's WebGPU (guest Vulkan: the base's ICD,
+// which here is this browser's WebGPU (guest Vulkan: the image's ICD,
 // graphics/.agents/vk.md). Ollama 0.40 runs models in llama.cpp's llama-server, so
 // the GPU path is ggml's Vulkan backend, as in the llama.cpp app
 // (llama.ts). Debian only (the ICD links glibc).
@@ -190,8 +190,8 @@ smollm2|SmolLM2 135M (100 MiB): the fastest; simple answers
 stories260K|stories260K (1.1 MiB): stories only; the fastest on software WebGPU'
 fi
 
-# Guest Vulkan: the base's ICD, and a device named kwvk.
-[ -e /usr/share/vulkan/icd.d/kw_icd.json ] || die "This guest has no kwvk ICD (/usr/share/vulkan/icd.d/kw_icd.json): the page's kernel bundle has no guest Vulkan."
+# Guest Vulkan: the image's ICD, and a device named kwvk.
+[ -e /usr/share/vulkan/icd.d/kw_icd.json ] || die "This guest has no kwvk ICD (/usr/share/vulkan/icd.d/kw_icd.json): the Debian image was built without it, or is older than the page's kernel bundle."
 # Twice: a program after a lost WebGPU device gets a new one.
 for try in 1 2; do
 	vi=$(vulkaninfo --summary 2>&1) || true

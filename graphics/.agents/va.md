@@ -86,7 +86,7 @@ app (ffmpeg, mpv) -> libva (Debian libva2 2.22) -> kw_drv_video.so (kwva/driver)
   installs no recommends, and an installed mesa-va-drivers replaces it in
   the upper layer; removing that package again leaves an overlay whiteout
   over the layer's link (libva then finds no driver: `LIBVA_DRIVER_NAME=kw`,
-  or make the link again). `guest/build.sh`, which the base build runs,
+  or make the link again). `guest/build.sh --base`, which the base build runs,
   runs `kwva/build.sh` (`KW_VA=0` leaves both out). ../.agents/kernel/guest.md, The kw layer. Debian
   only (glibc).
 - **Host** (`js/va.ts`, MIT; the codecs in `va-vp9.ts`, `va-h264.ts`,

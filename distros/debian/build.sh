@@ -49,6 +49,12 @@
 #   /usr/lib/kw/xwayland-satellite  rootless Xwayland for wland (Fedora's
 #                             build, pinned in pins.sh), which the relay
 #                             starts for the first X client
+#   /usr/lib/kw/libvulkan_kw.so, /usr/share/vulkan/icd.d/kw_icd.json,
+#   /usr/lib/kw/{x86_64,i386}/, /etc/profile.d/kw-gl.sh, /etc/X11/kw-kms.conf
+#                             guest Vulkan's ICDs with their manifests, and
+#                             guest GL's shell profile and X.Org config, of
+#                             the graphics layer's guest tree (need_graphics,
+#                             install_graphics; graphics/guest/build.sh)
 #   user                      the default user of the console and kwtty
 #                             sessions (uid 1000, bash, /home/user with
 #                             /etc/skel's files and the README), in sudo,
@@ -77,14 +83,15 @@
 # desktop); refused with KW_RELEASE=1.
 set -euo pipefail
 
-. "$(dirname "$0")/../lib/env.sh"     # root, build, distros, dl, need_base, vm_run, fetch_verified
-. "$distros/lib/stage.sh"             # distro_unpack, install_tree, install_common
+. "$(dirname "$0")/../lib/env.sh"     # root, build, distros, dl, need_base, need_graphics, vm_run, fetch_verified
+. "$distros/lib/stage.sh"             # distro_unpack, install_tree, install_common, install_graphics
 . "$distros/lib/image.sh"             # distro_images, distro_out
 . "$distros/debian/pins.sh"           # DEBIAN_*, WLANDR_*, XWS_*
 umask 022
 here="$distros/debian"
 
 need_base "no apt cache (apt parses the package lists, 12 s, at its first command) and no DEBIAN_PACKAGES (curl, sudo, ...), so no user"
+need_graphics
 distro_unpack debian DEBIAN   # $stage, $DEBIAN_TARBALL
 
 # apt (no recommends, no pdiffs, no pty: rootfs/etc/apt/apt.conf.d/90kw,
@@ -210,6 +217,7 @@ printf '127.0.0.1\tlocalhost\n127.0.1.1\tunkernel\n::1\tlocalhost ip6-localhost 
 install_tree "$here/rootfs" "$stage"
 chmod 440 "$stage/etc/sudoers.d/kw-user"
 install_common "$stage"
+install_graphics "$stage" icd profile
 # x86 programs run on the kernel's x86 front end; a dynamic one finds a
 # stand-in at its loader's path until libc6 of its architecture replaces it
 # (/usr/lib/kw/x86/install). /lib64 is a link to usr/lib64, as on amd64.

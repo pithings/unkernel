@@ -35,9 +35,10 @@
 #                           pointer on its root window), the X.Org
 #                           fbdev/evdev config, usr/share/licenses/unkernel,
 #                           usr/lib/kw-base (the base's id), an empty
-#                           /data mount point, and the graphics layer's
-#                           files (graphics/guest/build.sh lists them;
-#                           KW_VK=0 and KW_VA=0 leave its drivers out). Its
+#                           /data mount point, and guest VA-API's driver
+#                           (graphics/guest/build.sh --base; KW_VA=0 leaves
+#                           it out; the distro images have the graphics
+#                           layer's other files). Its
 #                           scripts run the base's busybox
 #                           (#!/run/kw-lower/bin/busybox sh)
 #   /etc, /usr              the base shell's inittab, profile and passwd,
@@ -116,7 +117,7 @@ mkdir -p "$layer"/{data,etc/profile.d,usr/bin,usr/sbin,usr/lib/kw}
 # lists them ($out/graphics/kwbox, graphics/guest/build.sh). binfmt_misc
 # cannot pass a TOOL, so kwwasi has a link of its own (relative: the layer
 # is at / in a distro's root).
-"$root/graphics/guest/build.sh" "$out/graphics"
+"$root/graphics/guest/build.sh" --base "$out/graphics"
 cp -RP "$out/graphics/root/." "$layer/"
 tools=(kwvsock kwshm kwtty kw9p kwwasi kwcmd kwhotplug)
 obj="$out/kwbox-obj"

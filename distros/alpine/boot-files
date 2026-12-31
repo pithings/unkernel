@@ -13,6 +13,7 @@ etc/passwd
 etc/profile
 etc/profile.d/20locale.sh
 etc/profile.d/kw-apk.sh
+etc/profile.d/kw-gl.sh
 etc/profile.d/kw-home.sh
 etc/profile.d/kw-prompt.sh
 lib/ld-musl-aarch64.so.1

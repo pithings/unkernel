@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // llama.cpp: a language model on the guest's Vulkan, which here is this
-// browser's WebGPU (guest Vulkan: the base's ICD, graphics/.agents/vk.md). ggml's
+// browser's WebGPU (guest Vulkan: the image's ICD, graphics/.agents/vk.md). ggml's
 // Vulkan backend runs every layer on the GPU (-ngl 99); the guest's CPU
 // only samples. Debian only (the ICD links glibc).
 //
@@ -82,8 +82,8 @@ D='\033[90m' B='\033[1m' R='\033[31m' N='\033[0m'
 say() { printf "$D%s$N\n" "$*"; }
 die() { printf "$R%s$N\n" "$*" >&2; exit 1; }
 
-# Guest Vulkan: the base's ICD, and a device named kwvk.
-[ -e /usr/share/vulkan/icd.d/kw_icd.json ] || die "This guest has no kwvk ICD (/usr/share/vulkan/icd.d/kw_icd.json): the page's kernel bundle has no guest Vulkan."
+# Guest Vulkan: the image's ICD, and a device named kwvk.
+[ -e /usr/share/vulkan/icd.d/kw_icd.json ] || die "This guest has no kwvk ICD (/usr/share/vulkan/icd.d/kw_icd.json): the Debian image was built without it, or is older than the page's kernel bundle."
 # Twice: a program after a lost WebGPU device gets a new one.
 for try in 1 2; do
 	vi=$(vulkaninfo --summary 2>&1) || true

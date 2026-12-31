@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // GTK 4 on Vulkan: gtk4-demo with GTK's Vulkan renderer (GSK_RENDERER=vulkan)
-// in a window on the page's Wayland desktop, with guest Vulkan on (the base's
+// in a window on the page's Wayland desktop, with guest Vulkan on (the image's
 // ICD on the page's WebGPU; frames read back into wl_shm, as vkcube's)
 // (Debian).
 import type { TerminalApp } from "../types.ts";

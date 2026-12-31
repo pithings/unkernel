@@ -21,7 +21,7 @@ with DXVK 1.10.3, 2.7.1 and 3.2.1 (`dxvk-1` to `dxvk-3`) and vkd3d-proton 3.2.
 
 ```sh
 kernel/build.sh kernel && kernel/build.sh base && kernel/build.sh distro debian
-graphics/kwvk/icd/build.sh x86_64 && graphics/kwvk/icd/build.sh i386  # also done by kernel/build.sh base
+graphics/kwvk/icd/build.sh x86_64 && graphics/kwvk/icd/build.sh i386  # also done by kernel/build.sh distro
 graphics/virgl/wasm/build.sh      # needs meson, ninja and python3-pyyaml
 test/wine/pe/build.sh             # the probes, vendor/build/wine/pe/
 test/wine/opt-disk.sh             # wine-opt.ext4, label kwwine: the Wines and DXVKs
@@ -143,7 +143,7 @@ downloads while it unpacks, so on a slower line the download is what counts
 keeps the ranges (128 MiB more of its storage).
 
 ```sh
-graphics/kwvk/build.sh && kernel/build.sh base # the page's Vulkan drivers
+graphics/kwvk/build.sh naga && kernel/build.sh distro debian # the page's translator and Vulkan drivers
 node test/wine/page-check.mjs --gpu --port N --shots DIR   # the real page, every tile
 node test/wine/page-check.mjs --gpu --defaults             # with the CPUs and memory a visitor gets
 node test/wine/page-check.mjs --gpu --defaults --interrupt --again   # and a cancelled install, a second start
@@ -167,9 +167,9 @@ pnpm build:web && node test/wine/page-check.mjs --built --gpu --defaults       #
   then fails on DXVK's dxgi (`D3D12CreateDevice`: 0x80004002).
 - In shells, source `kw-wine-env` from bash: dash gives a sourced file no
   arguments.
-- The page takes its Vulkan driver from the base initramfs, `run-set.mjs` and
+- The page takes its Vulkan driver from the Debian image, `run-set.mjs` and
   `browser-check.mjs` from `vendor/build/vk`: after a change to `graphics/kwvk/icd`
-  rebuild the base, or DXVK on the page has the old one's limits (`Requested
+  rebuild the image, or DXVK on the page has the old one's limits (`Requested
   feature level not supported`, 0x80070057, a black window).
 
 `page-check.mjs` clicks each app of the folder, compares the window's pixels

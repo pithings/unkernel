@@ -16,7 +16,7 @@ kernel/README.md maps the kernel directory and its build steps,
 base/README.md what the bundle carries (base initramfs, guest programs) and
 distros/README.md the distro images. Guest graphics (GL, Vulkan, VA-API, virtio-gpu) is in `graphics/`:
 `virgl/`, `kwvk/` and `kwva/` per API, `js/` the host side in the SDK, `guest/` what
-the base carries of it, `test/`, and `artifacts.ts`, the files its builds give
+the base and the images carry of it, `test/`, and `artifacts.ts`, the files its builds give
 the package and the page. `tools/` has the build scripts' shared helpers.
 
 `.agents/` has one file per area (the graphics layer's are in

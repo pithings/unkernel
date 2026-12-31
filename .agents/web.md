@@ -1154,7 +1154,7 @@ out, so the guest has the vtest link alone, for comparison.
   option was set, `cfg.glAsked`, information where it is the default,
   as on Alpine).
 - With GL on the page appends `kw.gl=1` to the command line;
-  `/etc/profile.d/kw-gl.sh` (the base's kw layer, kernel/guest.md) then
+  `/etc/profile.d/kw-gl.sh` (in the image, kernel/guest.md) then
   exports `GALLIUM_DRIVER=virpipe LIBGL_ALWAYS_SOFTWARE=1` in every login
   and interactive shell (the console, terminal windows, `bash -l`) where
   there is no DRM render node (`?gpu=0`, or a kernel without kwvirtio), so
@@ -1219,7 +1219,7 @@ out, so the guest has the vtest link alone, for comparison.
   3<>/tmp/h; kmscube <&3`, `glmark2-es2-drm --visual-config
   red=8:green=8:blue=8:alpha=0 <&3`); X with glamor on the device: `sudo
   apt-get install xserver-xorg-core xserver-xorg-input-evdev
-  libgl1-mesa-dri libglx-mesa0`, then the kw layer's
+  libgl1-mesa-dri libglx-mesa0`, then the image's
   `/etc/X11/kw-kms.conf` (kernel/guest.md), `sudo
   Xorg :0 -config kw-kms.conf -nolisten tcp &`, then `DISPLAY=:0
   glxgears`; after the page resized, `xrandr; xrandr --output Virtual-1
@@ -1248,7 +1248,7 @@ out, so the guest has the vtest link alone, for comparison.
 
 The Guest Vulkan option (`?vk=`, the `#opt-vk` box in Settings' Display
 and sound, under Guest GL; on by default, saved only as `vk=0`) boots with
-the SDK's `createKernel({ vk: true })` (graphics/.agents/vk.md): the base's ICD
+the SDK's `createKernel({ vk: true })` (graphics/.agents/vk.md): the image's ICD
 (`/usr/lib/kw/libvulkan_kw.so`) talks over vsock port 1018 to a renderer on
 the page thread's WebGPU, in worker mode too. Nothing of it (the
 renderer's chunks and `kwvk-naga.wasm`) is fetched before the guest's
@@ -1532,7 +1532,7 @@ external buffer), else as wl_shm windows (frames read back).
   says so when the download fails. `ue.sh` runs the game as the user: an
   x86-64 one with amd64 libraries from multiarch, on the kernel's x86 front
   end (x64.md; a box64 entry of
-  binfmt_misc off while it runs, the kw layer's x86-64 ICD
+  binfmt_misc off while it runs, the image's x86-64 ICD
   `/usr/lib/kw/x86_64` named with `VK_DRIVER_FILES`) where both are there,
   else on box64 (`KW_X86=auto|native|box64`); SDL on Wayland, or X through
   `xwl.sh` (`WSI=x11`; Chrono Leap's SDL has no Wayland driver). IslandScene
@@ -1543,9 +1543,8 @@ external buffer), else as wl_shm windows (frames read back).
   the SPIR-V its package lacks, taken from DDNet's x86-64 release (42 MiB,
   the guest's curl) on its first start, on a loopback server as Teeworlds.
   None of the three has been run on the page (2026-12-15).
-- The page needs a base bundle with the ICD (graphics/.agents/vk.md). `graphics/test/kwvk/page-check.mjs`:
-  the dev server on a free port with `KW_KERNEL=$KW_BUILD/vk/base/unkernel.wasm`
-  where it exists (`--kernel FILE`; `--built`: web/.output, whose kernel
+- The page needs a Debian image with the ICD (graphics/.agents/vk.md). `graphics/test/kwvk/page-check.mjs`:
+  the dev server on a free port (`--kernel FILE`: another bundle; `--built`: web/.output, whose kernel
   the build took), the Playwright Chromium with the WebGPU flags (graphics/.agents/vk.md,
   Testing), the prepared disk `$KW_BUILD/vk/debian-vk.img` imported (as the
   `.kwsparse.gz` next to it, made once; `--fresh`: apt instead), the

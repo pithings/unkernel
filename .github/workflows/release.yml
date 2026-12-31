@@ -22,7 +22,8 @@
 # page takes the GL renderer for its GL option and the translator for its
 # Vulkan option).
 #
-# The distro images users get are built here, on this run's bundle.
+# The distro images users get are built here, on this run's bundle and with
+# its graphics files.
 # distros.yml builds them without a kernel build, on a pinned release, for
 # pull requests and for releases of their own, which nothing downloads yet.
 #
@@ -310,7 +311,10 @@ jobs:
       # alpine.erofs and debian.erofs (and .ext4, not released), their ids
       # and distros.json, after the base bundle: the images boot on it to
       # install packages and make apt's source cache (KW_RELEASE=1: an image
-      # without these is an error). Network only for the pinned downloads.
+      # without these is an error). kernel/build.sh distro gives them the
+      # graphics layer's guest files (the Vulkan ICDs) of this checkout, not
+      # of the release distros/graphics.pin names. Network only for the
+      # pinned downloads.
       - name: Build the distro images
         env:
           KW_KERNEL: vendor/build/bundle/unkernel.wasm # never the pinned release's (distros/base.pin)
@@ -329,9 +333,10 @@ jobs:
 
       # The guest Vulkan renderer's SPIR-V to WGSL translator the package
       # carries (dist/kwvk-naga.wasm): naga for wasm32, its crates pinned by
-      # graphics/kwvk/naga/Cargo.lock (the runner's rustup). The base above carries the
-      # ICD (graphics/kwvk/icd/build.sh: zig and the Vulkan headers pinned in
-      # graphics/kwvk/pins.sh, which go into the downloads cache).
+      # graphics/kwvk/naga/Cargo.lock (the runner's rustup). The Debian image
+      # above carries the ICD (graphics/kwvk/icd/build.sh: zig and the Vulkan
+      # headers pinned in graphics/kwvk/pins.sh, which go into the downloads
+      # cache).
       - name: Build the Vulkan translator
         run: |
           rustup target add wasm32-unknown-unknown

@@ -10,10 +10,10 @@
 #                                       index of every image there
 #                                       (tools/distros-json.mjs)
 #   distros/build.sh list               the distros and their pinned versions
-#   distros/build.sh graphics           fetch, verify and unpack the graphics
-#                                       layer's guest tree (lib/env.sh
-#                                       need_graphics, graphics.pin) and list
-#                                       it; no image contains it, the base does
+#   distros/build.sh graphics           the graphics layer's guest tree that
+#                                       the images take files from (lib/env.sh
+#                                       need_graphics; the pinned one is
+#                                       fetched and checked), listed
 #   distros/build.sh graphics --check   whether graphics.pin is the newest
 #                                       graphics release: exit 0; 1 if not,
 #                                       with the lines to put there on stdout;
@@ -21,7 +21,8 @@
 #
 # A distro is a directory NAME/ here with build.sh and pins.sh; nothing
 # lists them. The images boot on a base bundle at build time, by default the
-# local one, else a pinned release's (lib/env.sh need_base, base.pin).
+# local one, else a pinned release's (lib/env.sh need_base, base.pin), and
+# take the graphics layer's files the same way (need_graphics, graphics.pin).
 # Environment (see README.md): KW_BUILD, KW_KERNEL, KW_BASE_OUT, KW_SDK,
 # KW_DISTRO_OUT, KW_DISTRO_FORMATS, KW_EROFS_COMPRESS, KW_EROFS_OPTS,
 # KW_RELEASE, KW_GRAPHICS, NAME_TARBALL=file. A distro's build.sh gets KW_DISTRO (its

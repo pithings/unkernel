@@ -923,7 +923,7 @@ await vm.exec("sudo", ["apt-get", "install", "-y", "libvulkan1", "vulkan-tools"]
 const r = await vm.exec("vulkaninfo", ["--summary"]);   // deviceName = kwvk (WebGPU)
 ```
 
-The base carries a Vulkan driver (an ICD the Vulkan loader finds by
+The Debian image carries a Vulkan driver (an ICD the Vulkan loader finds by
 itself) that sends the guest's Vulkan calls to a renderer on the page's
 WebGPU device; SPIR-V shaders become WGSL through `kwvk-naga.wasm`.
 Nothing loads before the guest's first Vulkan program (`vm.vk.status`).

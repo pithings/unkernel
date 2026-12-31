@@ -1186,7 +1186,7 @@ comparison; `?glload=eager` loads the renderer before the boot. The page builds 
 release's assets of those names (release.yml attaches them); the dev
 server answers `/_gl/virgl.*`, a build emits both into
 `/assets/virgl-<hash>/`; only the guest's first GL use fetches them. With GL on
-the page adds `kw.gl=1` to the command line, for which the base's
+the page adds `kw.gl=1` to the command line, for which the image's
 `/etc/profile.d/kw-gl.sh` exports `GALLIUM_DRIVER=virpipe
 LIBGL_ALWAYS_SOFTWARE=1` in the guest's shells only where there is no DRM
 render node, so plain `eglinfo` or `glmark2-es2` uses virgl: through

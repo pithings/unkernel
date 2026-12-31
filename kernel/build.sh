@@ -8,7 +8,8 @@
 # initramfs (base/build.sh) and the single-file bundle unkernel.wasm
 # (the UP kernel, the base initramfs, the data disk template and a patch
 # from the UP to the SMP kernel); and the distro images with their index
-# distros.json (distros/build.sh distro).
+# distros.json (distros/build.sh distro, with the graphics layer's guest files
+# built from this checkout, graphics/guest/build.sh, unless KW_GRAPHICS names others).
 # ./setup.sh at the repository root checks the prerequisites and runs `all`.
 #
 #   kernel/build.sh [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|all]  (default: all)
@@ -63,6 +64,7 @@
 #   vendor/build/disk/kwdata.kwsparse.gz  empty ext4 "kwdata" data disk template (`datadisk`)
 #   vendor/build/initramfs/         base.cpio (also holds /usr/bin/kwtest, abitest and kwbench;
 #                                   with KW_RELEASE=1 only base-test.cpio does; `base`)
+#   vendor/build/graphics-guest/    the graphics layer's guest files the images take theirs from (`distro`)
 #   vendor/build/distro/            the distro images <name>.erofs, <name>.ext4, their ids
 #                                   <name>.id and the index distros.json (`distro`; distros/README.md)
 #   vendor/build/bundle/            unkernel.wasm (vmlinux32.wasm + base.cpio + cmdline + the data
@@ -558,6 +560,16 @@ build_datadisk() {
 	node "$root/kernel/tools/kwsparse.mjs" encode "$img" -o "$out/kwdata.kwsparse.gz"
 	rm -f "$img" "$conf"
 }
+# build_distros [NAME...]: the images carry the graphics layer's files of
+# this checkout, not of the release distros/graphics.pin names.
+build_distros() {
+	if [ -z "${KW_GRAPHICS:-}" ]; then
+		export KW_GRAPHICS="$build/graphics-guest"
+		"$root/graphics/guest/build.sh" "$KW_GRAPHICS"
+	fi
+	"$root/distros/build.sh" distro "$@"
+}
+
 # After a kernel rebuild: keep the bundle (the default of the CLI, the SDK
 # and the page) in step when the base initramfs exists.
 refresh_bundle() {
@@ -578,7 +590,7 @@ lower)
 	;;
 datadisk) build_datadisk; refresh_bundle ;;
 base) "$root/base/build.sh"; bundle_base ;;
-distro) shift; "$root/distros/build.sh" distro "$@" ;;   # <name>.{erofs,ext4,id}, distros.json
+distro) shift; build_distros "$@" ;;   # <name>.{erofs,ext4,id}, distros.json
 stats)
 	KWEMU_STATS=1
 	kout="${KOUT:-$build/kernel-stats}"
@@ -594,7 +606,7 @@ all)
 	build_datadisk || true   # without mke2fs: a bundle without the data disk
 	"$root/base/build.sh"
 	bundle_base
-	"$root/distros/build.sh" distro   # every distro, then distros.json
+	build_distros   # every distro, then distros.json
 	;;
 *) echo "usage: $0 [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|all]" >&2; exit 2 ;;
 esac

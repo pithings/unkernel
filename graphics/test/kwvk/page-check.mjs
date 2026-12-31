@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // The page's Vulkan option in headless Chromium with WebGPU: starts the
-// page's Vite dev server (web/, on a free port, or --port N) with the base
-// bundle that carries the ICD (KW_KERNEL: $KW_BUILD/vk/base/unkernel.wasm
-// where it exists, or --kernel FILE; else the dev server's own choice),
+// page's Vite dev server (web/, on a free port, or --port N) with the dev
+// server's own choice of base bundle (or --kernel FILE, as KW_KERNEL) and
+// images (Debian's carries the ICD),
 // imports the prepared data disk (graphics/test/kwvk/debian-disk.mjs: libvulkan1,
 // vulkan-tools, weston; as a gzipped kwsparse next to it, made here once)
 // into the fresh profile's data disk, loads the page's default URL
@@ -48,8 +48,7 @@
 //   node graphics/test/kwvk/page-check.mjs [--port N] [--kernel FILE] [--built] [--inline] [--fresh] [--no-tile] [--relay FILE] [--shots DIR] [--chrome BIN] [--timeout S] [--verbose]
 //
 // --built: the built Node server (web/.output) instead of the dev server;
-// its kernel is the one the build took (build with KW_KERNEL=FILE
-// pnpm build:web for a base with the ICD), --kernel is not used.
+// its kernel is the one the build took, --kernel is not used.
 // --disk FILE: another prepared disk (e.g. $KW_BUILD/vk/debian-vk-apps.img,
 // debian-disk.mjs --apps: with vkmark, whose tile step 3 then launches too;
 // skipped where the disk has no vkmark, or with --no-vkmark).
@@ -83,7 +82,7 @@ const tile = !args.includes("--no-tile");
 const built = args.includes("--built");
 const verbose = args.includes("--verbose");
 const shots = opt("--shots", "");
-const kernel = opt("--kernel", existsSync(join(build, "vk/base/unkernel.wasm")) ? join(build, "vk/base/unkernel.wasm") : "");
+const kernel = opt("--kernel", "");
 const disk = resolve(opt("--disk", join(build, "vk/debian-vk.img")));
 const relay = opt("--relay") ? resolve(opt("--relay")) : "";
 if (relay && !existsSync(relay)) {

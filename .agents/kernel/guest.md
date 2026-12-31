@@ -15,7 +15,8 @@ overlay root are in data-disk.md.
 `vendor/build/bundle/unkernel.wasm` (command line `console=hvc0
 rdinit=/init`, the data disk template, the SMP patch) and copies that to
 `web/kernel/`. `KW_BASE_OUT=dir` puts all three in dir and copies nothing.
-1508 KiB (844 KiB gzipped), bundle 11.0 MiB with base.cpio uncompressed (2026-11-22); 1607 KiB (885 KiB gzipped) with guest Vulkan's ICD (2026-11-24).
+base.cpio is 1509 KiB (837 KiB gzipped) without the test programs, the
+bundle with them 15.8 MiB, base.cpio uncompressed (2026-12-31).
 
 - Alpine's static busybox (`busybox-static`, pinned in `base/pins.sh`
   with its own Alpine release), every applet linked in `/bin` (names from
@@ -84,9 +85,9 @@ rdinit=/init`, the data disk template, the SMP patch) and copies that to
 The top lower layer of every distro's root (`/kw/layer` in the base, so
 RAM-resident: keep it small). Everything in it is `kw-*`, `kw_*` or under
 `/usr/lib/kw/`, so it never shadows a distro's file, except the VA driver's
-`virtio_gpu_drv_video.so` link (below). The graphics files (the ICDs, the
-VA driver, `kw-gl.sh`, `kw-kms.conf`, kwbox's forwarder) come from `graphics/guest/build.sh`,
-which `base/build.sh` runs. The layer's scripts run the
+`virtio_gpu_drv_video.so` link (below). Its graphics files (the
+VA driver, kwbox's forwarder) come from `graphics/guest/build.sh --base`,
+which `base/build.sh` runs; the others are in the images (Distro images, below). The layer's scripts run the
 base's busybox (`#!/run/kw-lower/bin/busybox sh`) and only gain features,
 with one floor: an image from before kwbox does not boot on a base with it
 (Guest tools, below).
@@ -101,18 +102,10 @@ with one floor: an image from before kwbox does not boot on a base with it
 - `kwbox vtest` (Guest tools, below): the guest GL forwarder, in
   the layer for the same reason (its link protocol belongs to the SDK's
   `gl` option).
-- `/usr/lib/kw/libvulkan_kw.so` and `/usr/share/vulkan/icd.d/kw_icd.json`:
-  guest Vulkan's ICD (`graphics/kwvk/icd/build.sh`, aarch64 glibc; graphics/.agents/vk.md), in the
-  layer for the same reason (its link protocol belongs to the SDK's `vk`
-  option); the manifest is in the loader's default search path, so
-  Debian's `libvulkan1` finds it with no environment variables. Alpine's
-  musl loader cannot load it. The x86-64 and i386 builds are in
-  `/usr/lib/kw/x86_64` and `/usr/lib/kw/i386`, each with its `kw_icd.json`,
-  outside that path (graphics/.agents/vk.md, Parts). `KW_VK=0` builds the base without all three.
 - `/usr/lib/aarch64-linux-gnu/dri/kw_drv_video.so` and the link
   `virtio_gpu_drv_video.so` to it: guest VA-API's libva driver
   (`graphics/kwva/build.sh`; graphics/.agents/va.md), in the layer for the same reason (its link
-  protocol belongs to the SDK's `va` option). libva names a DRM device's
+  protocol belongs to the SDK's `va` option, one version of it). libva names a DRM device's
   driver after its kernel driver, `virtio_gpu`, so Debian's `libva2` loads
   it with no environment variables (`LIBVA_DRIVER_NAME=kw` names it
   directly). The link shadows mesa-va-drivers' file of that name, which the
@@ -226,11 +219,7 @@ with one floor: an image from before kwbox does not boot on a base with it
 - `/usr/sbin/kw-overlay` (data-disk.md), `/etc/profile.d/kw-path.sh`
   (`/run/kw/bin`, then `~/.local/bin` first on PATH, the sbin directories
   where the distro leaves them out for users (Debian), `/usr/lib/kw/bin`
-  last, below), `/etc/profile.d/kw-gl.sh` (with `kw.gl=1` on the command
-  line, which the page's GL option adds, and no DRM render node:
-  `GALLIUM_DRIVER=virpipe LIBGL_ALWAYS_SOFTWARE=1`, so Mesa renders
-  through the host's WebGL2 over vtest; with `/dev/dri` it sets nothing;
-  graphics/.agents/gl.md), `/etc/profile.d/kw-wayland.sh` (a shell gets `XDG_RUNTIME_DIR`
+  last, below), `/etc/profile.d/kw-wayland.sh` (a shell gets `XDG_RUNTIME_DIR`
   and `WAYLAND_DISPLAY=wayland-0` for its user's `/run/user/UID` where the
   relay's socket is there, or, with `kw.wayland=1`, wherever that
   directory exists (made at boot for the image's user); root's shells
@@ -397,6 +386,25 @@ debugfs from the stream). Each image has label `kwroot`,
 layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
 `createKernel()` (Node, 2026-11-19).
 
+- **The graphics layer's files** (`install_graphics`, distros/lib/stage.sh;
+  the tree they come from: distros/README.md):
+  - both images: `/etc/profile.d/kw-gl.sh` (`LIBGL_KOPPER_DISABLE=1`; with
+    `kw.gl=1` on the command line, which the page's GL option adds, and no
+    DRM render node `GALLIUM_DRIVER=virpipe LIBGL_ALWAYS_SOFTWARE=1`, so
+    Mesa renders through the host's WebGL2 over vtest; graphics/.agents/gl.md)
+    and `/etc/X11/kw-kms.conf` (X.Org on the framebuffer, below);
+  - Debian: guest Vulkan's ICD `/usr/lib/kw/libvulkan_kw.so` with
+    `/usr/share/vulkan/icd.d/kw_icd.json`, in the loader's default search
+    path, so `libvulkan1` finds it with no environment variables, and its
+    x86-64 and i386 builds in `/usr/lib/kw/x86_64` and `/usr/lib/kw/i386`,
+    each with its `kw_icd.json`, outside that path (graphics/.agents/vk.md,
+    Parts). They link glibc, so Alpine has none.
+
+  The host serves an image's older ICD (graphics/kwvk/PROTOCOL.md,
+  "Versions"). The kw layer is above the image, so on a base whose layer
+  has these files too they hide the image's; an image without them on a
+  base without them has no guest Vulkan and does not point Mesa at the
+  vtest link: update the image.
 - **Alpine** (`distros/alpine/`): the minirootfs as Alpine builds it
   (stock busybox, zlib, openssl and apk-tools), busybox init with `etc/inittab` (the layer's rc,
   welcome and net, `/etc/kw-binfmt.sh` for qemu-user (riscv64, arm), `kwtty login` on hvc0,
@@ -617,7 +625,7 @@ The files are in `distros/alpine/rootfs/`.
   and `20-kw-input.conf` (the kw layer) name the fbdev
   driver and the evdev keyboard, mouse and tablet; `apk add xorg-server
   xf86-video-fbdev xf86-input-evdev` and `X :0` use them.
-  `/etc/X11/kw-kms.conf`, not read by default, names the modesetting
+  The image's `/etc/X11/kw-kms.conf`, not read by default, names the modesetting
   driver with glamor on `/dev/dri/card0` instead (graphics/.agents/gl.md, The DRM path):
   `Xorg :0 -config kw-kms.conf`.
 - **Data disk**: the base mounts a `kwdata` disk at `/data` and keeps the

@@ -4,11 +4,11 @@
 // (/dist/web.mjs) with the Debian image and the prepared data disk (the
 // Vulkan loader and vulkan-tools installed: debian-disk.mjs; read over
 // HTTP, the guest's writes kept in memory) and `vk: true`, puts the ICD
-// and its manifest into the guest where the base has none (/files/...),
+// under test and its manifest over the image's (/files/...),
 // runs the steps in the guest through vm.exec() and posts what they
 // printed; the harness judges. Query: worker=1 (worker mode), skip=a,b,c,
 // tests=NAME,NAME (the guest test programs served at /files/test/NAME),
-// push=0 (use the base's ICD), cmd=SHELL (one more step, "cmd"), kernel=URL (another
+// push=0 (use the image's ICD), cmd=SHELL (one more step, "cmd"), kernel=URL (another
 // bundle), mem=MIB (guest memory), nogpu=1 (vk-host.ts noGpu), profile=N
 // (instruction samples of the guest during cmd: profile.json), src=1 (the SDK from its sources, /js/web.ts, instead of /dist/web.mjs).
 const q = new URLSearchParams(location.search);
@@ -259,7 +259,7 @@ async function main() {
 		if (r.exitCode !== 0) throw new Error(`writing ${path}: ${r.stderr}`);
 	};
 
-	// The ICD: the base's (push=0) or the one under test.
+	// The ICD: the image's (push=0) or the one under test.
 	if (q.get("push") !== "0") {
 		await put("/files/libvulkan_kw.so", ICD, 755);
 		await put("/files/kw_icd.json", MANIFEST, 644);

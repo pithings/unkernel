@@ -13,6 +13,11 @@
 #   install_common DEST      what every distro image has and the base's kw
 #                            layer (RAM-resident) leaves out: the game and
 #                            display self-test, /usr/bin/glimmer
+#   install_graphics DEST PART...
+#                            the graphics layer's files that an image
+#                            carries, from $graphics_tree (need_graphics):
+#                            icd (guest Vulkan's drivers, glibc only),
+#                            profile (kw-gl.sh, kw-kms.conf)
 #   install_x86_ld DEST ARCH:PATH...
 #                            the stand-in loaders /usr/lib/kw/x86/ld-x86_64
 #                            and ld-i386 (src/kw-x86-ld.c), and each PATH a
@@ -53,6 +58,35 @@ install_common() {
 	need_zig
 	"${cc_guest[@]}" -o "$1/usr/bin/glimmer" "$distros/src/glimmer.c"
 	chmod 755 "$1/usr/bin/glimmer"
+}
+
+# install_graphics DEST PART...: the files of each PART, by name: what else
+# the tree has is not the images' (the VA-API driver and kwbox's tools are in
+# the base). One that is missing is an error with KW_RELEASE=1.
+install_graphics() {
+	local dest=$1 part f mode files=() missing=()
+	shift
+	for part; do
+		case $part in
+		icd)
+			# The loader's default search path has the aarch64 manifest only
+			# (graphics/guest/build.sh).
+			files+=(usr/lib/kw/libvulkan_kw.so usr/share/vulkan/icd.d/kw_icd.json
+				usr/lib/kw/x86_64/libvulkan_kw.so usr/lib/kw/x86_64/kw_icd.json
+				usr/lib/kw/i386/libvulkan_kw.so usr/lib/kw/i386/kw_icd.json)
+			;;
+		profile) files+=(etc/profile.d/kw-gl.sh etc/X11/kw-kms.conf) ;;
+		*) echo "install_graphics: no part '$part'" >&2; exit 2 ;;
+		esac
+	done
+	for f in "${files[@]}"; do
+		[ -f "$graphics_tree/root/$f" ] || { missing+=("$f"); continue; }
+		case $f in *.so) mode=755 ;; *) mode=644 ;; esac
+		install -D -m "$mode" "$graphics_tree/root/$f" "$dest/$f"
+	done
+	[ "${#missing[@]}" != 0 ] || return 0
+	[ "${KW_RELEASE:-}" != 1 ] || { echo "distros: $graphics_source has no ${missing[*]}, which a release (KW_RELEASE=1) must have" >&2; exit 1; }
+	echo "distros: WARNING: $graphics_source has no ${missing[*]}: the image goes without" >&2
 }
 
 # install_x86_ld DEST ARCH:PATH...: a dynamically linked x86 program whose

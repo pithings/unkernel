@@ -141,7 +141,7 @@
 //                                      without the renderer (glBlocker()).
 //   ?vk=0 | ?vk=1                      guest Vulkan (Debian only; default on where the page's
 //                                      thread has WebGPU, navigator.gpu): the guest's Vulkan
-//                                      loader finds the base's ICD (libvulkan_kw.so), which
+//                                      loader finds the image's ICD (libvulkan_kw.so), which
 //                                      talks over vsock port 1018 to a renderer on this
 //                                      browser's WebGPU (the SDK's createKernel({ vk }),
 //                                      graphics/.agents/vk.md). Nothing of it (the renderer's modules,

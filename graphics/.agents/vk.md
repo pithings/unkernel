@@ -53,13 +53,14 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   `$KW_BUILD/vk/native/`, for `test/kwvk/relay.mjs`), against the Vulkan
   headers pinned in `kwvk/pins.sh` (Khronos 1.4.309, trixie's loader;
   fetched into `../vendor/downloads` by `kwvk/headers.sh`).
-- **In the guest**: the base's kw layer carries the ICD and its manifest
+- **In the guest**: the Debian image carries the ICD and its manifest
   (`/usr/share/vulkan/icd.d/kw_icd.json`, the loader's default path: no
-  environment variables); `guest/build.sh`, which the base build runs,
-  runs `kwvk/icd/build.sh` (`KW_VK=0` leaves the ICDs out; 158,624 bytes of
-  the layer, 487,160 with the two below, 2026-12-30). ../.agents/kernel/guest.md,
-  The kw layer. Debian only (it links glibc); programs need `libvulkan1`.
-  The layer also carries the ICD built for x86-64 and i386 glibc
+  environment variables), from the tree that `guest/build.sh` stages
+  (`KW_VK=0` leaves the ICDs out) or a graphics release packs
+  (../distros/README.md). An image may be older than the SDK, hence the
+  versions in the hello. ../.agents/kernel/guest.md, Distro images. Debian
+  only (it links glibc); programs need `libvulkan1`.
+  The image also carries the ICD built for x86-64 and i386 glibc
   (`kwvk/icd/build.sh x86_64` and `i386`, `libvulkan_kw.so` and `kw_icd.json`
   in `/usr/lib/kw/x86_64` and `/usr/lib/kw/i386`, outside the loader's
   search path) for x86 programs on the x86 front end with an amd64 or i386
@@ -181,7 +182,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   `wasm32-unknown-unknown` target (else a message, and the SDK has no guest
   Vulkan). `../setup.sh` checks cargo as optional and runs `kwvk/build.sh naga`
   after `../kernel/build.sh all`; `pnpm build` copies the translator (a
-  warning without it); the base build includes the ICD.
+  warning without it); `../kernel/build.sh distro` puts the ICD into the Debian image.
 
 ## Testing
 
@@ -275,7 +276,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   its sources, no `pnpm build`): Debian in headless Chrome with `vk: true`
   and the prepared disk `$KW_BUILD/vk/debian-vk.img` (`test/kwvk/debian-disk.mjs`:
   libvulkan1, vulkan-tools, libwayland-client0, wayland-utils, weston;
-  139 s, 605 MiB); pushes the ICD under test (`--no-push`: the base's;
+  139 s, 605 MiB); pushes the ICD under test (`--no-push`: the image's;
   `--kernel FILE`: another bundle). Steps: h (a raw hello over `kwbox
   vsock`), a (`vulkaninfo --summary` names kwvk), b (every
   `$KW_BUILD/vk/vk-*` test program exits 0: compute, triangle, headless,
