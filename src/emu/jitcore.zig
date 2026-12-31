@@ -1770,6 +1770,7 @@ fn addMember(rg: *Region, i: u32) void {
 ///   targets(o, b) [2]?u64       pcs op o of member b may continue at that
 ///                               may join its region (branch targets, call
 ///                               return sites)
+///   directTargets(o, b) [2]?u64 static transfers emitted for o, excluding return sites
 ///   memberTail(e, rg, b, last)  after member b's terminator: branch to the
 ///                               members it may continue at (`toMember`,
 ///                               `targetIf`); falls through to "leave"
@@ -3573,10 +3574,7 @@ pub fn Jit(comptime I: type) type {
                 };
                 var use: Use = .{};
                 for (list[0..k]) |m| {
-                    const all = I.ops(cpu, rg.block(m));
-                    var u: usize = 0;
-                    while (u < all.len and I.supported(all[u])) u += 1;
-                    use.add(I.blockUse(all[0..u]));
+                    use.add(I.blockUse(supportedPrefix(I.ops(cpu, rg.block(m)))));
                 }
                 e.top = 0;
                 e.nest = 0;
@@ -3787,6 +3785,11 @@ pub fn Jit(comptime I: type) type {
             for (sel_i[0..n]) |i| addMember(rg, i);
         }
 
+        fn supportedPrefix(all: []const Op) []const Op {
+            for (all, 0..) |op, i| if (!I.supported(op)) return all[0..i];
+            return all;
+        }
+
         /// Reorder `rg.idx[0..rg.n]` in reverse post-order (RPO) over static edges so
         /// non-back-edges go forward (`pos_t > pos_cur` -> direct structured `br`) and
         /// fall-through successors land immediately after their predecessor (`pos + 1` ->
@@ -3799,12 +3802,9 @@ pub fn Jit(comptime I: type) type {
             var in_deg: [max_members]u8 = @splat(0);
             for (0..n) |m| {
                 const blk = rg.block(m);
-                const all = I.ops(cpu, blk);
-                var u: usize = 0;
-                while (u < all.len and I.supported(all[u])) u += 1;
                 var seen: u32 = @as(u32, 1) << @intCast(m);
                 var fall_m: ?u8 = null;
-                for (all[0..u]) |o| {
+                for (supportedPrefix(I.ops(cpu, blk))) |o| {
                     const ts = I.targets(o, blk);
                     for (ts, 0..) |t_opt, ti| {
                         const pc = t_opt orelse continue;
@@ -3878,11 +3878,27 @@ pub fn Jit(comptime I: type) type {
         /// emitModule was called for).
         fn regionUse(cpu: *Cpu, rg: *const Region, use: *Use) void {
             for (1..rg.n) |m| {
-                const all = I.ops(cpu, rg.block(m));
-                var u: usize = 0;
-                while (u < all.len and I.supported(all[u])) u += 1;
-                use.add(I.blockUse(all[0..u]));
+                use.add(I.blockUse(supportedPrefix(I.ops(cpu, rg.block(m)))));
             }
+        }
+
+        /// In v1 emission order, prefer the member with the most static
+        /// backedges. A hand-back ends the compiled prefix of a member.
+        pub fn commonBackedge(rg: *const Region) ?usize {
+            var votes: [max_members]u32 = @splat(0);
+            var best: usize = 0;
+            for (0..rg.n) |m| {
+                const b = rg.block(m);
+                for (supportedPrefix(I.ops(rg.cpu, b))) |op| {
+                    for (I.directTargets(op, b)) |target| {
+                        const t = rg.memberAt(target orelse continue) orelse continue;
+                        if (t >= m) continue;
+                        votes[t] += 1;
+                        if (votes[t] > votes[best]) best = t;
+                    }
+                }
+            }
+            return if (votes[best] != 0) best else null;
         }
 
         /// The body of a region (inside the exit block): dispatch to the entered
@@ -3921,6 +3937,17 @@ pub fn Jit(comptime I: type) type {
             e.open(W.loop, W.void_t);
             rg.top = e.nest;
             for (0..2 * k) |_| e.open(W.block, W.void_t);
+            if (!e.v2) {
+                if (commonBackedge(rg)) |best| {
+                    // The even index reaches the same checked entry as br_table.
+                    const depth = 2 * best;
+                    e.get(l_next);
+                    e.k64(depth);
+                    e.op(W.i64_eq);
+                    e.op(W.br_if);
+                    e.uleb(depth);
+                }
+            }
             e.get(l_next);
             e.op(W.i32_wrap);
             e.op(W.br_table);
@@ -3939,8 +3966,7 @@ pub fn Jit(comptime I: type) type {
         fn emitMember(e: *Emit, cpu: *Cpu, rg: *Region, m: usize) void {
             const b = rg.block(m);
             const all = I.ops(cpu, b);
-            var u: usize = 0;
-            while (u < all.len and I.supported(all[u])) u += 1;
+            const u = supportedPrefix(all).len;
             rg.cur = m;
             // A member may be entered first: its own state starts afresh.
             I.beginMember(e, all[0..u]);

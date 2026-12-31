@@ -260,10 +260,17 @@ pub fn clusterEdges(o: Op, b: *const Block) Edges {
 
 pub fn targets(o: Op, b: *const Block) [2]?u64 {
     return switch (o.h) {
-        .jcc_side, .jmp_f, .goto => .{ keyOf(b, o.imm), null },
-        .jcc_exit => .{ keyOf(b, o.imm), keyOf(b, stripKey(b.end_pc)) },
         .call_f => .{ keyOf(b, o.imm), keyOf(b, stripKey(b.end_pc)) },
         .call_r, .call_m => .{ keyOf(b, stripKey(b.end_pc)), null },
+        else => directTargets(o, b),
+    };
+}
+
+/// The return address pushed by CALL is not a direct transfer.
+pub fn directTargets(o: Op, b: *const Block) [2]?u64 {
+    return switch (o.h) {
+        .jcc_side, .jmp_f, .call_f, .goto => .{ keyOf(b, o.imm), null },
+        .jcc_exit => .{ keyOf(b, o.imm), keyOf(b, stripKey(b.end_pc)) },
         else => .{ null, null },
     };
 }

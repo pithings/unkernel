@@ -306,10 +306,18 @@ pub fn selfLoop(last: Op, b: *const Block) bool {
 /// targets, the fall-through of a conditional terminator, call return sites.
 pub fn targets(o: Op, b: *const Block) [2]?u64 {
     return switch (o.h) {
-        .bcond_x, .cbz_x, .tbz_x, .b, .goto => .{ o.imm, null },
-        .bcond, .cbz, .tbz, .bl => .{ o.imm, b.end_pc },
+        .bl => .{ o.imm, b.end_pc },
         .bl_f => .{ link(o), null },
         .blr => .{ b.end_pc, null },
+        else => directTargets(o, b),
+    };
+}
+
+/// Direct transfers only. A followed BL writes the link register and continues.
+pub fn directTargets(o: Op, b: *const Block) [2]?u64 {
+    return switch (o.h) {
+        .bcond_x, .cbz_x, .tbz_x, .b, .bl, .goto => .{ o.imm, null },
+        .bcond, .cbz, .tbz => .{ o.imm, b.end_pc },
         else => .{ null, null },
     };
 }

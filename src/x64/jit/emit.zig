@@ -925,6 +925,7 @@ pub fn fpFail(e: *Emit, what: i32) void {
     e.mem(W.i32_store, 2, off);
 }
 pub const targets = branch.targets;
+pub const directTargets = branch.directTargets;
 pub const clusterEdges = branch.clusterEdges;
 pub const memberTail = branch.memberTail;
 pub const indirect = branch.indirect;

@@ -115,7 +115,7 @@ test "a64 jit: a foreign block replacing a region guest is excluded on rebuild" 
     var source: ?usize = null;
     var guest: u32 = 0;
     for (jc.pool(cpu), 0..) |*entry, slot| {
-            const owner = entry.owner;
+        const owner = entry.owner;
         if (owner == 0) continue;
         for (jc.pool(cpu)[slot].members) |member| {
             if (member != 0 and jc.slotOf(&cpu.blocks()[member - 1]) != slot + 1) {
@@ -505,6 +505,49 @@ test "a64 jit: x86 code the kernel wrote is decoded again (kw_x64_code_written)"
         m.cpu.budget = 100;
         _ = xrun.run(m.cpu, &xr);
         try t.expectEqual(want, xr.gpr[0]);
+    }
+}
+
+test "a64 jit: dispatch counts only emitted backedges, not links or branches after a hand-back" {
+    if (!jc.enabled) return error.SkipZigTest;
+    const emit = @import("../a64/jit/emit.zig");
+    const tier = @import("../a64/tier.zig");
+    var m = try mach.Machine.init(t.allocator);
+    defer m.deinit();
+    // Member 2 follows BL to the next B. The link points to member 0,
+    // but the only direct backward transfer goes to member 1.
+    m.code(0x10000, &.{ 0x9400_0002, mach.svc0, branch(0x10008, 0x20000) });
+    m.code(0x20000, &.{mach.svc0});
+    // MOV X0, #1; MSR FPSR, X0 (needs the interpreter table); B 0x20000.
+    m.code(0x30000, &.{ 0xd280_0020, 0xd51b_4420, branch(0x30008, 0x20000) });
+    var idx: [4]u32 = undefined;
+    for ([_]u64{ 0x10004, 0x20000, 0x10000, 0x30000 }, 0..) |pc, i| {
+        const b = try m.cpu.lookupIn(tier.Blocks, pc);
+        idx[i] = @intCast((@intFromPtr(b) - @intFromPtr(m.cpu.blocks().ptr)) / @sizeOf(kwemu.Block));
+    }
+    var rg: jc.Region = .{ .cpu = m.cpu, .n = 3 };
+    rg.idx[0..3].* = idx[0..3].*;
+    try t.expectEqual(@as(?usize, 1), emit.C.commonBackedge(&rg));
+    rg.idx[2] = idx[3];
+    const saved = jc.table_ok;
+    defer jc.table_ok = saved;
+    jc.table_ok = false;
+    try t.expectEqual(@as(?usize, null), emit.C.commonBackedge(&rg));
+    jc.table_ok = true;
+    try t.expectEqual(@as(?usize, 1), emit.C.commonBackedge(&rg));
+}
+
+test "a64 jit: x86 direct calls keep the mode key and exclude the return site" {
+    const xbranch = @import("../x64/jit/branch.zig");
+    for ([_]u64{ 0, 1 << 63 }) |mode| {
+        var b: kwemu.Block = undefined;
+        b.pc = mode | 0x10000;
+        b.end_pc = mode | 0x10005;
+        const call = @import("../x64/ops.zig").Op{ .h = .call_f, .imm = 0x20000 };
+        try t.expectEqual([2]?u64{ mode | 0x20000, null }, xbranch.directTargets(call, &b));
+        try t.expectEqual([2]?u64{ mode | 0x20000, b.end_pc }, xbranch.targets(call, &b));
+        try t.expectEqual([2]?u64{ null, null }, xbranch.directTargets(.{ .h = .call_r }, &b));
+        try t.expectEqual([2]?u64{ null, null }, xbranch.directTargets(.{ .h = .call_m }, &b));
     }
 }
 

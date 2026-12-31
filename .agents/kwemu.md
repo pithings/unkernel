@@ -357,8 +357,11 @@ member's pc) sets the index and branches to the loop; other exits return
 to `run` or chain to the next module, by tail call or through `enter`
 (Chaining). Members are
 emitted in reverse post-order of their static edges, so a branch to a
-later member is a structured `br` straight to its checked entry and only
-backward and indirect ones go through the `br_table`. An indirect branch
+later member is a structured `br` straight to its checked entry.
+For v1, the dispatcher tests one target before the `br_table` if the
+compiled prefixes contain any direct backward edges. It picks the member
+with the most such edges, excluding call return sites and self-loops.
+A match branches to the same checked entry. An indirect branch
 compares against every member in turn, a RET only against members that
 follow a BL or BLR (or start a page). `cpu.jit.cur` names the member a
 region left from.
