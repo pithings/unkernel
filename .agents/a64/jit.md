@@ -505,12 +505,20 @@ is an exact cancellation). With FZ set, the result in range also needs
 operands that are not subnormal, and an exact zero calls the interpreter:
 checking its operands as well cost about 70 module bytes per op, enough
 that a region of glibc `sin` no longer grew within the 32 KiB emit
-buffer (np.sin on float64 5-7% slower, 2026-12-05). With IXC and FZ clear a
-non-zero result in range is written when it is exact: the product's error (a
-second FMA) and the sum's (TwoSum) are both zero, the product and the addend
-zeros or with biased exponents in 60..2043 (single 30..251). Other cases use
-the interpreter (2026-12-01, i7-10700K, a loop of 32 FMADDs: double 103 to
-529 MIPS, single 226 to 442 with IXC set; kbench `fp` 309 to 562).
+buffer (np.sin on float64 5-7% slower, 2026-12-05). A module compiled
+while IXC is clear (`EmitExt.ixc_clear`, set in `beginModule`, so in module
+format v2 too) also takes an exact non-zero result with any FPSR and FZ clear
+(`fmaExact`): the product's error (a second FMA; the product with a biased
+exponent of at least 60, single 30, or from a zero factor) and the sum's
+(TwoSum) are both zero. With IXC set the hot path takes those in range,
+and the code would only make the op a third larger and a region with
+many of them smaller, so a module compiled then does without it, and a hot
+one that has it is compiled again once IXC is set (Up, below). libm code
+runs with IXC set: awk, perl, Python and Node loops of sin, exp, log and pow
+in both images compiled no op with it (2027-01-01); exact FMADD loops and
+kbench `fp`'s first matrices do. Other cases use the interpreter
+(2026-12-01, i7-10700K, a loop of 32 FMADDs: double 103 to 529 MIPS, single
+226 to 442 with IXC set; kbench `fp` 309 to 562).
 FCVTZS/FCVTZU and the other FCVT*[SU] do all of toFixed inline (NaN
 to 0, saturation, IOC) under any RMode, rounding in binary64 first; they
 call the interpreter for subnormal inputs with FZ set. FRINT* round in
@@ -617,10 +625,13 @@ A module's level follows what the guest does:
   that the FP state and its caps allow, because it was compiled before
   the guest's first inexact result or its cap ran out, is compiled again
   with the same members at the start of the next `run` (`fpSample`,
-  `fpRelevel`). Compiled code has no part in it. Modules without an op that
-  relies on the check, or with an MSR of FPCR or FPSR, are left alone, and
-  so is one whose raise did not work (the host refused the module); it is
-  still lowered when its checks fail.
+  `fpRelevel`). So is a module of any level, also with an MSR of FPCR or
+  FPSR or in format v2, that has FMADD's code for IXC clear
+  (`State.fp_emit_exact`) and is found so with IXC set; it is then compiled
+  without that code. Compiled code has no part in it. Modules without an op
+  that relies on the check, or with an MSR of FPCR or FPSR, are otherwise left
+  alone, and so is one whose raise did not work (the host refused the module);
+  it is still lowered when its checks fail.
 
 **CRC32** (`crc.zig`; while the compiling CPU has CRC32 enabled, else a
 call that raises ILLEGAL): slicing-by-8 over `jc.CrcTab` (cpu-relative,

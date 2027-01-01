@@ -220,6 +220,9 @@ pub const fp_mark_hold = 1 << (32 - fp_time_shift);
 /// PoolEntry.fp_up: the module is never raised (nothing in it relies on a
 /// level, or compiling it again did not give a higher one).
 const fp_no_raise: u8 = 255;
+/// PoolEntry.fp_up, beside the count: the module has code for
+/// FPSR.IXC clear (`State.fp_emit_exact`).
+const fp_exact: u8 = 64;
 /// The highest FP level of a block whose module failed its checks.
 pub const FpCap = extern struct {
     /// ~pc (0: empty).
@@ -424,6 +427,9 @@ pub const State = if (enabled) extern struct {
     fp_emit_level: u8,
     /// ... whether it has code that a level makes faster and may take one.
     fp_emit_can: bool,
+    /// ... whether it has code for FPSR.IXC clear, which only makes it larger
+    /// once IXC is set (A64 generic.zig `fmaFused`).
+    fp_emit_exact: bool,
     /// ... until when its blocks' caps hold (0: none does).
     fp_emit_hold: u32,
     /// Pool entry + 1 of a module to compile again at another FP level
@@ -482,7 +488,8 @@ pub const PoolEntry = if (enabled) extern struct {
     /// Page-window hand-backs, and hand-backs at `iv_sites` (`ivHandBack`).
     iv_miss: u8,
     iv_up: u8,
-    /// Times it was stopped below the FP level it could have (`fpSample`).
+    /// Times it was stopped below the FP level it could have, or with
+    /// `fp_exact` code and FPSR.IXC set (`fpSample`).
     fp_up: u8,
     /// Low 32 bits of the instruction count >> 8 at the first failed check
     /// that `fp_miss` counts.
@@ -3006,7 +3013,7 @@ pub fn Jit(comptime I: type) type {
             pool(cpu)[i].fp_level = st.fp_emit_level;
             pool(cpu)[i].fp_miss = 0;
             pool(cpu)[i].span_insns = 0;
-            pool(cpu)[i].fp_up = if (st.fp_emit_can) 0 else fp_no_raise;
+            pool(cpu)[i].fp_up = if (st.fp_emit_exact) fp_exact else if (st.fp_emit_can) 0 else fp_no_raise;
             pool(cpu)[i].fp_hold = st.fp_emit_hold;
             pool(cpu)[i].iv_miss = 0;
             pool(cpu)[i].iv_up = 0;
@@ -3141,17 +3148,26 @@ pub fn Jit(comptime I: type) type {
         /// instructions, so a module that is often here is hot, and what
         /// follows costs compiled code nothing: below the FP level it could
         /// have now, it is noted for `fpRelevel` at the fp_sample_limit-th
-        /// stop. (Not compiled here: an interrupt may be waiting.)
+        /// stop. So is one with code for FPSR.IXC clear once IXC is set, at
+        /// any level it can have: it is compiled again without that code.
+        /// (Not compiled here: an interrupt may be waiting.)
         pub fn fpSample(cpu: *Cpu, s: u32) void {
             if (!@hasDecl(I, "fpStateLevel") or s >= cpu.priv.lay.npool) return;
             const p = &pool(cpu)[s];
-            if (p.owner == 0 or p.fp_up == fp_no_raise or p.fp_level >= I.fpStateLevel(cpu)) return;
+            if (p.owner == 0 or p.fp_up == fp_no_raise) return;
+            if (p.fp_level >= I.fpStateLevel(cpu) and !staleExact(cpu, p)) return;
             const again = relevelSlot(cpu);
             if (fpTime(cpu.icount) < p.fp_hold or again.* != 0) return;
             p.fp_up += 1;
-            if (p.fp_up < fp_sample_limit) return;
-            p.fp_up = 0;
+            if (p.fp_up & ~fp_exact < fp_sample_limit) return;
+            p.fp_up &= fp_exact;
             again.* = s + 1;
+        }
+
+        /// The module has code for FPSR.IXC clear, and IXC is set.
+        fn staleExact(cpu: *Cpu, p: *const PoolEntry) bool {
+            if (!@hasDecl(I, "fpIxcSet")) return false;
+            return p.fp_up != fp_no_raise and p.fp_up & fp_exact != 0 and I.fpIxcSet(cpu);
         }
 
         /// `run` starts: compile the module that `fpHandBack`, `fpSample` or
@@ -3195,7 +3211,7 @@ pub fn Jit(comptime I: type) type {
                 level = fpCapped(cpu, b.pc, level, &hold);
                 addMember(&rg, m - 1);
             }
-            if (!lower and !narrow and level <= old) {
+            if (!lower and !narrow and level <= old and !staleExact(cpu, p)) {
                 p.fp_hold = hold; // a cap from another module with the block
                 return;
             }
@@ -3208,7 +3224,7 @@ pub fn Jit(comptime I: type) type {
             }
             if (st.exit_grows != n) {
                 st.exit_grows = n; // no added block
-                if (!lower and level > old) st.fp_raises += 1;
+                if (!lower and st.fp_emit_level > old) st.fp_raises += 1;
             } else if (p.owner != 0 and p.fp_level == old) {
                 // It did not fit (a lower level's code is larger) or the host
                 // refused it.
@@ -3349,6 +3365,7 @@ pub fn Jit(comptime I: type) type {
             limit.* = u;
             cpu.priv.jit.fp_emit_level = 0;
             cpu.priv.jit.fp_emit_can = false;
+            cpu.priv.jit.fp_emit_exact = false;
             cpu.priv.jit.fp_emit_hold = 0;
             const max_m = @min(cpu.priv.jit.region_max, max_members);
             if (rg) |r| if (cpu.priv.jit.caps & cap_v2 != 0) {

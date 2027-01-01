@@ -230,6 +230,9 @@ pub fn jitGeneric(x: u64, cpu: u64, raw: u64, pc: u64) callconv(.c) u64 {
     };
 }
 
+/// Test builds: calls of `jitFp`.
+pub var jit_fp_calls: usize = 0;
+
 /// jitGeneric for the scalar FP and AdvSIMD arithmetic groups (fp.zig,
 /// simd_arith.zig): the FP forms compiled code calls past their fast
 /// paths (jit/generic.zig `fpSlow`, jit/vec.zig `vecFpSlow`: NaN, infinite
@@ -242,6 +245,7 @@ pub fn jitGeneric(x: u64, cpu: u64, raw: u64, pc: u64) callconv(.c) u64 {
 pub fn jitFp(x: u64, cpu: u64, raw: u64, pc: u64) callconv(.c) u64 {
     const cp: *Cpu = @ptrFromInt(@as(usize, @intCast(cpu)));
     const inst: u32 = @truncate(raw);
+    if (@import("builtin").is_test) jit_fp_calls += 1;
     const g = decode.route(inst);
     if (g != .fp and g != .simd_arith) return jitGeneric(x, cpu, raw, pc);
     if (kwemu.stats_on) {

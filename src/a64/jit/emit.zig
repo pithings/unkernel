@@ -129,6 +129,9 @@ pub const EmitExt = struct {
     /// ... and an FP op whose result fails its check calls the interpreter
     /// (jitcore.zig `fpHandBack` marked the block) instead of handing back.
     fp_calls: bool = false,
+    /// FPSR.IXC was clear when the module was compiled (`beginModule`, in
+    /// every format): level 0 FMADDs get their path for it (`fmaFused`).
+    ixc_clear: bool = false,
     alu: alu.Ext = .{},
     alu_rg: alu.RgExt = .{},
     bits: bits.Ext = .{},
@@ -325,6 +328,7 @@ pub fn prepareRegion(cpu: *Cpu, rg: *const jc.Region) void {
 }
 
 pub fn beginModule(e: *Emit, cpu: *Cpu, b: *const Block, rg: ?*const jc.Region) void {
+    e.x.ixc_clear = cpu.priv.jit.run_regs != 0 and !fpIxcSet(cpu);
     mem.beginModule(e, cpu, b, rg);
     branch.beginModule(e, cpu, b, rg);
 }
@@ -391,6 +395,13 @@ pub fn fpStateLevel(cpu: *Cpu) u8 {
     return if (regs.fpsr & c.FPSR_CUMULATIVE == c.FPSR_CUMULATIVE) 2 else 1;
 }
 
+/// FPSR.IXC of the running guest (false outside `run`).
+pub fn fpIxcSet(cpu: *Cpu) bool {
+    if (cpu.priv.jit.run_regs == 0) return false;
+    const regs: *const state.Regs = @ptrFromInt(@as(usize, @intCast(cpu.priv.jit.run_regs)));
+    return regs.fpsr & c.FPSR_IXC != 0;
+}
+
 /// The module's FP level: what the FP state allows now (a level whose checks
 /// would fail at once only costs a recompile), no higher than the caps that
 /// failed checks left on its blocks (jc.fpCapped), and 0 with a member that
@@ -407,7 +418,10 @@ pub fn fpBegin(e: *Emit, cpu: *Cpu, b: *const Block, rg: ?*jc.Region) void {
         const blk = if (rg) |r| r.block(m) else b;
         level = jc.fpCapped(cpu, blk.pc, level, &st.fp_emit_hold);
         for (ops(cpu, blk)) |o| {
-            if (writesFpEnv(o)) return;
+            if (writesFpEnv(o)) {
+                st.fp_emit_hold = 0; // no level for a cap to hold down
+                return;
+            }
             can = can or fpChecked(o);
         }
     }

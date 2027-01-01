@@ -725,9 +725,9 @@ pub fn emit(e: *Emit, f: Fast, at: At) void {
 // TwoSum over bounded exponents unless the error is near half an ulp or the
 // result a power of two; and with any FPSR for an exact zero result (a
 // zero sum in f64; double: from non-zero operands, r and both errors
-// zero); `fmaFused` also takes an exact result in range with IXC clear.
-// Conversions to an integer take the path while the rounded value
-// is in range (no IOC), under any RMode (their rounding is fixed, done in
+// zero); `fmaFused` also takes an exact non-zero result with IXC clear, in
+// a module compiled then. Conversions to an integer take the path while
+// the rounded value is in range (no IOC), under any RMode (their rounding is fixed, done in
 // binary64: roundF64), from an integer always (the result
 // is a normal number or zero), double to single for a result in range or a
 // zero input, single to double for all but a NaN; with IXC clear, IXC from
@@ -871,22 +871,6 @@ fn inRangeOrZero(e: *Emit, l: u32, dbl: bool) void {
     inRange(e, l, dbl);
     isZero(e, l, dbl);
     e.op(W.i32_or);
-}
-
-/// Push the i32 "float bits in local l have biased exponent in [60, 2043]
-/// (double) or [30, 251] (single)", where both TwoProd's FMA error and
-/// Knuth TwoSum are overflow- and underflow-free.
-fn fmaExactRange(e: *Emit, l: u32, dbl: bool) void {
-    const top: u6 = if (dbl) 53 else 56;
-    const lo: u64 = if (dbl) 60 else 30;
-    const hi: u64 = if (dbl) 2043 else 251;
-    e.get(l);
-    e.k64(if (dbl) 1 else 33);
-    e.op(W.i64_shl);
-    e.k64(lo << top);
-    e.op(W.i64_sub);
-    e.k64((hi - lo + 1) << top);
-    e.op(W.i64_lt_u);
 }
 
 /// Push the i32 "double l has biased exponent in 580..1460" (safe for Dekker TwoProd + Knuth TwoSum).
@@ -1750,13 +1734,15 @@ fn fpFast(e: *Emit, f: Fast, at: At) void {
 /// flag), with any FPSR and FPCR.FZ clear (one mask test: checking the
 /// operands for denormals under FZ here cost about 70 module bytes per op,
 /// and module bytes decide how far a region grows within the emit buffer).
-/// And with FPSR.IXC clear and FPCR.FZ clear, an exact result in range: the
-/// product's error (a second FMA) and the sum's (TwoSum) are both zero, with
-/// the product and the addend zeros or in `fmaExactRange`. Anything else
-/// calls the interpreter, an inexact result with IXC clear too (it sets IXC,
-/// which is sticky). Locals: t0 the result, l_q the double hot-path v128
-/// result, l_q + 1 the product, t1 "exact, no flag", t3 and l_u + 0..4
-/// TwoProd's and TwoSum's, t4..t6 the operands on the cold path.
+/// In a module compiled while FPSR.IXC was clear also an exact non-zero
+/// result (`fmaExact`). It makes the op's code a third larger and is no use
+/// with IXC set (the hot path takes every result in range), so a module
+/// compiled then does without, and one that has it is compiled again once
+/// it is hot with IXC set (jitcore.zig `fpSample`). Anything else calls the
+/// interpreter, an inexact result with IXC clear too (it sets IXC, which is
+/// sticky). Locals: t0 the result, l_q the double hot-path v128 result, t1
+/// "exact, no flag", t4..t6 the operands on the cold path, l_q + 1..4
+/// fmaExact's.
 fn fmaFused(e: *Emit, f: Fast, at: At) void {
     const dbl = f.h == 1;
     const t0 = cm.l_t;
@@ -1792,15 +1778,10 @@ fn fmaFused(e: *Emit, f: Fast, at: At) void {
         cm.setScalar(e, vlo(f.d));
     }
     e.op(W.@"else");
-    // t1 = "exact result with no flag (exact zero, or exact non-zero with
-    // FPSR.IXC clear)": FPCR fast and FZ clear is required for both.
+    // t1 = "exact, no flag", the operands looked at only for a zero result
+    // or in fmaExact
     e.k64(0);
     e.set(t1);
-    e.get(t7);
-    e.k64(@as(u32, @bitCast(fpcr_fast_mask)) | c.FPCR_FZ);
-    e.op(W.i64_and);
-    e.op(W.i64_eqz);
-    e.open(W.@"if", W.void_t);
     isZero(e, t0, dbl);
     e.open(W.@"if", W.void_t);
     const ln = srcLocal(e, vlo(f.n), cm.l_t + 4);
@@ -1816,78 +1797,15 @@ fn fmaFused(e: *Emit, f: Fast, at: At) void {
     // and never rounds to zero, so a zero result is the exact one.
     fineProduct(e, ln, lm, dbl);
     e.op(W.i32_or);
+    // FPCR allows the fast path and FZ is clear.
+    noRoundNoFz(e, t7);
+    e.op(W.i32_and);
     e.op(W.i64_ext_u);
     e.set(t1);
-    e.op(W.@"else");
-    // Exact non-zero FMA with FPSR.IXC clear: prove p = fl(±Vn * Vm) is exact
-    // via fused FMA error (p_err = ±Vn * Vm - p == 0) and ±Va + p is exact via
-    // Knuth TwoSum (s_err == 0), both in the overflow/underflow-free range.
-    inRange(e, t0, dbl);
-    e.open(W.@"if", W.void_t);
-    const u = cm.l_u;
-    const t3 = cm.l_t + 3;
-    const en = srcLocal(e, vlo(f.n), cm.l_t + 4);
-    const em = srcLocal(e, vlo(f.m), cm.l_t + 5);
-    const ea = srcLocal(e, vlo(f.a), cm.l_t + 6);
-    // u = p = fl((neg_p ? -Vn : Vn) * Vm), u + 1 = p_err = (±Vn * Vm) - p
-    cm.getV(e, f.n);
-    cm.getV(e, f.m);
-    e.vop(if (dbl) cm.S.f64x2_mul else cm.S.f32x4_mul);
-    if (neg_p) e.vop(if (dbl) cm.S.f64x2_neg else cm.S.f32x4_neg);
-    e.tee(cm.l_q + 1);
-    if (dbl) {
-        e.vlane(cm.S.i64x2_extract_lane, 0);
-    } else {
-        e.vlane(cm.S.i32x4_extract_lane, 0);
-        e.op(W.i64_ext_u);
+    if (e.x.ixc_clear) {
+        e.op(W.@"else");
+        fmaExact(e, f, dbl);
     }
-    e.set(u);
-    cm.getV(e, f.n);
-    cm.getV(e, f.m);
-    e.get(cm.l_q + 1);
-    e.vop(if (dbl) cm.S.f64x2_neg else cm.S.f32x4_neg);
-    e.vop(if (dbl)
-        (if (neg_p) cm.S.f64x2_relaxed_nmadd else cm.S.f64x2_relaxed_madd)
-    else if (neg_p) cm.S.f32x4_relaxed_nmadd else cm.S.f32x4_relaxed_madd);
-    if (dbl) {
-        e.vlane(cm.S.i64x2_extract_lane, 0);
-    } else {
-        e.vlane(cm.S.i32x4_extract_lane, 0);
-        e.op(W.i64_ext_u);
-    }
-    e.set(u + 1);
-    const z_loc: u32 = if (neg_a) blk: {
-        e.get(ea);
-        e.k64(if (dbl) @as(u64, 1) << 63 else @as(u64, 1) << 31);
-        e.op(W.i64_xor);
-        e.set(u + 2);
-        break :blk u + 2;
-    } else ea;
-    inRangeOrZero(e, en, dbl);
-    inRangeOrZero(e, em, dbl);
-    e.op(W.i32_and);
-    fmaExactRange(e, u, dbl);
-    isZero(e, u, dbl);
-    isZero(e, en, dbl);
-    isZero(e, em, dbl);
-    e.op(W.i32_or);
-    e.op(W.i32_and);
-    e.op(W.i32_or);
-    e.op(W.i32_and);
-    fmaExactRange(e, z_loc, dbl);
-    isZero(e, z_loc, dbl);
-    e.op(W.i32_or);
-    e.op(W.i32_and);
-    isZero(e, u + 1, dbl);
-    e.op(W.i32_and);
-    e.open(W.@"if", W.void_t);
-    twoSum(e, dbl, u, z_loc, u + 3, u + 4, t3);
-    isZero(e, u + 4, dbl);
-    e.op(W.i64_ext_u);
-    e.set(t1);
-    e.close();
-    e.close();
-    e.close();
     e.close();
     e.get(t1);
     e.op(W.i32_wrap);
@@ -1898,6 +1816,103 @@ fn fmaFused(e: *Emit, f: Fast, at: At) void {
     fpSlow(e, f, at);
     e.close();
     e.close();
+}
+
+/// Push the i32 "FPCR (in l7) allows the fast path and FZ is clear".
+fn noRoundNoFz(e: *Emit, l7: u32) void {
+    e.get(l7);
+    e.k64(@as(u32, @bitCast(fpcr_fast_mask)) | c.FPCR_FZ);
+    e.op(W.i64_and);
+    e.op(W.i64_eqz);
+}
+
+/// fmaFused's path for a non-zero result with FPSR.IXC clear (t7: FPCR and
+/// FPSR): t1 = 1 if FPCR allows it and the result is exact (it then raises
+/// no flag, whatever FPSR holds). p = fl(±Vn * Vm) is exact if the fused
+/// ±Vn * Vm - p is zero and p is large enough that no error lies below the
+/// smallest denormal (biased exponent at least 60, single 30), or a zero
+/// from a zero factor; then ±Va + p is exact if Knuth's TwoSum leaves no
+/// error. An infinity or a NaN, also from an overflow on the way, leaves an
+/// error that is no zero. All in lane 0 of v128 locals, without a branch:
+/// module bytes matter here too (above).
+fn fmaExact(e: *Emit, f: Fast, dbl: bool) void {
+    const neg_a = (f.op & 2) != 0;
+    const neg_p = ((f.op >> 1) ^ (f.op & 1)) != 0;
+    const add: u32 = if (dbl) cm.S.f64x2_add else cm.S.f32x4_add;
+    const sub: u32 = if (dbl) cm.S.f64x2_sub else cm.S.f32x4_sub;
+    const neg: u32 = if (dbl) cm.S.f64x2_neg else cm.S.f32x4_neg;
+    const p = cm.l_q + 1;
+    const z = cm.l_q + 2;
+    const s = cm.l_q + 3;
+    const b = cm.l_q + 4;
+    e.cpu().priv.jit.fp_emit_exact = true;
+    // p, and the product's error
+    cm.getV(e, f.n);
+    cm.getV(e, f.m);
+    cm.getV(e, f.n);
+    cm.getV(e, f.m);
+    e.vop(if (dbl) cm.S.f64x2_mul else cm.S.f32x4_mul);
+    if (neg_p) e.vop(neg);
+    e.tee(p);
+    e.vop(neg);
+    e.vop(if (dbl)
+        (if (neg_p) cm.S.f64x2_relaxed_nmadd else cm.S.f64x2_relaxed_madd)
+    else if (neg_p) cm.S.f32x4_relaxed_nmadd else cm.S.f32x4_relaxed_madd);
+    // the sum's: (z - (s - b)) + (p - b), b = s - z
+    cm.getV(e, f.a);
+    if (neg_a) e.vop(neg);
+    e.tee(z);
+    e.get(z);
+    e.get(p);
+    e.vop(add);
+    e.tee(s);
+    e.get(s);
+    e.get(z);
+    e.vop(sub);
+    e.tee(b);
+    e.vop(sub);
+    e.vop(sub);
+    e.get(p);
+    e.get(b);
+    e.vop(sub);
+    e.vop(add);
+    e.vop(cm.S.v128_or);
+    lane0Shl1(e, dbl);
+    e.op(if (dbl) W.i64_eqz else W.i32_eqz);
+    // p large enough, or a zero factor
+    e.get(p);
+    lane0Shl1(e, dbl);
+    if (dbl) {
+        e.k64(60 << 53);
+        e.op(W.i64_ge_u);
+    } else {
+        e.k32(30 << 24);
+        e.op(W.i32_ge_u);
+    }
+    for ([_]u8{ f.n, f.m }) |r| {
+        cm.getV(e, r);
+        lane0Shl1(e, dbl);
+        e.op(if (dbl) W.i64_eqz else W.i32_eqz);
+        e.op(W.i32_or);
+    }
+    e.op(W.i32_and);
+    noRoundNoFz(e, cm.l_t + 7);
+    e.op(W.i32_and);
+    e.op(W.i64_ext_u);
+    e.set(cm.l_t + 1);
+}
+
+/// Lane 0 of the v128 on the stack as bits without the sign (shifted out).
+fn lane0Shl1(e: *Emit, dbl: bool) void {
+    if (dbl) {
+        e.vlane(cm.S.i64x2_extract_lane, 0);
+        e.k64(1);
+        e.op(W.i64_shl);
+    } else {
+        e.vlane(cm.S.i32x4_extract_lane, 0);
+        e.k32(1);
+        e.op(W.i32_shl);
+    }
 }
 
 /// fmaFused in a member behind an FP entry check (emit.zig `fpEntry`, level

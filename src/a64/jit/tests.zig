@@ -14,6 +14,7 @@ const c = @import("../common.zig");
 const kwemu = @import("../../emu/kwemu.zig");
 const jc = @import("../../emu/jitcore.zig");
 const mach = @import("../machine.zig");
+const opexec = @import("../opexec.zig");
 const tier = @import("../tier.zig");
 const Machine = mach.Machine;
 const Cpu = kwemu.Cpu;
@@ -3542,7 +3543,7 @@ test "a64 jit: scalar fused FMADD/FMSUB/FNMADD/FNMSUB with FPSR.IXC clear handle
             try t.expectEqual(ms[1].runRef(10), ms[0].run(10));
             for (cases) |x| {
                 if (!dbl and (@abs(x.n) > 1e30 or (@abs(x.n) < 1e-35 and x.n != 0))) continue;
-                const before_gen = if (kwemu.stats_on) ms[0].cpu.priv.stats.generic_ops else 0;
+                const calls = opexec.jit_fp_calls;
                 for (&ms) |*m| {
                     m.regs = .{};
                     m.regs.pc = 0x10000;
@@ -3552,12 +3553,196 @@ test "a64 jit: scalar fused FMADD/FMSUB/FNMADD/FNMSUB with FPSR.IXC clear handle
                 }
                 try t.expectEqual(ms[1].runRef(10), ms[0].run(10));
                 try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
-                if (jc.enabled and jc.simd_ok and jc.fma_ok and kwemu.stats_on and x.exact) {
-                    try t.expectEqual(before_gen, ms[0].cpu.priv.stats.generic_ops);
+                if (jc.enabled and jc.simd_ok and jc.fma_ok) {
+                    try t.expect(jitStats(&ms[0]).fp_emit_exact);
+                    try t.expectEqual(calls + @intFromBool(!x.exact), opexec.jit_fp_calls);
                 }
             }
         }
     }
+}
+
+test "a64 jit: fused FMADD with FPSR.IXC clear: a product error that rounds to zero is not exact" {
+    // (1 + ulp)^2 scaled: the product's last bit lies below the smallest denormal, so the fused error is a zero.
+    const d: f64 = 1 + std.math.floatEps(f64);
+    const s: f32 = 1 + std.math.floatEps(f32);
+    const cases = [_]struct { w: u32, n: u64, m: u64 }{
+        .{ .w = 0x1f42_0c20, .n = @bitCast(d * 0x1p-480), .m = @bitCast(d * 0x1p-495) }, // fmadd d0, d1, d2, d3
+        .{ .w = 0x1f02_0c20, .n = @as(u32, @bitCast(s * 0x1p-52)), .m = @as(u32, @bitCast(s * 0x1p-53)) }, // fmadd s0, s1, s2, s3
+    };
+    for (cases) |x| {
+        var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| m.code(0x10000, &.{ x.w, svc });
+        for (0..3) |_| {
+            for (&ms) |*m| {
+                m.regs = .{};
+                m.regs.pc = 0x10000;
+                m.regs.v[1] = x.n;
+                m.regs.v[2] = x.m;
+            }
+            try t.expectEqual(ms[1].runRef(10), ms[0].run(10));
+            try t.expectEqual(c.FPSR_IXC, ms[1].regs.fpsr);
+            try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+        }
+    }
+}
+
+test "a64 jit: fused FMADD has its path for FPSR.IXC clear only in modules compiled with IXC clear, in every format" {
+    if (!jc.enabled) return error.SkipZigTest;
+    const msr_fpcr: u32 = 0xd51b_4404; // msr fpcr, x4
+    const nop: u32 = 0xd503_201f;
+    for ([_]u32{ nop, msr_fpcr }) |first| {
+        // One block, then a region of two clusters (two functions in v2).
+        const one = [_]u32{ first, 0x1f42_0c20, svc }; // fmadd d0, d1, d2, d3
+        const two = [_]u32{ first, 0x1f42_0c20, 0xb400_0041, nop, 0x1f02_0c25, svc }; // ...; cbz x1, .+8; nop; fmadd s5, s1, s2, s3
+        for ([_][]const u32{ &one, &two }) |words| {
+            for ([_]u32{ 0, c.FPSR_CUMULATIVE & ~c.FPSR_IXC, c.FPSR_IXC, c.FPSR_CUMULATIVE }) |fpsr| {
+                var m = try Machine.init(t.allocator);
+                defer m.deinit();
+                if (!jc.simd_ok or !jc.fma_ok) return error.SkipZigTest;
+                m.code(0x10000, words);
+                const st = jitStats(&m);
+                st.threshold = 20; // the blocks of `two` are decoded before one compiles
+                const region = words.len == two.len;
+                for (0..40) |_| {
+                    m.regs = .{};
+                    m.regs.pc = 0x10000;
+                    m.regs.fpsr = fpsr;
+                    for (1..4) |i| m.regs.v[i] = @as(u64, @bitCast(@as(f64, 0.5)));
+                    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+                }
+                try t.expect(st.compiles != 0);
+                const e: *@import("emit.zig").Emit = @ptrCast(&m.cpu.priv.emit);
+                if (region) try t.expectEqual(st.caps & jc.cap_v2 != 0, e.v2);
+                try t.expectEqual(fpsr & c.FPSR_IXC == 0, st.fp_emit_exact);
+            }
+        }
+    }
+}
+
+test "a64 jit: a hot module with the FMADD path for FPSR.IXC clear is compiled again once without it when IXC is set" {
+    if (!jc.enabled) return error.SkipZigTest;
+    const loop = [_]u32{ 0x1f42_0c20, 0xf100_0400, 0x54ff_ffc1, svc }; // fmadd d0, d1, d2, d3; subs x0, x0, #1; b.ne
+    const msr = [_]u32{ 0xd51b_4404, 0x1f42_0c20, 0xf100_0400, 0x54ff_ffa1, svc }; // msr fpcr, x4; the same
+    const S = struct {
+        fn run(m: *Machine, fpcr: u32, fpsr: u32) !void {
+            m.regs.pc = 0x10000;
+            m.regs.x[0] = 1 << 40;
+            m.regs.x[4] = fpcr;
+            m.regs.fpcr = fpcr;
+            m.regs.fpsr = fpsr;
+            for (1..4) |i| m.regs.v[i] = @as(u64, @bitCast(@as(f64, 1.0)));
+            try t.expectEqual(@as(u32, mach.EV_BUDGET), m.run(1000));
+        }
+    };
+    // The level afterwards: raised, but not with an MSR, nor under FZ.
+    for ([_]struct { words: []const u32, fpcr: u32, level: u8 }{
+        .{ .words = &loop, .fpcr = 0, .level = 1 },
+        .{ .words = &msr, .fpcr = 0, .level = 0 },
+        .{ .words = &loop, .fpcr = c.FPCR_FZ, .level = 0 },
+        .{ .words = &msr, .fpcr = c.FPCR_FZ, .level = 0 },
+    }) |x| {
+        var m = try Machine.init(t.allocator);
+        defer m.deinit();
+        if (!jc.simd_ok or !jc.fma_ok) return error.SkipZigTest;
+        m.code(0x10000, x.words);
+        const st = jitStats(&m);
+        for (0..4 * jc.fp_sample_limit) |_| try S.run(&m, x.fpcr, 0);
+        try t.expectEqual(@as(u64, 1), st.compiles);
+        try t.expect(st.fp_emit_exact);
+        for (0..jc.fp_sample_limit) |_| {
+            try t.expectEqual(@as(u64, 1), st.compiles);
+            try S.run(&m, x.fpcr, c.FPSR_IXC);
+        }
+        for (0..4 * jc.fp_sample_limit) |i| {
+            try S.run(&m, x.fpcr, if (x.level == 0 and i % 2 == 1) 0 else c.FPSR_IXC);
+            try t.expectEqual(@as(u64, 2), st.compiles);
+        }
+        try t.expect(!st.fp_emit_exact);
+        try t.expectEqual(@as(?u8, x.level), fpLevelNow(&m));
+        try t.expectEqual(@as(u32, x.level), st.fp_raises);
+    }
+}
+
+/// An operand for `fused multiply-add fuzz`, F the format: random bits,
+/// small integers and powers of two (exact results), format ends, specials.
+fn fmaOperand(r: std.Random, comptime F: type) F {
+    const U = std.meta.Int(.unsigned, @bitSizeOf(F));
+    const mant = std.math.floatMantissaBits(F);
+    const emax = std.math.floatExponentMax(F);
+    const sign: F = if (r.boolean()) -1 else 1;
+    return switch (r.uintLessThan(u32, 8)) {
+        0 => @bitCast(r.int(U)),
+        1, 2 => sign * @as(F, @floatFromInt(r.uintLessThan(u32, 4096))) * 0.125,
+        3 => sign * std.math.ldexp(@as(F, @floatFromInt(1 + r.uintLessThan(u32, 64))), r.intRangeAtMost(i32, -emax - mant, emax - 6)),
+        4 => sign * (1 + @as(F, @floatFromInt(r.uintLessThan(u32, 8))) * std.math.floatEps(F)),
+        5 => sign * @as(F, @bitCast(r.int(U) >> (@bitSizeOf(F) - mant))), // subnormal
+        6 => sign * r.float(F),
+        else => ([_]F{ 0, -0.0, std.math.inf(F), -std.math.inf(F), std.math.nan(F), std.math.floatMax(F), std.math.floatMin(F), std.math.floatTrueMin(F), 1, -1, @bitCast(@as(U, 1) | @as(U, @bitCast(std.math.inf(F)))) })[r.uintLessThan(usize, 11)],
+    };
+}
+
+fn fmaCase(r: std.Random, comptime F: type, m: [2]*Machine) void {
+    const U = std.meta.Int(.unsigned, @bitSizeOf(F));
+    var x: [3]F = undefined;
+    for (&x) |*y| y.* = fmaOperand(r, F);
+    // Near or exact cancellation of the product by the addend.
+    if (r.uintLessThan(u32, 3) == 0) {
+        const p = x[0] * x[1];
+        x[2] = @bitCast(@as(U, @bitCast(if (r.boolean()) -p else p)) +% r.uintLessThan(U, 3) -% 1);
+    }
+    for (m) |k| for (0..3) |i| {
+        k.regs.v[1 + i] = @as(U, @bitCast(x[i]));
+    };
+    // What the scalar op must ignore or clear.
+    const junk = r.int(u64);
+    for (m) |k| for (0..4) |i| {
+        k.regs.v[i] = (k.regs.v[i] & std.math.maxInt(U)) | (@as(u128, junk) << 64) | (if (F == f32) @as(u128, junk & 0xffff_ffff) << 32 else 0);
+    };
+}
+
+test "a64 jit: fused multiply-add fuzz: FPCR and FPSR change between the compile and the run" {
+    const cases = 400; // per program; the fused ops' exact path, its guards and both its absences
+    var prng = std.Random.DefaultPrng.init(0x492);
+    const r = prng.random();
+    for ([_]u32{ 0x1f42_0c20, 0x1f02_0c20 }) |base| for (0..4) |op| for (0..6) |alias| for ([_]bool{ false, true }) |msr| for ([_]u32{ 0, c.FPSR_IXC }) |at_compile| {
+        // op: FMADD, FMSUB, FNMADD, FNMSUB; d0..d3 as Vd, or n = m, or n = a.
+        var w = base | (if (op & 1 != 0) @as(u32, 1 << 15) else 0) | (if (op & 2 != 0) @as(u32, 1 << 21) else 0);
+        switch (alias) {
+            0...3 => w |= @intCast(alias),
+            4 => w = (w & ~@as(u32, 31 << 16)) | 1 << 16,
+            else => w = (w & ~@as(u32, 31 << 10)) | 1 << 10,
+        }
+        var ms: [2]Machine = .{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        // msr fpcr, x4; msr fpsr, x5 (level 0 for good, the arm as compiled) or none (levels)
+        for (&ms) |*m| m.code(0x10000, if (msr) &.{ 0xd51b_4404, 0xd51b_4425, w, svc } else &.{ w, svc });
+        for (0..cases) |i| {
+            const env_cr: u32 = if (i == 0 or r.uintLessThan(u32, 3) != 0) 0 else @as(u32, r.uintLessThan(u32, 16)) << 22;
+            const env_sr: u32 = if (i == 0) at_compile else switch (r.uintLessThan(u32, 4)) {
+                0, 1 => 0,
+                2 => c.FPSR_IXC,
+                else => r.int(u32) & c.FPSR_CUMULATIVE,
+            };
+            for (&ms) |*m| {
+                m.regs = .{};
+                m.regs.pc = 0x10000;
+                m.regs.fpcr = if (msr) 0 else env_cr;
+                m.regs.fpsr = if (msr) at_compile else env_sr;
+                m.regs.x[4] = env_cr;
+                m.regs.x[5] = env_sr;
+            }
+            if (base >> 22 & 1 != 0) fmaCase(r, f64, .{ &ms[0], &ms[1] }) else fmaCase(r, f32, .{ &ms[0], &ms[1] });
+            const in = ms[0].regs;
+            try t.expectEqual(ms[1].runRef(10), ms[0].run(10));
+            if (!std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs))) {
+                std.debug.print("{x} fpcr {x} fpsr {x} v1 {x} v2 {x} v3 {x}: {x} fpsr {x}, reference {x} fpsr {x}\n", .{ w, env_cr, env_sr, in.v[1], in.v[2], in.v[3], ms[0].regs.v[w & 31], ms[0].regs.fpsr, ms[1].regs.v[w & 31], ms[1].regs.fpsr });
+                return error.TestUnexpectedResult;
+            }
+            if (jc.enabled and i == 0 and jc.simd_ok and jc.fma_ok) try t.expectEqual(at_compile == 0, jitStats(&ms[0]).fp_emit_exact);
+        }
+    };
 }
 
 test "a64 jit: scalar FADD, FSUB and FSQRT at FP level 1 hand back only what is not finite" {
