@@ -1104,7 +1104,8 @@ them. [base/README.md](base/README.md) describes the base system, and
 [distros/README.md](distros/README.md) the images and how to add a distro.
 
 [kernel/README.md](kernel/README.md) maps the kernel directory and its
-build steps. [AGENTS.md](AGENTS.md) and [.agents/](.agents/) hold the
+build steps. [AGENTS.md](AGENTS.md), [.agents/](.agents/) and
+[kernel/.agents/](kernel/.agents/) hold the
 contributor notes: the kernel, its devices and the guest image, invariants,
 workflows, which tests to run, and the [roadmap](.agents/status.md).
 
