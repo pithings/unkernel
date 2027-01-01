@@ -227,16 +227,33 @@ would return EINTR at the scheduler's whim. Tasks preempted in the kernel
 (`cond_resched()`) stay where they are (../.agents/status.md, SMP, open items).
 
 A fork child starts on its parent's CPU when the parent is all that CPU
-runs and no other active CPU the child may use is idle (`kw_fork_local=1`,
-the default, in `select_task_rq_fair()`; new threads, the children of a
-busy parent, and forks while another allowed CPU is idle take the idlest
-CPU; 2 keeps every child local, 0 is upstream's). A child the parent does
-not wait for has not run yet when an idle CPU's balance pulls it. Against
-`kw_fork_local=0` (2026-12-08, base shell, a 4-thread host,
-`../test/smp-scale.ts --scale 10`, one loop per CPU, medians of 5 alternating
-rounds, measured without the idle CPU check):
-fork+exec of `/bin/true` 506 to 423 ms on 2 CPUs and 745 to 608 on 4,
-subshell forks 946 to 789 and 1150 to 826.
+runs (`kw_fork_local=1`, the default, in `select_task_rq_fair()`; new
+threads and the children of a busy parent take the idlest CPU, 2 keeps
+every child local, 0 is upstream's). A child the parent does not wait for
+has not run yet when an idle CPU's balance pulls it. With 1, an exec also
+stays (`stay_exec_local()`) unless its CPU has another task to run.
+`sched_exec()` alone would name another CPU for nearly every child of a
+fork+exec loop: a parent that waits for its child is asleep but still
+counted in `rq->nr_running` (DELAY_DEQUEUE), and the child would pay for a
+move (a fresh stack, a host thread's wakeup) to leave a CPU it has to
+itself. Modes 0 and 2 leave exec to `sched_exec()`.
+
+Time with 1 against 0 (2027-01-01, base shell, Node, a 32-thread host,
+medians of 15 rounds that ran both):
+
+| Loops | 2 CPUs | 4 CPUs |
+| --- | --- | --- |
+| one of fork+exec of `/bin/true` | 1.04 | 1.01 |
+| `xargs -n1 /bin/true` (vfork) | 0.97 | 0.94 |
+| two of fork+exec | 0.97 | 0.92 |
+| four of fork+exec | | 0.83 |
+| one of subshell forks, `(:)` | 1.01 | 0.98 |
+| two of subshell forks | 0.96 | 0.90 |
+| four of subshell forks | | 0.83 |
+| `echo \| sed \| tr` | 1.00 | 1.04 |
+
+Sending the child to an idle CPU at fork instead makes two subshell loops
+on 4 CPUs 11% slower, and the pipeline on 2 CPUs 12% faster.
 
 ### `/proc/kwmove`
 
