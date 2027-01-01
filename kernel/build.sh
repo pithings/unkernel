@@ -127,7 +127,7 @@ use_real_host_tools
 
 # Kernel base: Linux v7.4 from kernel.org, fetched by exact commit (shallow).
 # arch/wasm is based on Joel Severin's linux-wasm (joelseverin/linux, branch
-# wasm-7.0); see .agents/kernel.md.
+# wasm-7.0); see kernel/.agents/kernel.md.
 LINUX_REPO="${LINUX_REPO:-https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git}"
 LINUX_BASE=87b69755cfd30f028f8f8822a7f1ea88036f7d88
 LLVM_REPO=https://github.com/llvm/llvm-project.git
@@ -263,7 +263,7 @@ kwemu_jit_flag() {
 }
 
 # kwemu_obj up|smp CONFIG: the kwemu library to link into that kernel (empty
-# for the stub). The SMP kernel's is built with atomics (kernel.md, SMP), into
+# for the stub). The SMP kernel's is built with atomics (kernel/.agents/kernel.md, SMP), into
 # its own prefix, as a stats library is, so kwemu/zig-out keeps the normal one. A
 # kernel whose CONFIG has no CONFIG_WASM_X86 gets one without the x86 front
 # end (-Dkwemu-x86=false), in a prefix of its own too.

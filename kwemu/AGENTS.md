@@ -6,7 +6,7 @@ repository's [AGENTS.md](../AGENTS.md) applies here too. `.agents/` has
 one file per area; in them and in `test/x64-audit.md` a path is relative
 to this directory (`a64/jit/emit.zig`, `test/a64-test.mjs`), and one
 outside it starts with `../` (`../js/core/jit.ts`,
-`../.agents/kernel.md`). The files of `.agents/` name each other relative
+`../kernel/.agents/kernel.md`). The files of `.agents/` name each other relative
 to it (`kwemu.md`, `a64/jit.md`).
 
 | File | Covers |
@@ -18,7 +18,7 @@ to it (`kwemu.md`, `a64/jit.md`).
 `a64/` and `x64/` are the front ends, `emu/` the core and the test
 harnesses, `cpu/` shared types and the softfloat, `libkwemu.zig` the
 library's root. `include/kw_emu.h` is the contract with the kernel: bump
-`KW_ABI_VERSION` on any layout or semantic change (../.agents/kernel.md).
+`KW_ABI_VERSION` on any layout or semantic change (../kernel/.agents/kernel.md).
 `test/` holds the test runners, the JIT's test host, the benchmark and the
 guest programs (`test/guest/`); what needs a built kernel is in `../test/`.
 

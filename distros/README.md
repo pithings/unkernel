@@ -5,7 +5,7 @@
 The distro images that the base (`unkernel.wasm`, [base/](../base/README.md))
 mounts under an overlay root, with their index `distros.json`. They are
 release assets that the SDK's `fetchDistro()` and the CLI download
-(.agents/js.md). Behaviour and invariants: `.agents/kernel/guest.md` (the
+(.agents/js.md). Behaviour and invariants: `kernel/.agents/kernel/guest.md` (the
 images) and `.agents/data-disk.md` (the overlay root on the data disk).
 
 ```sh

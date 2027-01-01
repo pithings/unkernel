@@ -1,22 +1,22 @@
 # Kernel tests
 
-Quick checks per change and the full matrix are in testing.md. To add a kernel check: a `CHECK(...)` in
-`base/src/test/kwtest.c`.
+Quick checks per change and the full matrix are in ../.agents/testing.md. To add a kernel check: a `CHECK(...)` in
+`../base/src/test/kwtest.c`.
 
-## kwtest (`base/src/test/kwtest.c`)
+## kwtest (`../base/src/test/kwtest.c`)
 
 `/usr/bin/kwtest` in local builds' bundle and in `base-test.cpio` (`--initrd
-base-test`), not in release bundles (guest.md). Run as `rdinit=/usr/bin/kwtest` on both builds (UP and
+base-test`), not in release bundles (kernel/guest.md). Run as `rdinit=/usr/bin/kwtest` on both builds (UP and
 SMP), with and without `--no-jit`; it powers off on success (`kwtest: 0
 failure(s)`) and halts (exit 1) on failure. `kwtest isa` runs only the ISA
 checks; `kwtest smp` (as `rdinit=/usr/bin/kwtest -- smp`) runs only
 `cpus:`, `uaccess:`, `kwfb:`, `smp:`, `clock smp:`, `cpuset fork:`, `lse smp:`, `excl smp:`, `move:` and `jit:`.
 `cpus:` (more than one CPU present, no `nosmp` or `maxcpus=`) sleeps until
 every present CPU is in the affinity mask: the kernel brings the other CPUs
-up only once CPU 0 idles or a second after init starts (smp.md), so as
+up only once CPU 0 idles or a second after init starts (kernel/smp.md), so as
 rdinit kwtest would otherwise run its first SMP checks on one CPU.
 
-Built by `base/build.sh` with `zig cc -target aarch64-linux-musl -mcpu=generic
+Built by `../base/build.sh` with `zig cc -target aarch64-linux-musl -mcpu=generic
 -static -O2 -s`. It needs kwemu's scalar FP and AdvSIMD arithmetic (Zig's
 libc malloc uses CNT), and no AdvSIMD FP. Device nodes come from devtmpfs
 when it is mounted, else they are made in `/tmp` (as `/init` it makes
@@ -68,7 +68,7 @@ What it covers beyond syscalls:
 - `hot loops (JIT)` and `FP hot loop (JIT)` run long enough to compile
   (self-looping blocks with page faults, a thread, a COW child, SIGALRM);
   the FP hash comes from a native build (`fphot()`).
-- `park:` park cycles through `/proc/kwpark` (UP and SMP; parking.md),
+- `park:` park cycles through `/proc/kwpark` (UP and SMP; kernel/parking.md),
   and the cgroup v2 freezer: two frozen children counting in a busy loop
   stay still across a cycle that completes and one that a stopped child
   makes fail, and so does a frozen vfork child across the second; a
@@ -98,7 +98,7 @@ What it covers beyond syscalls:
   on a page they may not access, and `getcpu` writes a word across two
   pages. `read()` of `/dev/mem` (the nofault accessors) must reach the last
   byte of RAM.
-- `config:` checks options (config.md); `input handlers` that no input
+- `config:` checks options (kernel/config.md); `input handlers` that no input
   handler besides evdev and sysrq is registered.
 - `smp:` (more than one CPU): three threads count to 900000 through atomic
   adds, a CAS loop and a pthread mutex, and must have run on two CPUs.
@@ -109,7 +109,7 @@ What it covers beyond syscalls:
 - `cpuset fork:` (more than one CPU): in a cgroup2 cpuset it makes
   (`/tmp/kwcg/kwtest`, +cpuset), after a sleep that leaves it held on its
   CPU, a fork child's `sched_getaffinity()` must have every online CPU
-  (smp.md, Moving tasks: `cpuset_fork()` must not take the parent's
+  (kernel/smp.md, Moving tasks: `cpuset_fork()` must not take the parent's
   `cpus_ptr`).
 - `lse smp:` (needs HWCAP_ATOMICS; on one CPU too, where preemption
   interleaves): one pinned thread per CPU (2 to 4) hammers shared counters
@@ -125,7 +125,7 @@ What it covers beyond syscalls:
   HWCAP_ATOMICS LDADDB/LDADDLH beside them; two threads pass 20000
   messages published by STLR of X, W, H and B and read by LDAR. The loops
   run compiled.
-- `move:` (more than one CPU; smp.md): 2 threads per CPU started on CPU 0
+- `move:` (more than one CPU; kernel/smp.md): 2 threads per CPU started on CPU 0
   and then allowed everywhere must sit evenly on every CPU at 1.2 s; the
   main thread moves itself round the CPUs 300 times in the middle of a
   register computation in FE_UPWARD with FE_DIVBYZERO raised and must match
@@ -136,10 +136,10 @@ What it covers beyond syscalls:
   their order; a reader on a busy CPU 0 woken from CPU 1 must leave CPU 0
   within 40 wakeups; of 5 children that exec beside the busy thread at
   least 4 start their new image elsewhere; `sched_setaffinity()` on processes
-  about to sleep in `pause()` must return (smp.md); 500 park cycles requested back to
+  about to sleep in `pause()` must return (kernel/smp.md); 500 park cycles requested back to
   back while 4 processes change the affinity of 4 sleeping ones must all end
-  (parking.md, SMP, Stoppers); `/proc/kwmove` shows moves and no lost drops.
-- `jit:` (more than one CPU; kwemu/.agents/kwemu.md, JIT on several CPUs): `hot()` and
+  (kernel/parking.md, SMP, Stoppers); `/proc/kwmove` shows moves and no lost drops.
+- `jit:` (more than one CPU; ../kwemu/.agents/kwemu.md, JIT on several CPUs): `hot()` and
   `fphot()` on every CPU at once while signal handlers change FPCR and FPSR
   (sigreturn must undo both); four threads increment their own byte and
   halfword of one cache line beside an atomic add and a CAS loop (no store
@@ -150,7 +150,7 @@ What it covers beyond syscalls:
   version once a new one is published, never run non-executable code, and
   never crash.
 
-## abitest (`base/src/test/abitest.c`)
+## abitest (`../base/src/test/abitest.c`)
 
 A freestanding arm64 ABI test (no libc, no exclusives, no TLS), so it runs
 before a libc does and is the only test that sees the registers exec leaves
@@ -172,11 +172,11 @@ CPUs.
 For the kernel's x86-64 tasks (kernel.md, x86-64 user ABI) base-test.cpio
 also has kwtest built for x86-64 (`kwtest.c` has x86 variants of its
 arch checks: CPUID and XCR0, x87 and MXCSR, the signal frame's YMM state,
-x86's regsets and core notes, the vDSO's versions and hash tables) and `base/src/test/abitest_x64.c`, a
+x86's regsets and core notes, the vDSO's versions and hash tables) and `../base/src/test/abitest_x64.c`, a
 freestanding x86-64 ABI test (stat and epoll_event layouts, uname, auxv
 and the vDSO, arch_prctl and %fs, MAP_32BIT, the vsyscall page, signal
 frames with and without SA_RESTORER, restarts, clone with CLONE_SETTLS,
-traps, the registers exec leaves), and `base/src/test/abitest32.c`, its
+traps, the registers exec leaves), and `../base/src/test/abitest32.c`, its
 i386 counterpart (int 0x80 and the vDSO's sysenter, TLS descriptors,
 legacy and RT signal frames, traps, the address ceiling), which
 abitest-x86_64 execs; each execs the other to check the registers a
@@ -191,11 +191,11 @@ kwtest, and abitest-x86_64 on 1 and 2 CPUs.
 
 - kwbench (`rdinit=/usr/bin/kwbench`, `--stats` for the JIT counters):
   rough guest speed.
-- `node test/wasi-node.ts`: the kernel with Node's `node:wasi` for every
+- `node ../test/wasi-node.ts`: the kernel with Node's `node:wasi` for every
   WASI import (`unkernel` imports from the script: JSPI switching, no
   block or net device, no JIT), a check of the WASI side against a
   third-party implementation.
-- Debian (`--distro debian`, guest.md) is the glibc check: boot it, and
+- Debian (`--distro debian`, kernel/guest.md) is the glibc check: boot it, and
   with a network run an `apt-get install`.
 
 ## Debugging
@@ -204,7 +204,7 @@ kwtest, and abitest-x86_64 on 1 and 2 CPUs.
   elsewhere) that `pr_info`s every `-ENOSYS` in `do_syscall` and every
   `do_user_trap` (traps.c). On the riscv64 guest, Ubuntu 24.04's boot, apt
   and python3 hit neither, systemd only `bpf` and `keyctl`; not yet rerun
-  on 26.10 arm64 (status.md).
+  on 26.10 arm64 (../.agents/status.md).
 - For a hang, the same kernel can print each user task's state and `x8`
   (the syscall it sleeps in) from `arch_cpu_idle` every 20 s. A busy host
   can be paused through the Node inspector (`kill -USR1`, then

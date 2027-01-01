@@ -82,7 +82,7 @@ is one feature with two HWCAPs, FPHP (bit 9) and ASIMDHP (bit 10), and its
 ID fields are ID_AA64PFR0_EL1.FP and .AdvSIMD (1 when enabled). While it
 is off FPCR.FZ16 is RES0 and every FP16 encoding ILLEGAL. kwemu implements
 it, but the kernel starts with it off until it is measured; `kw.isa=+fp16`
-turns it on (../.agents/kernel.md, arm64 user ABI).
+turns it on (../kernel/.agents/kernel.md, arm64 user ABI).
 
 The architecture has no SHA-512 without SHA-256, so `kw_set_isa` keeps
 SHA512 only with SHA2: `kw.isa=-sha2` turns both off, `kw.isa=-sha512`

@@ -72,7 +72,7 @@
 // the names differ; its scripts handle what else differs (paths, wget on
 // Alpine and curl on Debian, apk's or dpkg's database). Alpine's come from
 // main; an app with `community` enables community first (lazy in the image,
-// .agents/kernel/guest.md), once per guest.
+// kernel/.agents/kernel/guest.md), once per guest.
 // An app whose `needs` the page cannot meet (?display=0, ?net=0, ?sound=0, a
 // kernel without the Wayland desktop, a browser without Web Serial, fewer
 // CPUs than it needs, too little memory for Wine) is listed

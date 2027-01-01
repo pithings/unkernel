@@ -14,9 +14,9 @@ break. Longer topics are in `.agents/kernel/`:
 
 ## Tree and patch workflow
 
-`vendor/src/linux-wasm-kernel` is a git tree on branch `kw-arm64-user`:
+`../vendor/src/linux-wasm-kernel` is a git tree on branch `kw-arm64-user`:
 base `87b69755cfd` (Linux v7.4 from kernel.org) plus one commit per
-patch in `kernel/patches/linux/`, applied in the order of its `series`
+patch in `patches/linux/`, applied in the order of its `series`
 file. On a fresh clone build.sh (`prepare_kernel_tree`) creates the
 branch with `git am` on a shallow fetch (`git fetch --deepen=100` for
 more history; `LINUX_REPO` names where the base comes from); it warns
@@ -37,12 +37,12 @@ is Pooya Parsa's (set `user.name` and `user.email` in the kernel tree,
 so new commits are too).
 
 ```sh
-cd vendor/src/linux-wasm-kernel
+cd ../vendor/src/linux-wasm-kernel
 git commit -a          # a new patch, or `git commit --fixup X` and then
                        # GIT_SEQUENCE_EDITOR=: git -c rebase.updateRefs=false rebase -i --autosquash 87b69755cfd
-cd ../../..
-kernel/build.sh kernel
-kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and series
+cd ../../../kernel
+./build.sh kernel
+./build.sh patches  # tools/export-patches.sh: the patches and series
 ```
 
 - One patch per piece, in this order: generic changes (Joel's two, stock
@@ -92,12 +92,12 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
   renames its file. `export-patches.sh --check TREE BASE..HEAD DIR` exits
   1 when DIR is not the export.
 - To check that the series applies to a clean base:
-  `git -C vendor/src/linux-wasm-kernel worktree add /path/x 87b69755cfd && git -C /path/x am $(sed "s|^|$PWD/kernel/patches/linux/|" kernel/patches/linux/series)`,
-  built with `KSRC=/path/x KOUT=vendor/build/kernel-x kernel/build.sh kernel`.
+  `git -C ../vendor/src/linux-wasm-kernel worktree add /path/x 87b69755cfd && git -C /path/x am $(sed "s|^|$PWD/patches/linux/|" patches/linux/series)`,
+  built with `KSRC=/path/x KOUT=../vendor/build/kernel-x ./build.sh kernel`.
 - Kbuild runs the toolchain through
-  `kernel/tools/fake-llvm/llvm-wrapper.py` (`LLVM=` is the wrapper,
-  `REAL_LLVM=` the real tools; toolchain.md).
-- Config: config.md. The kernel builds without warnings; keep it that way.
+  `tools/fake-llvm/llvm-wrapper.py` (`LLVM=` is the wrapper,
+  `REAL_LLVM=` the real tools; ../.agents/toolchain.md).
+- Config: kernel/config.md. The kernel builds without warnings; keep it that way.
 
 ## Where things are in the kernel tree
 
@@ -122,9 +122,9 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
 | guest pc sampling (`kw_prof`, its rings and file names) | `arch/wasm/kernel/prof.c`, `asm/kwprof.h` |
 | devices | `drivers/tty/hvc/hvc_wasm.c`, `drivers/block/kwblk.c`, `drivers/net/kwnet.c`, `drivers/video/fbdev/kwfb.c`, `drivers/input/kwinput.c`, `sound/drivers/kwsnd.c`, `drivers/media/platform/kwcam.c`, `net/vmw_vsock/kwvsock.c`, `drivers/misc/kwshm.c`, `drivers/virtio/kwvirtio.c`, `drivers/tty/serial/kwserial.c`, `drivers/usb/host/kwusb.c`, `drivers/bluetooth/kwbt.c` |
 
-## The kwemu contract (`kwemu/include/kw_emu.h`)
+## The kwemu contract (`../kwemu/include/kw_emu.h`)
 
-`kwemu/include/kw_emu.h` is the source of truth; the kernel's copy is
+`../kwemu/include/kw_emu.h` is the source of truth; the kernel's copy is
 `arch/wasm/include/asm/kw_emu.h`. build.sh copies the header over it and
 warns if they differed, so a header change also needs a kernel commit and
 a patch re-export.
@@ -137,7 +137,7 @@ a patch re-export.
   persistent keys on the number (snapshots check the banner), so a bump
   needs no migration. The riscv64 guest's releases carry 8, so a number
   names a contract only together with the guest; the page build refuses a
-  release whose number is not this one (web.md, The page's kernel).
+  release whose number is not this one (../.agents/web.md, The page's kernel).
 - ISA extensions: `kw_cpu_init` enables every one kwemu implements; `tlb.c`
   then calls `kw_isa_init()` (cpu.c), which calls `kw_set_isa()` once with
   what `kw.isa=` leaves on (by default every feature but FP16, arm64 user
@@ -165,7 +165,7 @@ a patch re-export.
   980). `setup_arch()` takes every CPU's from memblock, and
   `kw_cpu_init()` gets the size: kwemu's caches of decoded and compiled
   code start with what `KW_CPU_SIZE` holds and take what is beyond it
-  when the guest needs it (kwemu/.agents/kwemu.md, Interpreter machinery, Cache size).
+  when the guest needs it (../kwemu/.agents/kwemu.md, Interpreter machinery, Cache size).
   `/proc/cpuinfo` has each CPU's current size (`kw cache`, from
   `cpu->cache_size`).
   **Lending the reserve** (`tlb.c`, `kw_cache_lend()`; `select CMA`):
@@ -188,7 +188,7 @@ a patch re-export.
   then stay as they are, and a request a second or more later tries
   again. kwemu keeps `Grow.due` across `kw_host_reset()`, so a snapshot
   taken between the take and the growth loses neither.
-  Pageblocks are 256 KiB on UP too for this (`kw_defconfig`; config.md).
+  Pageblocks are 256 KiB on UP too for this (`kw_defconfig`; kernel/config.md).
   Measured 2026-12-20 at 512 MiB with memory full of page cache and 127
   MiB of anonymous memory (`MemFree` 4 to 8 MiB, `CmaFree` 0), sqlite3.c
   on 1 CPU and a Lua build on 4, where every CPU grew: the work item ran
@@ -198,13 +198,13 @@ a patch re-export.
   CPU asked and stayed at 9 MiB, and the build finished.
   About 9 KiB of `KW_CPU_SIZE` is spare with the JIT, whose
   emission state (8 KiB, jitcore.zig `EmitArea`) lives there rather than
-  on the 16 KiB kernel stack (kwemu/.agents/kwemu.md, Numbers, Sizes). Zig checks its layouts against the header at compile
+  on the 16 KiB kernel stack (../kwemu/.agents/kwemu.md, Numbers, Sizes). Zig checks its layouts against the header at compile
   time through translate-c.
 - kwemu has no allocator and no globals: all state is in `struct kw_cpu`
   and `struct kw_regs`, which the kernel owns. The atomics build (SMP
   kernels) has two static words in kwemu's data section, shared by every
   CPU as they must be: `pair_lock` (128-bit STXP and CASP) and
-  `code_epoch` (IC IVAU on any CPU; kwemu/.agents/a64/tier.md, Coherence). A snapshot
+  `code_epoch` (IC IVAU on any CPU; ../kwemu/.agents/a64/tier.md, Coherence). A snapshot
   is taken with every CPU out of `kw_run()`, so `pair_lock` is free in it,
   and `code_epoch` only counts up (kernel/parking.md, SMP).
 - User page tables are read at `phys_base + pa` (Memory model), and kwemu
@@ -224,7 +224,7 @@ a patch re-export.
   call `flush_dcache_page`/`flush_dcache_folio` after them (file writes,
   `process_vm_writev`, a generic patch). On SMP the arm64 user loop calls
   `kw_x64_sync()` after `kw_run()` then (memory shared between an arm64
-  and an x86 task; kwemu/.agents/kwemu.md, x86 code and several CPUs). Not covered:
+  and an x86 task; ../kwemu/.agents/kwemu.md, x86 code and several CPUs). Not covered:
   futex ops and the host's writes (kwshm, device DMA) into x86 code.
 - `kw_clear_reservation` runs before every `kw_run()` in
   `user_mode_loop()` (traps.c), as ERET clears the exclusive monitor on
@@ -250,7 +250,7 @@ a patch re-export.
   `compile` as 0), and the kernel never calls them. Only a kwemu built with
   `-Dkwemu-jit=true` (build.sh's default; `KWEMU_JIT=0` leaves it out)
   imports them, and it then owns 4096 stub functions in the kernel's
-  exported `__indirect_function_table` (kwemu/.agents/kwemu.md; kwemu/.agents/a64/jit.md). A host
+  exported `__indirect_function_table` (../kwemu/.agents/kwemu.md; ../kwemu/.agents/a64/jit.md). A host
   that returns 0 from `kw_host_jit_caps` gets the interpreter only.
 
 ## Memory model
@@ -315,22 +315,22 @@ a patch re-export.
   promising export `ret_from_fork`. `__stack_pointer` and `current` are
   wasm globals, saved in locals across the switch (entry.S).
 - The UP kernel has one CPU and `ARCH_NO_PREEMPT`; the SMP kernel has one
-  such thread per CPU (smp.md).
+  such thread per CPU (kernel/smp.md).
 - **Suspending imports**: `unkernel.wasm_switch_to`,
   `unkernel.wasm_snapshot_point` (only for `snapshot({ commit })`, which
-  holds the kernel at its consistent point; parking.md) and the WASI
+  holds the kernel at its consistent point; kernel/parking.md) and the WASI
   `poll_oneoff`, `sched_yield` and `proc_exit`, and only when the host
   returns a promise. Every other import must return synchronously; in
   particular `wasm_driver_block_submit` is called by blk-mq in atomic
   context, and the console's zero-timeout `poll_oneoff` must not suspend.
 - `Kernel.stop()` and every exit unwind the kernel's stacks: each parked
   task's suspended import, and the next suspending import the running one
-  reaches, throws `STACK_DROPPED` (js/core/wasi.ts), which runs no kernel
+  reaches, throws `STACK_DROPPED` (../js/core/wasi.ts), which runs no kernel
   code. A stack parked on a never-settling promise instead is a
   garbage-collection root in V8, which kept the stopped kernel and its
   memory alive.
 - Keep task switching behind `wasm_switch_to`/`ret_from_fork`, so that wasm
-  stack switching can replace JSPI later (status.md).
+  stack switching can replace JSPI later (../.agents/status.md).
 
 ## Parking
 
@@ -343,8 +343,8 @@ Parking and snapshots work on both kernels. Details:
 
 ## Host interface
 
-The runtime is `js/core/kernel.ts` (`Kernel`) with `js/core/wasi.ts`, shared
-by Node and browsers (js.md). A host must provide every import, or
+The runtime is `../js/core/kernel.ts` (`Kernel`) with `../js/core/wasi.ts`, shared
+by Node and browsers (../.agents/js.md). A host must provide every import, or
 instantiation fails; a standalone WASI runtime cannot run the kernel. The
 SDK stubs the imports it lacks (a kernel newer than it), with a warning: a
 device's probe (`unkernel.wasm_driver_*_init`) answers -ENODEV, so the
@@ -370,14 +370,14 @@ kernel registers nothing for it; any other throws when called (a trap).
   GiB. Anything that may live in high RAM goes through a static buffer in
   the kernel image or the bounce buffer.
 
-**`unkernel`**: `wasm_switch_to`, `wasm_snapshot_point` (parking.md),
-`wasm_sync_begin` and `wasm_sync_end` (the sync IRQ's work item; devices.md),
+**`unkernel`**: `wasm_switch_to`, `wasm_snapshot_point` (kernel/parking.md),
+`wasm_sync_begin` and `wasm_sync_end` (the sync IRQ's work item; kernel/devices.md),
 `wasm_init_flag`, `wasm_cpu_count`, `wasm_cpu_start` (also from a
 restored snapshot's `__kw_resume()`, which the host answers with
 `kw_secondary_resume`) and `wasm_stack_drop` (SMP kernels only),
 `wasm_driver_console_size`, `wasm_dump_stacktrace`, the device imports (`wasm_driver_block_*`, `_net_*`, `_fb_*`, `_input_*`,
-`_sound_*`, `_camera_*`, `_vsock_*`, `_shm_*`, `_virtio_*`, `_serial_*`, `_bt_*`, `_usb_*`; devices.md) and kwemu's
-`kw_host_jit_caps`/`compile`/`free` (host `js/core/jit.ts`). **`env`**
+`_sound_*`, `_camera_*`, `_vsock_*`, `_shm_*`, `_virtio_*`, `_serial_*`, `_bt_*`, `_usb_*`; kernel/devices.md) and kwemu's
+`kw_host_jit_caps`/`compile`/`free` (host `../js/core/jit.ts`). **`env`**
 holds only `memory`, fixed size, chosen by the host.
 
 The host writes kernel memory only for `wasm_host_irqs` (and with a
@@ -385,7 +385,7 @@ profile the other CPUs' words, and `kw_prof`'s flags, period and ring
 tails), kwblk and kwnet data, kwinput events, kwsnd's captured PCM,
 kwcam's frames (and a compressed stream's chunks and `struct kwcam_chunk`), kwvsock packets, kwshm requests, kwserial's received bytes, kwbt's received packets, kwusb's IN data, isochronous packet results and completion records (during `wasm_driver_usb_reap`), the pages of shmem files exported to it, and WASI results (and all of it for a restored
 snapshot, before `kw_resume`). It does not write `boot_command_line` or the
-initrd bounds. `node test/wasi-node.ts` checks the WASI side against
+initrd bounds. `node ../test/wasi-node.ts` checks the WASI side against
 Node's `node:wasi`.
 
 ## IRQs and time
@@ -398,10 +398,10 @@ Node's `node:wasi`.
   (requests queued), snapshot = 8 (a park cycle that ends in
   `wasm_snapshot_point`; host `Kernel.snapshot()`), profile = 9 (a time
   sample, prof.c; the host's sampler sets it in every CPU's word, without
-  a notify: kwemu/.agents/kwemu.md, Measuring), virtio = 10 (kwvirtio: used buffers or a
+  a notify: ../kwemu/.agents/kwemu.md, Measuring), virtio = 10 (kwvirtio: used buffers or a
   config change; on SMP also another CPU's queue notifications for CPU 0),
   drop caches = 11 (set with snapshot: sync and drop the file caches
-  before it; parking.md), serial = 12 (kwserial: a port's events; on SMP
+  before it; kernel/parking.md), serial = 12 (kwserial: a port's events; on SMP
   also another CPU's output for CPU 0), usb = 13 (kwusb: completions or a
   port change; on SMP also another CPU's submits, cancels and resets for
   CPU 0), bt = 14 (kwbt: packets received,
@@ -412,7 +412,7 @@ Node's `node:wasi`.
   it again on CPU 0 (`wasm_irq_retrigger()`, irq.c), so a snapshot asked
   for while the kernel boots waits for kwparkd instead of being lost.
   SMP adds a word per CPU and IPI bits 24-27
-  (smp.md).
+  (kernel/smp.md).
 - The timer is a one-shot deadline, checked against the host monotonic
   clock.
 - Everything is checked when a slice ends, in `arch_cpu_idle`
@@ -434,7 +434,7 @@ Node's `node:wasi`.
   After idle and after a yield it sets the console bit itself when stdin is
   readable, for hosts that never write `wasm_host_irqs`.
 - Every slice end reads the monotonic clock (`clock_time_get`) before
-  `wasm_poll_irqs`. Worker mode's shared transport (js.md) drains its input
+  `wasm_poll_irqs`. Worker mode's shared transport (../.agents/js.md) drains its input
   rings in that import and sets the IRQ bits there, so the kernel takes
   them in the same slice end (in a guest busy loop the clock ran every 0.6
   ms p90 with the JIT, 1.3 ms without; 2026-11-14). Keep a clock read at
@@ -444,12 +444,12 @@ Node's `node:wasi`.
   runs and every Tiny SRCU `synchronize_srcu()` hangs: inotify `close()`,
   systemd).
 - A single long stay in the kernel (one big syscall) delays these checks
-  until it returns or calls `cond_resched()` (status.md; what SMP polls
-  besides: smp.md).
+  until it returns or calls `cond_resched()` (../.agents/status.md; what SMP polls
+  besides: kernel/smp.md).
 
 ## SMP
 
-A second build of the same tree (`kw_smp.config`, `kernel/build.sh smp`):
+A second build of the same tree (`kw_smp.config`, `./build.sh smp`):
 one module instance per CPU in its own host thread on one shared memory.
 **A task moves to another CPU only where its JSPI stack can be dropped**:
 a user task on its way to user mode, a kthread at a restart point. Device
@@ -528,7 +528,7 @@ MTE, PAC, BTI, GCS or POE.
   measured (kwemu runs half precision as interpreter calls, and glibc,
   BLAS, ML runtimes or JS engines may take FP16 paths from HWCAP_FPHP or
   HWCAP_ASIMDHP that would then run slower): `kw.isa=+fp16` turns it on
-  (`--append "kw.isa=+fp16"` with js/cli.ts). Off, `fphp` and `asimdhp`
+  (`--append "kw.isa=+fp16"` with ../js/cli.ts). Off, `fphp` and `asimdhp`
   are not listed, ID_AA64PFR0_EL1 reads 0x11, FPCR.FZ16 is RES0 and every
   FP16 instruction raises SIGILL.
 - Address space: user page tables keep the Sv48 format, and TASK_SIZE is
@@ -542,13 +542,13 @@ MTE, PAC, BTI, GCS or POE.
   `arch_setup_new_exec()` (process.c) lowers the top-down `mmap_base`
   until it is an odd multiple of 32 MiB below the stack top (160 MiB for
   a stack limit under 127 MiB, against Linux's 128 MiB), half the span
-  of kwemu's direct-mapped data TLB (kwemu/.agents/kwemu.md, Memory fast path), so the
+  of kwemu's direct-mapped data TLB (../kwemu/.agents/kwemu.md, Memory fast path), so the
   top 32 MiB of the stack and of the mmap area never share an entry; its
   `KW_DTLB_SPAN` must follow kwemu's `dtlb_n`. With randomisation, and in
   the bottom-up layout (an unlimited stack limit), Linux's choice stands.
 - New code: user space makes it visible with DC CVAU and IC IVAU (CTR_EL0
   has IDC = DIC = 0); there is no cache-flush syscall. IC IVAU on one CPU
-  is seen by every CPU (smp.md, MM).
+  is seen by every CPU (kernel/smp.md, MM).
 - The exclusive monitor belongs to the CPU, not the task, and every entry
   to user mode clears it (The kwemu contract), as ERET does on arm64 and
   qemu-user does.
@@ -559,13 +559,13 @@ MTE, PAC, BTI, GCS or POE.
   of 1, a stepped SVC reported at its exit); no hardware breakpoints or
   watchpoints. The kernel's writes into user code (POKETEXT,
   `/proc/PID/mem`) flush the page (`flush_icache_user_page`, tlb.c). No
-  modules or kallsyms, and swap only on zram (config.md).
+  modules or kallsyms, and swap only on zram (kernel/config.md).
   A wasm trap in the kernel ends the session.
 
 ## x86 user ABIs (`CONFIG_WASM_X86`)
 
 The same kernel runs x86-64 and i386 programs as their own tasks, on kwemu's x86
-front end (kwemu/x64, `kw_x64_run`; kwemu/.agents/x64.md). The kernel's user ABI headers
+front end (../kwemu/x64, `kw_x64_run`; ../kwemu/.agents/x64.md). The kernel's user ABI headers
 stay arm64's; what x86-64 lays out or numbers differently is in
 `asm/x86.h` and handled at the syscall boundary.
 
@@ -641,7 +641,7 @@ stay arm64's; what x86-64 lays out or numbers differently is in
 
 ## Two builds: wasm64 and lowered
 
-`vmlinux` uses memory64 and table64. `kernel/build.sh lower` runs it
+`vmlinux` uses memory64 and table64. `./build.sh lower` runs it
 through Binaryen (`wasm-opt -g --strip-dwarf --memory64-lowering --table64-lowering
 -O2`, about 3 s) to make `vmlinux32.wasm`. Pointers stay i64 in the code
 and at the JS boundary, so imports, exports and JSPI are unchanged; only memory
@@ -661,28 +661,28 @@ smaller and Debian shell commands (perl, awk, sort, gzip, xz, tar) about
 3.5% faster in Node (2026-11-24, medians of 4 interleaved boots; `-O3`
 was no faster). The bundle, the page, the CLI's
 default and `createKernel()` use it; `vmlinux` stays the build input and
-the reference (`--kernel vendor/build/kernel/vmlinux`). `lower` is
-required: `wasm-opt` is `$WASM_OPT`, then `vendor/toolchain/binaryen`
+the reference (`--kernel ../vendor/build/kernel/vmlinux`). `lower` is
+required: `wasm-opt` is `$WASM_OPT`, then `../vendor/toolchain/binaryen`
 (build.sh fetches Binaryen 134.a there), then `PATH`, and must be version
 134+ (earlier versions drop `atomic.fence` under `-O2`) with
 `--table64-lowering`.
 
 ## Two kernels: UP and SMP
 
-One tree, two configs, two output directories: `kernel/build.sh kernel`
-builds the UP kernel into `vendor/build/kernel` (`KOUT`), `smp` the SMP
-kernel into `vendor/build/kernel-smp` (`KOUT_SMP`) with kwemu built with
-atomics in `vendor/build/kwemu-smp` (`KWEMU_SMP=` takes a prebuilt one);
+One tree, two configs, two output directories: `./build.sh kernel`
+builds the UP kernel into `../vendor/build/kernel` (`KOUT`), `smp` the SMP
+kernel into `../vendor/build/kernel-smp` (`KOUT_SMP`) with kwemu built with
+atomics in `../vendor/build/kwemu-smp` (`KWEMU_SMP=` takes a prebuilt one);
 each is lowered, and `all` builds both (`KW_SMP=0`: UP only). `kernel` is
 the quick loop and never builds SMP.
 
-- **The bundle** (`kernel/tools/bundle.mjs`, `kernel/build.sh base`:
-  `vendor/build/bundle/unkernel.wasm`): `vmlinux32.wasm` with
+- **The bundle** (`tools/bundle.mjs`, `./build.sh base`:
+  `../vendor/build/bundle/unkernel.wasm`): `vmlinux32.wasm` with
   `base.cpio` (uncompressed: `--no-gzip` in `bundle_base`), its command
   line and the data disk template in custom sections (`unkernel.initrd`,
   `unkernel.cmdline`, `unkernel.datadisk`), and `unkernel.kernel.smp.kwpatch`, a patch from the
   UP kernel to the SMP one (`tools/kwdiff.mjs`, 2.0 MiB) that the runtime
-  applies when asked for more than one CPU (js.md, CPU threads). There is
+  applies when asked for more than one CPU (../.agents/js.md, CPU threads). There is
   no wasm64 bundle. bundle.mjs refuses two kernels that are not the UP and
   SMP builds of one tree: their banners must differ only in `SMP`, kwemu's
   `kw_abi_version()` must return the same constant, only the SMP one may
@@ -693,15 +693,15 @@ the quick loop and never builds SMP.
   change `kernel` gives a bundle without the patch until `smp` runs.
   `KW_SMP=1` (and `all`) makes a missing or mismatched SMP kernel an error;
   `KW_SMP=0` leaves it out. The patch takes about 15 s to make, so it is
-  cached in `vendor/build/kernel-smp/up.kwpatch` while both kernels stay
-  the same. The bundle is copied to `web/kernel/` for `pnpm dev`.
+  cached in `../vendor/build/kernel-smp/up.kwpatch` while both kernels stay
+  the same. The bundle is copied to `../web/kernel/` for `pnpm dev`.
 - **Build stamps.** Kernels are reproducible: the same tree, kwemu sources
   and toolchain give the same bytes, and so the same patch (checked
   2026-11-17). `kernel_stamps` exports `KBUILD_BUILD_USER` and `_HOST`
   (`unkernel`), `_VERSION` (the build id: 12 hex digits of a hash of the
   kernel tree's HEAD tree, its uncommitted and untracked changes, the
-  repository's `kwemu` (without its tests and docs), `kernel/patches/llvm` and
-  `kernel/tools/fake-llvm`, the zig version and the JIT and stats options)
+  repository's `../kwemu` (without its tests and docs), `patches/llvm` and
+  `tools/fake-llvm`, the zig version and the JIT and stats options)
   and `_TIMESTAMP` (the newest author date on the tree, which a fresh `git
   am` reproduces), unless the environment sets them. The banner reads
   `Linux version 7.4.0+ (unkernel@unkernel) (clang ..., LLD ...) #<id>
@@ -710,10 +710,10 @@ the quick loop and never builds SMP.
   clang or wasm-ld changes it through the compiler line. Libraries given as
   `KWEMU=` or `KWEMU_SMP=` count as built from the checkout's sources.
 - **Overrides**: `KSRC` (the tree), `KOUT`, `KOUT_SMP`, and `KW_BUILD` (the
-  output root, default `vendor/build`: kernels, kwemu-smp and kwemu-stats,
+  output root, default `../vendor/build`: kernels, kwemu-smp and kwemu-stats,
   initramfs, the data disk template, bundle, distro images; the toolchain's
-  `vendor/build/lld22` stays; `KW_BASE_OUT` and `KW_DISTRO_OUT` move the base and the distro images, distros/README.md).
-  The CLI, `pnpm build` and the tests read `vendor/build`, so pass them
+  `../vendor/build/lld22` stays; `KW_BASE_OUT` and `KW_DISTRO_OUT` move the base and the distro images, ../distros/README.md).
+  The CLI, `pnpm build` and the tests read `../vendor/build`, so pass them
   paths (`--kernel`, `--distro`, `UNKERNEL_TEST_KERNEL`,
   `UNKERNEL_TEST_DISTRO_DIR`). `KWEMU=path` takes a prebuilt
   kwemu as is, `KWEMU=none` links a stub. The header of `build.sh` lists
@@ -722,5 +722,5 @@ the quick loop and never builds SMP.
 ## Kernel tests
 
 kwtest (`rdinit=/usr/bin/kwtest`), abitest (`rdinit=/usr/bin/abitest`),
-kwbench and `node test/wasi-node.ts`, and how to debug a userland that
+kwbench and `node ../test/wasi-node.ts`, and how to debug a userland that
 fails: [kernel/tests.md](kernel/tests.md).

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Docker: runs the hello-world image. Debian only: the image's docker shim
-// (/usr/local/bin/docker, .agents/kernel/guest.md, Docker) installs
+// (/usr/local/bin/docker, kernel/.agents/kernel/guest.md, Docker) installs
 // docker.io, docker-cli and crun on its first call (about 45 MB, through
 // sudo), writes a daemon.json that fits the kernel and starts dockerd, so
 // this demo only runs docker. The window stays open for more docker commands.

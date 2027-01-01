@@ -77,7 +77,7 @@ const kernelHasVsock = kernelImports.some((i) => i.name === "wasm_driver_vsock_i
 const kernelHasShm = kernelImports.some((i) => i.name === "wasm_driver_shm_init");
 /** Was kwemu built with its JIT tier (kw_host_jit_*)? kernel/build.sh builds it unless KWEMU_JIT=0 (kwemu/.agents/a64/jit.md). */
 const kernelHasJit = kernelImports.some((i) => i.name === "kw_host_jit_caps");
-/** Does the bundle carry the SMP kernel (its patch; kernel.md, Two kernels)? */
+/** Does the bundle carry the SMP kernel (its patch; kernel/.agents/kernel.md, Two kernels)? */
 const hasSmpPatch = WebAssembly.Module.customSections(kernelModule, "unkernel.kernel.smp.kwpatch").length > 0;
 /** The capture tests' guest programs (base/src/test/kwrec.c, kwcap.c), or a reason to skip them: a release bundle (KW_RELEASE=1, the release's package test) has them only in base-test.cpio. */
 const bundleInitrd = Buffer.from(bundledBoot(kernelModule).initrd ?? []);
@@ -1329,7 +1329,7 @@ console.log(r.stdout + r.stderr);
 	});
 
 	// lz4 decompresses a cluster into its output pages as one buffer, which erofs maps with vm_map_ram(); the flat
-	// vmalloc (kernel.md, Memory model) cannot map scattered pages, so erofs bounces them through a contiguous buffer.
+	// vmalloc (kernel/.agents/kernel.md, Memory model) cannot map scattered pages, so erofs bounces them through a contiguous buffer.
 	test("erofs: lz4 and lz4hc images, also with big physical clusters, read back what mkfs.erofs packed",
 		{ skip: !existsSync(mkfsErofs) && `no ${mkfsErofs} (distros/tools/erofs-utils.sh)` }, async (t) => {
 		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-api-erofs-"));

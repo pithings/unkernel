@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Kubernetes: k3s in the guest, as a single-node cluster or as a node that
 // joins someone else's (Debian; the SMP kernel, so 2 or more CPUs:
-// .agents/kernel/config.md has the options a node needs, and k3s does not
+// kernel/.agents/kernel/config.md has the options a node needs, and k3s does not
 // start without the cpuset controller, which only that kernel has).
 //
 // k8s.sh is the app: a menu that asks "Run a node" or "Join a cluster".

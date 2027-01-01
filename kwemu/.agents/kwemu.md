@@ -58,7 +58,7 @@ block is shaped is the ISA's (a64/tier.md).
   equal modulo 16384 evict each other on every access (Numbers, Variance
   between runs). With guest ASLR off the kernel keeps the top of a
   process's stack and of its mmap area an odd multiple of half that span
-  apart (../.agents/kernel.md, arm64 user ABI, Address space): a change of `dtlb_n`
+  apart (../kernel/.agents/kernel.md, arm64 user ABI, Address space): a change of `dtlb_n`
   changes its `KW_DTLB_SPAN`.
 - **Ops.** The op arena is an array of 16-byte slots (`kwemu.Slot`) the
   ISA views as its own op type (`Cpu.opArena`). One guest instruction is
@@ -107,7 +107,7 @@ block is shaped is the ISA's (a64/tier.md).
   generations and ends the block, so self-modifying code takes effect at
   the next instruction. Code changed by another CPU:
   a64/tier.md, Coherence.
-- **Several CPUs** (an SMP kernel, ../.agents/kernel/smp.md): each CPU has its own
+- **Several CPUs** (an SMP kernel, ../kernel/.agents/kernel/smp.md): each CPU has its own
   `struct kw_cpu` on one shared memory, and code tracking is per kw_cpu.
   Built with `-Dkwemu-atomics` (`core.smp`), exclusives and LSE are wasm
   atomics (a load-exclusive's value is what the store-exclusive
@@ -125,7 +125,7 @@ block is shaped is the ISA's (a64/tier.md).
   towards the compile threshold (`loopDone`): under a stream of IPIs a hot
   loop otherwise never got compiled.
 - **Cache size.** The kernel chooses the size of `struct kw_cpu`
-  (`kw_cpu_init`; ../.agents/kernel.md, `kw.cache=`), from 9 MiB, which the caches
+  (`kw_cpu_init`; ../kernel/.agents/kernel.md, `kw.cache=`), from 9 MiB, which the caches
   start with and everything in this file describes unless it says
   otherwise, to 24 MiB, the kernel's default.
   The arrays that grow lie after the fixed part of `Cpu`, at offsets
@@ -172,7 +172,7 @@ block is shaped is the ISA's (a64/tier.md).
   kernel lends the rest to the guest as a CMA area and sets
   `Cpu.cache_hold`: `compile` then sets `cache_ask` instead of growing,
   every time it is due, until the kernel has taken the area back and
-  cleared `cache_hold` (kw_emu.h, "Lending the reserve"; ../.agents/kernel.md).
+  cleared `cache_hold` (kw_emu.h, "Lending the reserve"; ../kernel/.agents/kernel.md).
   The host commits memory for the rest only as the guest or the grown
   caches write it. A reserved size whose ring is no
   larger than `KW_CPU_SIZE`'s (10 and 11 MiB) is used in full from the
@@ -245,7 +245,7 @@ block is shaped is the ISA's (a64/tier.md).
 - **Kernel writes into x86 code**. The kernel's writes into user memory
   (copy_to_user, clear_user, put_user, page-cache and process_vm_writev
   writes through flush_dcache_page/folio) call kw_x64_code_written while an
-  mm that ran x86 code exists (../.agents/kernel.md, kwemu contract): it drops the
+  mm that ran x86 code exists (../kernel/.agents/kernel.md, kwemu contract): it drops the
   calling CPU's marks of the written chunks, as a store would, and moves
   the code epoch if another CPU published the page. A64 code still needs
   IC IVAU after such a write, as on arm64.
@@ -524,7 +524,7 @@ The A64 tests that check these: a64/tier.md and a64/jit.md, Tests.
 
 ### JIT on several CPUs
 
-An SMP kernel (../.agents/kernel/smp.md) runs one instance of the module per CPU, in
+An SMP kernel (../kernel/.agents/kernel/smp.md) runs one instance of the module per CPU, in
 its own thread, on one shared memory. The JIT is per CPU:
 
 - **Per-CPU code.** Each CPU has its own `struct kw_cpu` (block cache,
@@ -572,7 +572,7 @@ its own thread, on one shared memory. The JIT is per CPU:
   flusher's read of `jit_busy` and its IPI; IPIs that are not TLB flushes;
   reschedule IPIs; frees (`table.set`, a few µs, outside the window). The
   20 ms yield to the host is skipped by flushes the same way
-  (../.agents/kernel/smp.md, MM).
+  (../kernel/.agents/kernel/smp.md, MM).
 - **Flushes** retire generations on each CPU, as on one CPU; a flushed CPU
   revalidates each block before running it again, and a block rewritten or
   moved is decoded again and its code freed. Code another CPU's guest
@@ -690,7 +690,7 @@ at 5, and single rounds from -29% to +26%, so a row that moves 1-2% is
 not resolved. Most of that spread is guest address randomisation
 (Numbers, Variance between runs), and those figures are from boots with
 it on: with `randomize_va_space` 0, the base's default
-(../.agents/kernel/guest.md), the hand-back counts of a row are the same in every
+(../kernel/.agents/kernel/guest.md), the hand-back counts of a row are the same in every
 run, which makes smaller effects measurable. A fixed layout may also sit
 in the slow mode in every run, so look at the hand-back and stop
 counters of both sides, and confirm a result with randomisation on

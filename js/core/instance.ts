@@ -208,7 +208,7 @@ export interface CreateKernelOptions extends GxOptions {
 	 */
 	codeCacheMiB?: number;
 	/**
-	 * CPUs to give an SMP kernel (a kernel built with CONFIG_SMP; kernel.md,
+	 * CPUs to give an SMP kernel (a kernel built with CONFIG_SMP; kernel/.agents/kernel.md,
 	 * SMP): each runs in its own thread on a shared memory, so it needs a
 	 * platform that starts CPU threads (Platform.spawnCpu: Node, and browsers
 	 * where the kernel runs in a worker of a cross-origin isolated page, as

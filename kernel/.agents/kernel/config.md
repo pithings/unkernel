@@ -4,7 +4,7 @@
 
 - `arch/wasm/configs/kw_defconfig` is a hand-written list of explicit
   choices, and the last patch of the UP series. Never replace it with
-  `savedefconfig` output. `kw_smp.config` adds the SMP options (smp.md).
+  `savedefconfig` output. `kw_smp.config` adds the SMP options (kernel/smp.md).
 - build.sh reruns `make kw_defconfig` (plus `kw_smp.config` for SMP)
   whenever a fragment is newer than `$KOUT/.config`, which overwrites any
   menuconfig change, and then checks that every option the fragments set is
@@ -23,7 +23,7 @@
   USERFAULTFD, IP_MULTICAST, the socket DIAGs (`ss` for unix, packet,
   netlink), BLK_DEV_LOOP with MIN_COUNT=0 (loops on demand through
   `/dev/loop-control`), TUN, MAGIC_SYSRQ with its passive handler
-  (devices.md, kwinput). Together about 200 KB lowered (70 KB gzip) and
+  (kernel/devices.md, kwinput). Together about 200 KB lowered (70 KB gzip) and
   25 KiB of RAM (2026-11-14).
 - FUSE_FS for sshfs, rclone and AppImage (+129 KB raw, +48 KB gzip, 20 KiB
   RAM, 2026-11-14).
@@ -51,9 +51,9 @@
   Wasm page to the minimum of `env.memory` (170 to 171), and 120-180 KiB
   of RAM after boot at 512 MiB to 2 GiB (2026-11-28, LLVM 22.1.8 and
   Binaryen 133).
-- OVERLAY_FS without optional features (data-disk.md; +116 KiB, 43 KiB
-  gzip), the devices (devices.md), 9p (devices.md).
-- kwvirtio with DRM, DRM_VIRTIO_GPU and DRM_VIRTIO_GPU_KMS (devices.md),
+- OVERLAY_FS without optional features (../.agents/data-disk.md; +116 KiB, 43 KiB
+  gzip), the devices (kernel/devices.md), 9p (kernel/devices.md).
+- kwvirtio with DRM, DRM_VIRTIO_GPU and DRM_VIRTIO_GPU_KMS (kernel/devices.md),
   without fbdev emulation, the panic screen or any other virtio transport
   or driver: +660 KB lowered (7,876,477 to 8,536,718 bytes), +217 KB gzip
   (2,574,915 to 2,791,683), +689 KB wasm64 (2026-11-21). Most of it is
@@ -112,7 +112,7 @@
   minimum of `env.memory` and the imports are unchanged, the boot
   `Memory:` line at 2 GiB 4 KiB less on UP and the same on SMP
   (2026-12-08, LLVM 22.1.8 and Binaryen 133).
-- kwcam (devices.md): MEDIA_SUPPORT, MEDIA_SUPPORT_FILTER with every
+- kwcam (kernel/devices.md): MEDIA_SUPPORT, MEDIA_SUPPORT_FILTER with every
   media category off and MEDIA_SUBDRV_AUTOSELECT off, VIDEO_KWCAM (which
   selects VIDEO_DEV and VIDEOBUF2_DMA_CONTIG): the V4L2 core, videobuf2 and
   the driver, no media controller, I2C or other media driver. +241,030
@@ -126,15 +126,15 @@
   no option (the V4L2 control core is VIDEO_DEV's): +2,364 bytes lowered
   (9,015,334 to 9,017,698), +1,059 gzip -n -9, no new import
   (2026-11-29).
-- kwbt (devices.md): BT with its defaults BT_BREDR, BT_LE and
+- kwbt (kernel/devices.md): BT with its defaults BT_BREDR, BT_LE and
   BT_LE_L2CAP_ECRED, and BT_KWBT; BT selects CRYPTO with ECDH (KPP, ECC)
   and the AES library for SMP, which turn the crypto API on (it was off).
   +588,695 bytes lowered (9,058,407 to 9,647,102), +193,396 gzip -n -9
   (3,003,492 to 3,196,888), 40 KiB less RAM available at boot at 512 MiB,
   eight new imports (`wasm_driver_bt_*`) (2026-11-29, clang 22.1.8).
   BT_BREDR off would save 14,008 bytes lowered (3,678 gzip). RFCOMM, BNEP,
-  HIDP, UHID, RFKILL and the AF_ALG user APIs are off (devices.md, kwbt).
-- kwusb (devices.md): USB_SUPPORT, USB (usbcore with usbfs, the hub
+  HIDP, UHID, RFKILL and the AF_ALG user APIs are off (kernel/devices.md, kwbt).
+- kwusb (kernel/devices.md): USB_SUPPORT, USB (usbcore with usbfs, the hub
   driver; it selects NLS for string descriptors and GENERIC_ALLOCATOR),
   USB_KWUSB_HCD, USB_SERIAL with FTDI_SIO, CP210X, CH341 and PL2303; the
   menus USB_NET_DRIVERS and SND_USB off. +281,826 bytes lowered (9,058,407
@@ -197,7 +197,7 @@
   RAM, no imports (2026-11-30, LLVM 22.1.8 and Binaryen 133); ZRAM with
   the lzo and zstd backends as well was +526 KB (+131 KB gzip). Compiled
   in and unused it
-  changes nothing measurable (test/profile.ts on Alpine, 1 CPU, 5 runs:
+  changes nothing measurable (../test/profile.ts on Alpine, 1 CPU, 5 runs:
   score 753, 764, 771 without against 769, 770 with; i7-10700K, Node
   24.22). In the guest (Debian, 512 MiB): 64 MiB of /usr/lib written to
   and read from `/dev/zram0` with O_DIRECT in 122 and 31 ms with lz4
@@ -237,7 +237,7 @@
   10,974,410), +2,035 gzip; the bundle 2,296 bytes. MemTotal with
   `kw.cache=9` is 24 kB lower than before on UP at 512 MiB (2026-12-20,
   LLVM 22.1.8 and Binaryen 133).
-- percpu-km's SMP chunks (smp.md), in the SMP kernel only:
+- percpu-km's SMP chunks (kernel/smp.md), in the SMP kernel only:
   MEMORY_ISOLATION, which the km-on-SMP patch
   selects for `NEED_PER_CPU_KM` with SMP, VMALLOC_FLAT and COMPACTION,
   CONTIG_ALLOC, which follows (`alloc_contig_pages()`), and
@@ -260,12 +260,12 @@
   22.1.8). A chunk taken this way costs a scan for a range, which holds
   the zone lock with interrupts off, a drain of every CPU's page lists
   and the migration of the range's pages, outside `pcpu_alloc_mutex`. In
-  a debug build of this code (2026-12-04, smp.md's load at 4 to 16 CPUs,
+  a debug build of this code (2026-12-04, kernel/smp.md's load at 4 to 16 CPUs,
   5 runs) the spare chunk was ready 0.8 to 1.8 ms on average after an
   allocation took the last free one, and 54 ms at most; a scan that found
   no range in the whole zone took under 1 ms. The spare chunk is held
   from boot: 256 KiB, 512 KiB and 1 MiB at 4, 8 and 16 CPUs. With 4 MiB
-  blocks and the same code (2026-12-07, smp.md's load, 3 runs each), the
+  blocks and the same code (2026-12-07, kernel/smp.md's load, 3 runs each), the
   runs with files stopped at 205 to 278 pods at 4, 8 and 16 CPUs, and the
   raw disk made 1500 at 4 and 8 CPUs and 1078 and 1179 at 16 (the third
   run lost fork). Both sizes ended with as much memory in Unmovable

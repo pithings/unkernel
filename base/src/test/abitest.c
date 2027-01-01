@@ -20,7 +20,7 @@
  * child's x0 = 0 and wait4's status, and clone(CLONE_SETTLS) setting the
  * thread's TPIDR_EL0 with CLONE_CHILD_CLEARTID.
  *
- * Build and run (kernel.md, Kernel tests):
+ * Build and run (kernel/.agents/kernel.md, Kernel tests):
  *   zig cc -target aarch64-linux-none -nostdlib -ffreestanding -static -O2 \
  *     -fno-stack-protector -o abitest base/src/test/abitest.c
  *   (as usr/bin/abitest in an initramfs, base/tools/mkcpio.py)

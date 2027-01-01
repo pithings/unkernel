@@ -156,7 +156,7 @@ export interface KernelSnapshot {
  * fallen behind its wall clock over the wait (it may stop while a device
  * sleeps), the guest's monotonic clock is advanced by the difference, so
  * its wall clock stays right. A restore instead continues the monotonic
- * clock from the saved value and steps the wall clock (kernel/parking.md).
+ * clock from the saved value and steps the wall clock (kernel/.agents/kernel/parking.md).
  */
 export interface SnapshotOptions {
 	/** Stop the kernel right after the copy (no task runs after it). */
@@ -260,7 +260,7 @@ export function snapshotDeviceMismatch(saved: DeviceSnapshots, present: Record<D
 
 /**
  * Why a machine with `cpus` CPUs cannot resume `saved`, or null if it can:
- * a task stays on the CPU it ran on (kernel/smp.md), so a restore needs
+ * a task stays on the CPU it ran on (kernel/.agents/kernel/smp.md), so a restore needs
  * every CPU the snapshot had, and no more (an SMP kernel never starts CPUs
  * after its boot). Both counts are taken at most MAX_CPUS, as the kernel
  * runs on.

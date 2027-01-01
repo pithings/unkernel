@@ -3,8 +3,8 @@
 The data disk, the overlay root on it, safe mode, image updates and
 cut-off apk runs: what they do and what a change must preserve. The base
 initramfs (`base/`) implements them. The template is built by
-`kernel/build.sh datadisk` (kernel/guest.md), the block device is kwblk
-(kernel/devices.md), the host side `js/core/block.ts` (js.md, Disks).
+`kernel/build.sh datadisk` (kernel/.agents/kernel/guest.md), the block device is kwblk
+(kernel/.agents/kernel/devices.md), the host side `js/core/block.ts` (js.md, Disks).
 
 The template, `vendor/build/disk/kwdata.kwsparse.gz` (`kernel/build.sh
 datadisk`), is reproducible (fixed UUID, hash seed and timestamps) and is
@@ -33,7 +33,7 @@ template if missing).
   the upper was last used with), `history` (image changes),
   `discard` (a pending discard), `discarded-TIME/` (set-aside changes),
   and on Debian `docker` (Docker's data root, which the docker shim puts
-  there; kernel/guest.md).
+  there; kernel/.agents/kernel/guest.md).
   Nothing else on `/data` is read (a disk written by an earlier guest, with
   `/data/overlay`, keeps it untouched and starts with no changes).
   `/run/kw-base` describes the boot (`name=`, `image=`,
@@ -43,13 +43,13 @@ template if missing).
   merged root is checked (its `/bin/sh` runs under `chroot`, its init,
   `/usr/local/sbin/kw-init` or else `/sbin/init`, is executable and does
   not run `/usr/bin/kwtty`: an inittab or kw-init changed before kwbox,
-  kernel/guest.md, Guest tools). If that fails, or the overlay does not mount, this boot
+  kernel/.agents/kernel/guest.md, Guest tools). If that fails, or the overlay does not mount, this boot
   runs the image on a tmpfs upper with `/data` mounted and the data upper
   untouched, and says `kw-overlay: SAFE MODE: <reason>`; the next boot
   checks again, so a repair in `/data/distros/NAME/upper` (from the safe
   boot) takes effect at once. There is no attempt counter, no boot watch
   and no sticky state. An image that cannot boot even on a tmpfs upper,
-  or none at all, gives the base shell (kernel/guest.md).
+  or none at all, gives the base shell (kernel/.agents/kernel/guest.md).
 - `kw.root=initramfs` (the name is kept; the page's `?root=initramfs`)
   boots the plain image on a tmpfs upper with `/data` mounted;
   `kw.root=base` the base shell.
@@ -77,7 +77,7 @@ template if missing).
   mounted it stops every process, then `/usr/lib/kw/data-stop` remounts
   `/` and `/data` read-only on a data upper (else unmounts `/data`), so
   ext4 is clean (`e2fsck -fn`). A swap file there (`kw.swapfile=`,
-  kernel/guest.md) is swapped off first; when it holds more than memory
+  kernel/.agents/kernel/guest.md) is swapped off first; when it holds more than memory
   has room for, it stays on, and `/data` stays busy: synced, its journal
   replayed at the next mount.
 - Tested by `test/distro.test.ts` on both distros: changes (in the user's
@@ -126,7 +126,7 @@ base root is remounted read-only before the switch.
 ## Numbers
 
 overlayfs adds 116 KiB (43 KiB gzip) to the kernel. Boot times are in
-kernel/guest.md (Distro images).
+kernel/.agents/kernel/guest.md (Distro images).
 
 ## Persistence in the browser
 

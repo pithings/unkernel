@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Camera: the browser's camera and microphone, shown in mpv windows on the
 // page's Wayland desktop (Debian). camera.sh takes the camera's H.264
-// (kwcam's host encoder, .agents/kernel/devices.md) and decodes it on guest
+// (kwcam's host encoder, kernel/.agents/kernel/devices.md) and decodes it on guest
 // VA-API (graphics/.agents/va.md), so no camera pixels go through the guest's CPU:
 // - --untimed: the v4l2 input's packets carry no timestamps, so mpv would
 //   pace them at a rate it makes up and fall behind a faster camera;

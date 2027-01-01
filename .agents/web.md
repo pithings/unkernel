@@ -751,13 +751,13 @@ programs, which it fetches: below).
   `/var/cache/apk` through `vm.exec()` (as root: `execAsRoot()`, sudo.ts), so apk skips its own index download.
   That covers the enabled repositories and the lazy ones in
   `/etc/kw-apk-lazy` (community), which kw-apk-install reads before it
-  enables one (kernel/guest.md). It fetches them as plain http over its own Wisp connection (the mirrors
+  enables one (kernel/.agents/kernel/guest.md). It fetches them as plain http over its own Wisp connection (the mirrors
   send no CORS headers; apk checks the signature on every load) and keeps
   them in the Cache API (`kw-apk-index-v1`), revalidated after 1 h. The
   pushed file's mtime is the time the mirror last confirmed it. Off with
   `?net=0`.
 - `~/README` (intro notes) comes from the image, not the page
-  (kernel/guest.md); its section on the page names the page's shortcuts
+  (kernel/.agents/kernel/guest.md); its section on the page names the page's shortcuts
   and options: keep them in step with the page.
 - The safe-mode explanation comes from watching the console for
   `kw-overlay: SAFE MODE:` (`boot.ts`, see data-disk.md): the base's check
@@ -1154,7 +1154,7 @@ out, so the guest has the vtest link alone, for comparison.
   option was set, `cfg.glAsked`, information where it is the default,
   as on Alpine).
 - With GL on the page appends `kw.gl=1` to the command line;
-  `/etc/profile.d/kw-gl.sh` (in the image, kernel/guest.md) then
+  `/etc/profile.d/kw-gl.sh` (in the image, kernel/.agents/kernel/guest.md) then
   exports `GALLIUM_DRIVER=virpipe LIBGL_ALWAYS_SOFTWARE=1` in every login
   and interactive shell (the console, terminal windows, `bash -l`) where
   there is no DRM render node (`?gpu=0`, or a kernel without kwvirtio), so
@@ -1220,11 +1220,11 @@ out, so the guest has the vtest link alone, for comparison.
   red=8:green=8:blue=8:alpha=0 <&3`); X with glamor on the device: `sudo
   apt-get install xserver-xorg-core xserver-xorg-input-evdev
   libgl1-mesa-dri libglx-mesa0`, then the image's
-  `/etc/X11/kw-kms.conf` (kernel/guest.md), `sudo
+  `/etc/X11/kw-kms.conf` (kernel/.agents/kernel/guest.md), `sudo
   Xorg :0 -config kw-kms.conf -nolisten tcp &`, then `DISPLAY=:0
   glxgears`; after the page resized, `xrandr; xrandr --output Virtual-1
   --auto` (x11-xserver-utils; X hears no hotplug without udev; the X +
-  glamor app's start.sh, `apps/xkms.ts`, follows by itself: graphics/.agents/gl.md, Display size). Without the device (`?gpu=0`) X runs on kwfb (kernel/guest.md,
+  glamor app's start.sh, `apps/xkms.ts`, follows by itself: graphics/.agents/gl.md, Display size). Without the device (`?gpu=0`) X runs on kwfb (kernel/.agents/kernel/guest.md,
   X.Org on the framebuffer: `xserver-xorg-video-fbdev`, `sudo Xorg :0
   -nolisten tcp &`) and GL clients on it go through the vtest link,
   reading each frame back; for frame rates without the display,
@@ -1592,7 +1592,7 @@ page boots with `createKernel({ shm: true })` (kwshm; js.md, shm) and
 `kw.wayland=1` on the command line (with kwshm only, as `kw.gl=1` with
 GL; a resume keeps the saved kernel's command line) and, once the kernel
 runs, listens on vsock port 1023 (`WAYLAND_PORT`). Wayland is always
-there in a Debian guest (its image carries the relay, kernel/guest.md;
+there in a Debian guest (its image carries the relay, kernel/.agents/kernel/guest.md;
 Alpine and the base shell have none, so nothing starts and `wland` says
 why; with a relay that has `--link-on-demand`: wland after the pinned
 release, below): with `kw.wayland=1` the kw layer's rc starts the relay
@@ -1603,7 +1603,7 @@ binds `/run/user/UID/wayland-0` and dials the page only when an app
 connects, and every login and interactive shell has the variables that
 make toolkits pick Wayland (`WAYLAND_DISPLAY`, `XDG_SESSION_TYPE=wayland`
 and the rest; Debian's chromium gets `--ozone-platform=wayland`), so
-`foot` started plainly maps a window (kernel/guest.md, the kw layer).
+`foot` started plainly maps a window (kernel/.agents/kernel/guest.md, the kw layer).
 `wland CMD` (`/usr/lib/kw/bin/wland`) still works: it starts a relay
 where none runs (killed, or a relay without `--link-on-demand`, which
 the boot leaves out: it would dial at once and load wland at every page
@@ -2108,7 +2108,7 @@ answered at the kernel's next yield.
 ## Several CPUs
 
 The CPUs option (Settings, Machine, the `#opt-cpus` slider; `?cpus=N`,
-config.ts) boots the SMP kernel on N CPUs (kernel/smp.md; js.md, CPU
+config.ts) boots the SMP kernel on N CPUs (kernel/.agents/kernel/smp.md; js.md, CPU
 threads). Default in worker mode where the page can boot the SMP
 kernel: the suggested count (`cfg.cpuDefault`); else 1, the UP kernel.
 `?cpus=1` is the UP kernel (the same files and code paths as before
@@ -2450,7 +2450,7 @@ deletes it: the fresh boot changes the disk; autosuspend.ts
   the memory copied and encoded (about 150 ms with the CLI, 2026-11-15)
   and about 30 MiB committed to IndexedDB, and a closing page has no
   guarantee that a transaction it starts commits (with several CPUs
-  more: 35 MiB on 2, 54 on 4, 90 on 8; kernel/parking.md, SMP). A
+  more: 35 MiB on 2, 54 on 4, 90 on 8; kernel/.agents/kernel/parking.md, SMP). A
   suspend started by the `visibilitychange` of a closing tab does not
   finish; on a phone the tab is usually hidden (the tab switcher) before
   it is closed, and that suspend has finished by then. A snapshot without
@@ -2773,14 +2773,14 @@ The REPL and toolchain apps (Claude Code, fx, Bun, Node.js, Python, Go,
 Rust), Doom (Debian's dsda-doom, a Wayland window) and the Browsers,
 Desktop and Games groups came after that run and have not been through it.
 Docker (Debian only: `docker run --rm hello-world` through the image's
-docker shim, kernel/guest.md) came later too: with Docker installed, its
+docker shim, kernel/.agents/kernel/guest.md) came later too: with Docker installed, its
 command pulled and ran hello-world in 6 s (Node SDK, 1 GiB, data disk, the
 host's network, 2026-11-19); the first run adds the shim's install
 (about 1 min).
 
 Kubernetes (`apps/linux/k3s.ts`, described at its top; Debian, `needs.cpus`
 2: k3s refuses to start without the cpuset controller, which only the SMP
-kernel has, kernel/config.md) is k3s's arm64 binary, which the page
+kernel has, kernel/.agents/kernel/config.md) is k3s's arm64 binary, which the page
 fetches from its mirror (71 MiB), and `k8s.sh`, a menu: Run a node (`k3s
 server` with traefik, servicelb, metrics-server, local-storage and the
 Gateway API CRDs left out; the node and pods, then a sample nginx

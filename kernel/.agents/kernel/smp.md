@@ -2,12 +2,12 @@
 
 The `CONFIG_SMP` build of the same tree: `make kw_defconfig kw_smp.config`
 (`arch/wasm/configs/kw_smp.config`: SMP, `NR_CPUS` 16, and the options
-of a Kubernetes node, config.md), linked with
-`--shared-memory`, with kwemu built by `zig build -Dkwemu-atomics=true` (in `kwemu/`).
-`kernel/build.sh smp` builds it into `vendor/build/kernel-smp` (kernel.md,
+of a Kubernetes node, kernel/config.md), linked with
+`--shared-memory`, with kwemu built by `zig build -Dkwemu-atomics=true` (in `../kwemu/`).
+`./build.sh smp` builds it into `../vendor/build/kernel-smp` (kernel.md,
 Two kernels). Every SMP piece is `#ifdef CONFIG_SMP` or compiles away, so
-the UP build does not change. Status and open issues: status.md item 8.
-The host side: js.md, CPU threads.
+the UP build does not change. Status and open issues: ../.agents/status.md item 8.
+The host side: ../.agents/js.md, CPU threads.
 
 ## Model
 
@@ -22,7 +22,7 @@ The host side: js.md, CPU threads.
   `setup_arch()` did for CPU 0).
 - `__cpu_up()` calls `wasm_cpu_start(cpu, idle)`: the host lets the CPU's
   thread run, which it started right before `_start` and which has its own
-  instance, or starts one afresh if that one failed (js.md, CPU threads).
+  instance, or starts one afresh if that one failed (../.agents/js.md, CPU threads).
   The thread enters the export `kw_secondary_entry(idle)` (entry.S), then
   `kw_secondary_start()` (smp.c). `__cpu_up()` waits up to 30 s for it to
   come online.
@@ -39,7 +39,7 @@ The host side: js.md, CPU threads.
   and with the first idle as the trigger the CPUs came up in the middle of
   Alpine's boot. Each CPU's kwemu has its own decoded and compiled code,
   so boot's short programs ran colder spread over several CPUs, even with
-  the threads started early (js.md, CPU threads): Alpine's prompt on 4
+  the threads started early (../.agents/js.md, CPU threads): Alpine's prompt on 4
   CPUs came about 0.43 s after the kernel's start with the bring-up in
   `smp_init()`, 0.24 s after (one CPU: 0.24 s; Node, cold, median of 9,
   2026-12-05). A
@@ -82,7 +82,7 @@ The host side: js.md, CPU threads.
   allocation fails. A work item keeps one spare chunk made ahead: it runs
   at boot and when an allocation takes the last free chunk, and tries the
   free lists before a range (mm/percpu-km.c). Range isolation checks whole
-  pageblocks, so `kw_smp.config` makes them small (config.md). Measured
+  pageblocks, so `kw_smp.config` makes them small (kernel/config.md). Measured
   2026-12-04/05 on main b5d1726 (3 runs per CPU count and load; up to
   1500 pods, each a memory cgroup holding a process in its own mount and
   network namespace,
@@ -118,7 +118,7 @@ The host side: js.md, CPU threads.
   queued (`ARCH_USE_QUEUED_RWLOCKS`); RCU is TREE_RCU.
 - Parking and snapshots work (a rendezvous of every CPU in the idle loop,
   led by CPU 0; a restore starts every CPU's idle task again and needs the
-  snapshot's CPU count: parking.md, SMP).
+  snapshot's CPU count: kernel/parking.md, SMP).
 
 ## Moving tasks
 
@@ -173,7 +173,7 @@ The CPU that holds a moved task's old stack learns it from a per-CPU list
 (`kw_stack_drop()`, 32 entries) and, at its next switch or idle, before it
 could switch to that task (or a new task at the same address) again, calls
 `wasm_stack_drop(task)`; its host unwinds the stack (its suspended import
-throws `STACK_DROPPED`, js/core/wasi.ts, as for an exited task's), which
+throws `STACK_DROPPED`, ../js/core/wasi.ts, as for an exited task's), which
 frees it at once: left parked it would stay until the kernel ends (the
 host keeps its resumer, and V8 keeps a suspended stack as a
 garbage-collection root anyway), and Firefox allows a thread about 2000
@@ -224,7 +224,7 @@ otherwise it goes on without a reschedule. A sleeper woken behind a busy
 task thus leaves once and then wakes on its new CPU. Sleepers are not
 interrupted to move them the way parking does: calls that do not restart
 would return EINTR at the scheduler's whim. Tasks preempted in the kernel
-(`cond_resched()`) stay where they are (status.md, SMP, open items).
+(`cond_resched()`) stay where they are (../.agents/status.md, SMP, open items).
 
 A fork child starts on its parent's CPU when the parent is all that CPU
 runs (`kw_fork_local=1`, the default, in `select_task_rq_fair()`; new
@@ -232,7 +232,7 @@ threads and the children of a busy parent take the idlest CPU, 2 keeps
 every child local, 0 is upstream's). A child the parent does not wait for
 has not run yet when an idle CPU's balance pulls it. Against
 `kw_fork_local=0` (2026-12-08, base shell, a 4-thread host,
-`test/smp-scale.ts --scale 10`, medians of 5 alternating rounds):
+`../test/smp-scale.ts --scale 10`, medians of 5 alternating rounds):
 fork+exec of `/bin/true` 506 to 423 ms on 2 CPUs and 745 to 608 on 4,
 subshell forks 946 to 789 and 1150 to 826.
 
@@ -252,7 +252,7 @@ times, all resumed in place, and restarted 6 kthreads on 2 CPUs, 21 on 4.
   interrupts run on CPU 0); the others are `kw_irq_words[]`. IPIs are bits
   24-27 (`KW_IPI_*`, irq.h; 27, the kick, has no handler: it ends a
   blocked wait; worker mode's owner also sets it on CPU 0, without a
-  notify, to end user code, which polls the word, js.md).
+  notify, to end user code, which polls the word, ../.agents/js.md).
 - The timer is a per-CPU clockevent (IRQ 0 is a percpu-devid interrupt)
   with a per-CPU expiry.
 - Polling widens: a CPU also takes what is pending when it enables
@@ -271,7 +271,7 @@ times, all resumed in place, and restarted 6 kthreads on 2 CPUs, 21 on 4.
 - Every CPU yields to its own host (`wasm_yield`, every 20 ms of user code,
   traps.c). CPU 0's yield serves the devices; a secondary's event loop runs
   the engine's housekeeping, without which V8 never finishes collecting the
-  JIT modules freed there (js.md, CPU threads). That can take milliseconds,
+  JIT modules freed there (../.agents/js.md, CPU threads). That can take milliseconds,
   so the yield comes after the pending interrupts are taken, and TLB
   flushes do not wait for a yielding CPU (MM). Only CPU 0 checks stdin
   there.
@@ -281,7 +281,7 @@ times, all resumed in place, and restarted 6 kthreads on 2 CPUs, 21 on 4.
   not 0, and a stop bit left there would keep CPU 0 resuming in a loop of
   microtasks that starves the host's event loop. A CPU takes the stop IPI
   in `cpu_relax()` even with interrupts off, and a secondary's host raises
-  it on CPU 0 when the session ends there (exit, trap, fatal; js.md): CPU
+  it on CPU 0 when the session ends there (exit, trap, fatal; ../.agents/js.md): CPU
   0's host takes that CPU's message only once CPU 0 suspends, and CPU 0 may
   be spinning for the CPU that ended.
 
@@ -295,7 +295,7 @@ times, all resumed in place, and restarted 6 kthreads on 2 CPUs, 21 on 4.
   in the mask that uses the mm.
 - New code: a guest's IC IVAU on one CPU reaches every CPU at its next
   block boundary through kwemu's code epoch; the kernel does nothing
-  (kw_emu.h; kwemu/.agents/a64/tier.md, Coherence).
+  (kw_emu.h; ../kwemu/.agents/a64/tier.md, Coherence).
 - Flushes do not wait for a CPU that cannot be using the mm's
   translations at that moment; instead they mark it, and it flushes
   everything before it runs user code or uaccess for that mm again:
@@ -313,7 +313,7 @@ times, all resumed in place, and restarted 6 kthreads on 2 CPUs, 21 on 4.
     reads `jit_busy` (acquire, pairing with kwemu's release store, so the
     user stores made before the compile are visible). kwemu clears
     `jit_busy`, then takes `flush_all` and flushes everything before it
-    runs user code (`kw_flush_later()`, tlb.c; kwemu/.agents/kwemu.md, JIT on several
+    runs user code (`kw_flush_later()`, tlb.c; ../kwemu/.agents/kwemu.md, JIT on several
     CPUs).
 
   `flush_tlb_all()` skips them too. Unlike on x86 this holds when page
@@ -352,7 +352,7 @@ another (a lock holder, a cross-CPU call's answer, a task leaving another
 CPU) burns host time while that CPU is not running and looks busy to the
 host, which then deschedules it more often, also while it holds a lock.
 Under host load that convoy made cross-CPU work 10-50x slower than the
-guest's lost share of the host explains (`vendor/smp-deferred/load/README.md`).
+guest's lost share of the host explains (`../vendor/smp-deferred/load/README.md`).
 So:
 
 - Every such wait spins for `kw_spin_us=` (20 µs, counted from its 256th
@@ -411,18 +411,18 @@ JIT): beside 24 spinning host processes at 8 CPUs, 8 threads on one
 kernel spinlock took 0.097 s against 14.7 s with ticket locks; on an idle
 host the same case took 1.4x as long (0.102 against 0.073 s); realistic
 workloads (gcc, configure, node, Python, apk; 2-8 CPUs) measured the same
-either way (`vendor/smp-deferred/load/README.md`).
+either way (`../vendor/smp-deferred/load/README.md`).
 
 ## Devices
 
 Device imports answer only on CPU 0, except kwblk's submit for the reads
-below; another CPU's host ends the session if one is called there (js.md).
+below; another CPU's host ends the session if one is called there (../.agents/js.md).
 So:
 
 - **hvc_wasm**: CPU 0's console interrupt pulls input into a FIFO and
   records the window size; khvcd reads those on any CPU. Output works on
   every CPU: each CPU's `fd_write` puts it into one ring shared by every
-  CPU and the host, in the order the kernel made the calls (js.md, CPU
+  CPU and the host, in the order the kernel made the calls (../.agents/js.md, CPU
   threads).
 - **kwnet**: NAPI runs on CPU 0 (its interrupt). Another CPU's frames wait
   in a queue that a work item on CPU 0 sends, and `ndo_open` raises IRQ 2
@@ -438,7 +438,7 @@ So:
   0, as it is on the host's thread anyway. The exception is a read of a
   disk the host marks `KWBLK_F_ANY_CPU` (content that cannot change and
   that every CPU's host can read: a read-only image file under Node;
-  js.md, Disks): the submitting CPU calls `wasm_driver_block_submit`
+  ../.agents/js.md, Disks): the submitting CPU calls `wasm_driver_block_submit`
   itself, and its host reads at once and the request ends there, or
   answers `KWBLK_SUBMIT_DEFER` (2) and the request goes to CPU 0 as
   above. kwblk keeps the flag from the probe, so a restore notifier takes
@@ -499,11 +499,11 @@ So:
 
 Each CPU has its own `struct kw_cpu`, with the ISA CPU 0 enabled, and its
 own JIT tier compiling into its own instance's function table through its
-own host (kwemu/.agents/kwemu.md, JIT on several CPUs). A `kw_cpu` is used only by its
+own host (../kwemu/.agents/kwemu.md, JIT on several CPUs). A `kw_cpu` is used only by its
 CPU's instance (`wasm_kw_cpu` is `kw_cpus[smp_processor_id()]`, and a task
 that moves starts afresh on the new CPU), so nothing compiled on one CPU is
 reachable from another. The atomics build makes exclusives, LSE and
-barriers atomic (kwemu/.agents/a64/isa.md, Exclusives).
+barriers atomic (../kwemu/.agents/a64/isa.md, Exclusives).
 
 ## Costs
 
@@ -537,4 +537,4 @@ mechanisms are the same):
   fault waited for CPU 0's flush) and forks and reaps a child in 80 µs
   (118 µs); the plain teardown clear saves 4.3 ns per mapped page at exit.
 
-With the JIT on every CPU: kwemu/.agents/kwemu.md, Numbers, SMP with the JIT.
+With the JIT on every CPU: ../kwemu/.agents/kwemu.md, Numbers, SMP with the JIT.

@@ -4,7 +4,7 @@
 // linux-arm64 build (musl on Alpine, glibc on Debian). Every distro image has
 // the kw layer's shim /usr/lib/kw/bin/opencode, which installs the newest
 // release into ~/.opencode/bin on its first call (symlinked from
-// ~/.local/bin) and runs it (.agents/kernel/guest.md, Shims). The first call
+// ~/.local/bin) and runs it (kernel/.agents/kernel/guest.md, Shims). The first call
 // downloads about 130 MB and unpacks it to about 260 MB, so it needs the data
 // disk (or 1 GiB of memory); the shim says so when there is too little space.
 // The musl build links libstdc++, which Alpine's image lacks: the app

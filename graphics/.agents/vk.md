@@ -58,7 +58,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   environment variables), from the tree that `guest/build.sh` stages
   (`KW_VK=0` leaves the ICDs out) or a graphics release packs
   (../distros/README.md). An image may be older than the SDK, hence the
-  versions in the hello. ../.agents/kernel/guest.md, Distro images. Debian
+  versions in the hello. ../kernel/.agents/kernel/guest.md, Distro images. Debian
   only (it links glibc); programs need `libvulkan1`.
   The image also carries the ICD built for x86-64 and i386 glibc
   (`kwvk/icd/build.sh x86_64` and `i386`, `libvulkan_kw.so` and `kw_icd.json`

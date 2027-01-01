@@ -19,13 +19,14 @@ distros/README.md the distro images. Guest graphics (GL, Vulkan, VA-API, virtio-
 the base and the images carry of it, `test/`, and `artifacts.ts`, the files its builds give
 the package and the page. `tools/` has the build scripts' shared helpers.
 
-`.agents/` has one file per area (kwemu's are in `kwemu/.agents/` and the
-graphics layer's in `graphics/.agents/`, where paths are relative to
-`kwemu/` and `graphics/`; kwemu/AGENTS.md, graphics/AGENTS.md). Read the one for the area you change:
+`.agents/` has one file per area (the kernel's are in `kernel/.agents/`,
+kwemu's in `kwemu/.agents/` and the graphics layer's in `graphics/.agents/`,
+where paths are relative to `kernel/`, `kwemu/` and `graphics/`;
+kernel/AGENTS.md, kwemu/AGENTS.md, graphics/AGENTS.md). Read the one for the area you change:
 
 | File | Covers |
 | --- | --- |
-| [.agents/kernel.md](.agents/kernel.md) | kernel tree and patch workflow, `kw_emu.h` contract, memory model, JSPI, host imports, IRQs, arm64 user ABI, the two builds and two kernels; `.agents/kernel/` holds SMP, parking and snapshots, devices, config, kernel tests, guest images |
+| [kernel/.agents/kernel.md](kernel/.agents/kernel.md) | kernel tree and patch workflow, `kw_emu.h` contract, memory model, JSPI, host imports, IRQs, arm64 user ABI, the two builds and two kernels; `kernel/.agents/kernel/` holds SMP, parking and snapshots, devices, config, kernel tests, guest images |
 | [kwemu/.agents/a64.md](kwemu/.agents/a64.md) | the AArch64 CPU (`kwemu/a64`): layout, group-file conventions, adding instructions, tests; `kwemu/.agents/a64/` holds instruction semantics and the coverage tool (`isa.md`), the decoded-op tier (`tier.md`), the JIT (`jit.md`), numbers, rejected designs and levers (`performance.md`) |
 | [kwemu/.agents/kwemu.md](kwemu/.agents/kwemu.md) | the ISA-neutral core: MMU and TLBs, block cache, JIT core (regions, invariants, SMP, compile window, host contract), softfloat, measuring, rejected designs |
 | [.agents/js.md](.agents/js.md) | the SDK (`js/`): rules, build checks, disks, network stack and Wisp |
@@ -63,7 +64,7 @@ outputs; `kernel/patches/` is the only durable record of those branches.
 These cut across areas; each area file lists its own invariants.
 
 - Bump `KW_ABI_VERSION` on any layout or semantic change to
-  `kwemu/include/kw_emu.h` (kernel.md).
+  `kwemu/include/kw_emu.h` (kernel/.agents/kernel.md).
 - `kw_defconfig` is maintained by hand and Kconfig drops options silently:
   check `$KOUT/.config` after changing it.
 - Never use `switch_root` in the guest's init: it empties rootfs, the
@@ -77,7 +78,7 @@ These cut across areas; each area file lists its own invariants.
 
 - **Kernel**: commit on `kw-arm64-user` in `vendor/src/linux-wasm-kernel`
   (a fixup of the patch it changes), then `kernel/build.sh patches`
-  (kernel.md).
+  (kernel/.agents/kernel.md).
 - **wasm-ld**: commit in `vendor/src/llvm22`, run `kernel/build.sh
   toolchain`, and re-export (toolchain.md).
 - **Guest image**: `kernel/build.sh base` (the base initramfs and the
@@ -92,7 +93,7 @@ These cut across areas; each area file lists its own invariants.
 - When asked to commit, commit on `main` rather than a new branch, unless
   told otherwise.
 - Commit messages are imperative sentences, optionally prefixed with an
-  area (`web: `); kernel patches use kernel style (kernel.md). No
+  area (`web: `); kernel patches use kernel style (kernel/.agents/kernel.md). No
   `Signed-off-by` lines.
 - New files get an SPDX header and a copyright line: GPL-2.0-or-later,
   except MIT for JavaScript (`js/`, `graphics/js/`, `web/`, SDK tests) and

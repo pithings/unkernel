@@ -7,7 +7,7 @@ package carries): the base initramfs that the kernel boots, the kw layer it
 puts on top of every distro's root, the guest tools and the kernel's test
 programs. The distro images it mounts under an overlay root are in
 [distros/](../distros/README.md). Behaviour and invariants:
-`.agents/kernel/guest.md` and `.agents/data-disk.md` (the overlay root on
+`kernel/.agents/kernel/guest.md` and `.agents/data-disk.md` (the overlay root on
 the data disk). `kwemu/test/guest/` is unrelated: kwemu's own test programs.
 
 ```sh
@@ -42,7 +42,7 @@ kernel/build.sh base                 # the same, then the bundle vendor/build/bu
   (`#!/run/kw-lower/bin/busybox sh`), so they work on any distro, and only
   gain features: a distro image may meet a newer base, but an image from
   before kwbox (its init runs `/usr/bin/kwtty`) gets the base shell on a
-  base with it, which says why (.agents/kernel/guest.md, Guest tools).
+  base with it, which says why (kernel/.agents/kernel/guest.md, Guest tools).
 - Pins live next to their owner (`kernel/build.sh` keeps the kernel's and
   the toolchain's).
 - Builds are reproducible: an identical rebuild gives byte-identical

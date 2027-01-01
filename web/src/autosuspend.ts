@@ -102,7 +102,7 @@ export function autoSuspendLabel(value: string): string {
 
 /**
  * Free storage a suspended session needs before the page tries to suspend a
- * machine by itself: twice its usual size (kernel/parking.md: about 28 MiB
+ * machine by itself: twice its usual size (kernel/.agents/kernel/parking.md: about 28 MiB
  * on one CPU, 35 on 2, 54 on 4, 90 on 8 for a 512 MiB machine; a busy page
  * cache adds to it). A save without room would only fail (the machine runs
  * on), after parking it and writing tens of MiB for nothing.

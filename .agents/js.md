@@ -85,7 +85,7 @@ parts that are easy to get wrong.
   `js/core/instance.ts`) wraps the `Kernel` class
   (`js/core/kernel.ts`: imports, JSPI, IRQs). With no `kernel` option it
   loads the bundle, with no `distro` it boots the base shell
-  (busybox, the kw tools, kwtty; kernel/guest.md), and with no `net`
+  (busybox, the kw tools, kwtty; kernel/.agents/kernel/guest.md), and with no `net`
   option there is no network device. Nothing in `createKernel()` downloads
   a distro: the caller passes one (`fetchDistro()` on Node, a URL in
   browsers).
@@ -99,7 +99,7 @@ parts that are easy to get wrong.
   service; there is no other guest agent (kw9p is a one-shot program that
   kwtty runs, and kwcmd, the process of a host command, `commands.ts`,
   connects to the host by itself). A one-shot program can be the init (`rdinit=`).
-- `stop()` parks the kernel at its next suspension point (kernel.md,
+- `stop()` parks the kernel at its next suspension point (kernel/.agents/kernel.md,
   Tasks). The guest gets no shutdown, so prefer typing `poweroff`.
 - `sync()` (`Kernel.requestSync()`) raises IRQ 4 and resolves true once
   the kernel has ended a sync that began after the call (it reports each
@@ -113,7 +113,7 @@ parts that are easy to get wrong.
   clears the bit itself, because a kernel without IRQ 4 never does. Host
   file systems need no sync: each guest write(2) reaches the handler
   before it returns.
-- Snapshots (`js/core/snapshot.ts`; kernel/parking.md), inline and in
+- Snapshots (`js/core/snapshot.ts`; kernel/.agents/kernel/parking.md), inline and in
   worker mode (Worker mode below). `KernelInstance.snapshot({ stop })`
   (`Kernel.snapshot()`) raises IRQ 8 and, when the kernel calls `wasm_snapshot_point` at its consistent
   point, copies the memory (without the pages the kernel reports free,
@@ -127,7 +127,7 @@ parts that are easy to get wrong.
   With `dropCaches` (the default with `stop` or `commit`, so for every
   snapshot the machine stops at; false for one it runs on from) it raises
   IRQ 11 in the same write, and the kernel syncs and drops its file caches
-  on the way, so they are not saved (parking.md, Caches).
+  on the way, so they are not saved (kernel/.agents/kernel/parking.md, Caches).
   Without `stop` the guest keeps running; `stop: true` calls
   `Kernel.stop()` inside the import, so no task runs after the copy on
   CPU 0; with several CPUs the others run on until their threads end, but
@@ -311,7 +311,7 @@ parts that are easy to get wrong.
     Connections do not survive, except host file systems' (`mounts`,
     below): after a restore the kernel resets every connected socket the
     host does not keep (kwvsock's park restore notifier asks
-    `wasm_driver_vsock_keep`, answered from `VsockDevice.keep`, kernel/parking.md),
+    `wasm_driver_vsock_keep`, answered from `VsockDevice.keep`, kernel/.agents/kernel/parking.md),
     so kwtty's programs, `--forward` and `connect()` relays and guest
     clients end, and listeners stay; detachable terminal sessions are kept
     by kwtty for `attach()` (Programs on a pty, below). The CLI's `--forward` listeners and
@@ -379,7 +379,7 @@ parts that are easy to get wrong.
 - Any host that instantiates the kernel itself must provide the three
   `unkernel.kw_host_jit_*` imports (caps returning 0 is enough),
   `wasm_sync_begin` and `wasm_sync_end` (called only after IRQ 4), and the
-  display, input, sound, camera, vsock, shm, virtio and serial imports (kernel/devices.md;
+  display, input, sound, camera, vsock, shm, virtio and serial imports (kernel/.agents/kernel/devices.md;
   `_init` returning -1 is enough, `wasm_driver_virtio_init` 0, as `test/wasi-node.ts` does, which also answers
   `wasm_driver_vsock_keep` with 0). `Kernel.imports()`
   fills a missing import with a stub that throws when called, so an old
@@ -424,7 +424,7 @@ parts that are easy to get wrong.
   when the guest closes the device or the kernel ends. `test/audio-in.test.ts` (in `pnpm
   test:audio`) runs the worklet and the source on stand-ins;
   `node test/mic-check.mjs` records Chromium's fake microphone on the page.
-- Camera (`camera`, a `CameraSource`, camera.ts; kernel/devices.md,
+- Camera (`camera`, a `CameraSource`, camera.ts; kernel/.agents/kernel/devices.md,
   kwcam): `onStream(format | null, chunks?)` at the guest's STREAMON and STREAMOFF
   (or close, or the kernel's end), and `read(out, format)`, pulled from
   inside the kernel's frame import at the stream's rate, which writes the
@@ -750,7 +750,7 @@ parts that are easy to get wrong.
   is `"shared"`. Console bytes and evdev calls go through two
   single-producer rings, in order. `SharedServer` is `Kernel.poller`: `wasi.ts` calls
   `poll()` in every monotonic `clock_time_get`, which the kernel reads at
-  each slice end just before `wasm_poll_irqs` (kernel.md, IRQs and time),
+  each slice end just before `wasm_poll_irqs` (kernel/.agents/kernel.md, IRQs and time),
   so input lands in the same slice. On an SMP kernel with more than one
   CPU the owner also sets the kick bit in CPU 0's pending word after a
   write while the kernel runs (the worker posts the memory and the word's
@@ -846,7 +846,7 @@ parts that are easy to get wrong.
 
 ## CPU threads (SMP kernels, `js/core/cpu.ts`)
 
-- An SMP kernel (kernel/smp.md) imports `wasm_init_flag`,
+- An SMP kernel (kernel/.agents/kernel/smp.md) imports `wasm_init_flag`,
   `wasm_cpu_count` and `wasm_cpu_start`. `CreateKernelOptions.cpus` (CLI
   `--cpus N`, which implies `--worker` and warns above
   `os.availableParallelism()`; `WorkerBootSpec.cpus`) sets how many CPUs
@@ -905,7 +905,7 @@ parts that are easy to get wrong.
   only once CPU 0 suspends, and CPU 0 may be spinning or blocked
   (`memory.atomic.wait32`, which the notify ends) waiting for this CPU; the
   kernel takes that bit even with interrupts off and parks CPU 0
-  (kernel/smp.md). Its idle blocks in the kernel
+  (kernel/.agents/kernel/smp.md). Its idle blocks in the kernel
   (`memory.atomic.wait32`), so it needs no event loop.
 - Console output with more than one CPU (`js/core/console-ring.ts`,
   described at its top): every CPU's console writes, CPU 0's too, go into
@@ -968,7 +968,7 @@ parts that are easy to get wrong.
   (kwemu/.agents/a64/jit.md, AdvSIMD and crypto). The test host
   (`kwemu/test/kwemu-jit-host.mjs`) offers it unless `KWEMU_JIT_SIMD=0`.
 - `sched_yield` is a Suspending import here too (the kernel yields on
-  every CPU, kernel/smp.md): it returns through `yieldToEventLoop()`.
+  every CPU, kernel/.agents/kernel/smp.md): it returns through `yieldToEventLoop()`.
   This thread otherwise never reaches its event loop (it idles in the
   kernel), and V8 runs FinalizationRegistry callbacks and the second
   pass of its collections (which frees a collected module's code) only
@@ -980,9 +980,9 @@ parts that are easy to get wrong.
 - A task the kernel moves to another CPU starts there on a fresh stack
   (`isNew`), and its old stack's CPU then calls `wasm_stack_drop(task)`
   (CPU 0's `Kernel` and `runCpu()` both answer it): the host forgets
-  that resumer, whose stack never runs again (kernel/smp.md).
+  that resumer, whose stack never runs again (kernel/.agents/kernel/smp.md).
 - Devices stay with CPU 0's `Kernel`: the kernel calls every device
-  import there (kernel/smp.md, Devices), except kwblk's reads of an
+  import there (kernel/.agents/kernel/smp.md, Devices), except kwblk's reads of an
   `F_ANY_CPU` disk, which another CPU's `runCpu()` serves itself
   (`DirectBlocks`), and the host reads and writes
   their memory (block data, pixels, shm pages, PCM) while other CPUs run.
@@ -1002,7 +1002,7 @@ parts that are easy to get wrong.
 - Both kernels in one bundle: a bundle made with `kernel/tools/bundle.mjs
   --smp <SMP vmlinux32.wasm>` (same tree; `kernel/build.sh` passes it once
   the SMP kernel is built, and bundle.mjs refuses kernels of two different
-  builds: kernel.md, Two kernels) carries
+  builds: kernel/.agents/kernel.md, Two kernels) carries
   `unkernel.kernel.smp.kwpatch` last, a patch from its UP kernel to the
   SMP one (`kernel/tools/kwdiff.mjs --remap`: the base's function, global
   and type indices and data addresses renumbered to the target's by
@@ -1568,7 +1568,7 @@ parts that are easy to get wrong.
 
 ## vsock (`js/core/vsock.ts`)
 
-- The host side of kwvsock (kernel/devices.md). `VsockDevice` (`Kernel.vsock`) is
+- The host side of kwvsock (kernel/.agents/kernel/devices.md). `VsockDevice` (`Kernel.vsock`) is
   the kernel's packet pipe; `VsockHost` is the host's end of virtio-vsock
   at CID 2, behind `vm.vsock`.
 - Credit: each connection advertises `bufferSize` (256 KiB default) and
@@ -1759,7 +1759,7 @@ parts that are easy to get wrong.
   vsock socket the relay sends an empty message every second, which fails
   with EPIPE once the host no longer reads.
 - Detachable sessions (DETACH, ATTACH, REPLAY; OPENED feature bit 3
-  `TTY_FEATURE_DETACH`; kwtty.c and guest.md have the guest side):
+  `TTY_FEATURE_DETACH`; kwtty.c and kernel/.agents/kernel/guest.md have the guest side):
   `spawn(file, args, { detachable: true, detachTimeout })` sends DETACH
   (not critical) with a random 128-bit id; `Pty.sessionId` is that id when
   OPENED has the feature bit, else undefined (an image from before it: an
@@ -1953,7 +1953,7 @@ parts that are easy to get wrong.
   ignored, setattr on a symlink changes only its times. CLI: `--mount
   HOSTDIR:GUESTPATH[:ro]`, repeatable.
 - Cache mode (the only one): `cache=readahead` (CACHE_FILE) with
-  `metatimeout=1000` (the `9p: add metatimeout` patch, kernel/devices.md), which adds CACHE_META with
+  `metatimeout=1000` (the `9p: add metatimeout` patch, kernel/.agents/kernel/devices.md), which adds CACHE_META with
   a 1 s limit. A name or attribute the guest has looked up is reused for
   up to 1 s without asking the host; the next lookup or stat after that
   revalidates it with one getattr, which drops a name that is gone or now
@@ -2006,7 +2006,7 @@ parts that are easy to get wrong.
 
 ## shm (`js/core/shm.ts`)
 
-- The host side of kwshm (kernel/devices.md): guest shmem files read and written
+- The host side of kwshm (kernel/.agents/kernel/devices.md): guest shmem files read and written
   in place. `ShmDevice` (`Kernel.shm`) is the kernel's end (each live
   export's page list merged into runs of consecutive pages); `ShmClient`
   is the API (`vm.shm`) on a backend that runs `ShmCall`s: the ShmDevice
@@ -2049,7 +2049,7 @@ parts that are easy to get wrong.
 ## Serial ports (`js/core/serial.ts`, `js/web/serial.ts`)
 
 - The host side of kwserial (`/dev/ttyACM0` to `ttyACM3`, serial_core;
-  kernel/devices.md), described at the top of serial.ts. `serial: true`
+  kernel/.agents/kernel/devices.md), described at the top of serial.ts. `serial: true`
   (4 ports), a count (1 to 4) or `{ ports, attach }`; without it
   `wasm_driver_serial_init` answers -ENODEV. `SerialDevice`
   (`Kernel.serial`) is the kernel's end: the imports (none suspends), IRQ
@@ -2110,7 +2110,7 @@ parts that are easy to get wrong.
 
 ## Bluetooth (`js/core/bluetooth*.ts`, `js/web/bluetooth.ts`)
 
-- The host side of kwbt (hci0, an HCI transport; kernel/devices.md),
+- The host side of kwbt (hci0, an HCI transport; kernel/.agents/kernel/devices.md),
   described at the top of each file. `bluetooth: true` or `{ attach }`;
   without it `wasm_driver_bt_init` answers -ENODEV. The seam is raw HCI:
   a `BluetoothController` takes the guest's H4 packets (`send`), gives its
@@ -2166,7 +2166,7 @@ parts that are easy to get wrong.
   suspends.
 - Snapshots: `DeviceSnapshots.bluetooth` is the last id handed out, so the
   restoring machine's controller is a new id; the kernel drops its stale
-  hci0 itself (kernel/devices.md). Not one of the checked device kinds:
+  hci0 itself (kernel/.agents/kernel/devices.md). Not one of the checked device kinds:
   restored without the option, the guest has no adapter.
 - Centrals: `WebBluetoothCentral` (js/web/bluetooth.ts, described at its
   top: requestDevice() from a click with acceptAllDevices and the standard
@@ -2186,7 +2186,7 @@ parts that are easy to get wrong.
 ## USB (`js/core/usb.ts`, `usb-fake.ts`, `js/web/usb.ts`)
 
 - The host side of kwusb (a host controller with USB 2.0 and USB 3 root
-  hubs; kernel/devices.md), described at the top of usb.ts. `usb: true`
+  hubs; kernel/.agents/kernel/devices.md), described at the top of usb.ts. `usb: true`
   (4 ports), a count (1 to 8) or `{ ports, attach, hiddenClasses }`;
   without it `wasm_driver_usb_init` answers -ENODEV. `UsbDevice`
   (`Kernel.usb`) is the kernel's end: the imports (none suspends), IRQ 13,
@@ -2276,7 +2276,7 @@ parts that are easy to get wrong.
 ## virtio and virtio-gpu (`js/core/virtio.ts`, `graphics/js/virtio-gpu.ts`)
 
 - `VirtioHost` (`Kernel.virtio`) is kwvirtio's host side
-  (kernel/devices.md): the imports, each device's status, features,
+  (kernel/.agents/kernel/devices.md): the imports, each device's status, features,
   interrupt status and queues, and `Virtqueue`, a split ring in kernel
   memory (`pop()` a descriptor chain, `read()` its readable bytes as a copy,
   `write()` into its writable buffers, `push()` it to the used ring, which
@@ -2508,7 +2508,7 @@ parts that are easy to get wrong.
   `CpuHooks.openDirectRead` (Node: `cpu-entry.ts` and
   `js/node/fd-read.ts`; browsers give none) and serves their reads with
   `DirectBlocks` on its own thread; anything else, and a disk it cannot
-  open, is `SUBMIT_DEFER`, which kwblk sends to CPU 0 (kernel/smp.md,
+  open, is `SUBMIT_DEFER`, which kwblk sends to CPU 0 (kernel/.agents/kernel/smp.md,
   Devices). Each CPU counts its reads in `CpuInit.blockCounters`;
   `stats().block` adds them (`direct`, also in `reads` and `bytesRead`;
   `BlockHost.stats` alone has only CPU 0's). Those reads bypass `read()`,
@@ -2584,7 +2584,7 @@ parts that are easy to get wrong.
 - The distro image (`js/core/distro.ts`; `createKernel({ distro })`, the
   CLI's `--distro`): an erofs or ext4 file system labelled kwroot that the
   base initramfs of the bundle (`unkernel.wasm`) mounts under the root
-  overlay (contract: distros/README.md, kernel/guest.md). It is attached as
+  overlay (contract: distros/README.md, kernel/.agents/kernel/guest.md). It is attached as
   /dev/wda, before `disks`, whose indices (DiskState, `onDiskError`,
   `detachDisk()`) stay those of `disks`. A path or URL becomes a spec
   through `Platform.distroSpec`: Node a read-only `file` (or `http`),

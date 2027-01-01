@@ -34,7 +34,7 @@ kernel (SMP, below).
   poll and futex timeouts); the few that do not restart after SIGSTOP and
   SIGCONT either (epoll_wait, sigtimedwait, sockets with a timeout, which
   vsock's connect() has by default) return EINTR once per cycle; the guest
-  tools connect to the host again then (base/src/kwconnect.h). Parked
+  tools connect to the host again then (../base/src/kwconnect.h). Parked
   tasks sleep in `TASK_IDLE`, so signals (even
   SIGKILL) and tty wakeups wait for the resume. A task the cgroup v2
   freezer holds sleeps in its trap inside `get_signal()` and never reaches
@@ -117,7 +117,7 @@ kernel (SMP, below).
   during the call; otherwise with the error and the task that did not park.
   The host answers 0, or -EBUSY if its own block, net, vsock or shm queues
   are not empty, virtio-gpu holds resources or commands, or a disk cannot
-  be sealed (js.md, Disks in snapshots). A
+  be sealed (../.agents/js.md, Disks in snapshots). A
   disk's seal happens during this call, while nothing runs. For
   `snapshot({ commit })` the host suspends the call (JSPI) until the
   snapshot is stored (and, with `hold`, for as long as the host keeps it
@@ -126,19 +126,19 @@ kernel (SMP, below).
   stay held meanwhile (SMP, below), idle and outside RCU, with no grace
   period in flight, so a wait of minutes or hours trips no stall check: the
   clock jumps by the wait when it returns, and nothing in the kernel needs
-  telling (js.md, Snapshots).
+  telling (../.agents/js.md, Snapshots).
 - **Free pages**: just before that call, `kw_park_mark_free()` drains this
   CPU's per-cpu lists (`drain_local_pages()`, as hibernation's
   `swsusp_save()` does) and sets a bit for every page on the buddy free
   lists in a bitmap of `max_pfn` bits (`kvcalloc` on the first snapshot,
   then kept: 16 KiB for 512 MiB), passed as `free_map`. The host leaves
-  those pages out (`copySnapshotMemory()`, js.md) and a restore gives them
+  those pages out (`copySnapshotMemory()`, ../.agents/js.md) and a restore gives them
   zeros. Nothing reads a free page's contents (no PAGE_POISONING;
   `init_on_free` expects zeros), and the free lists link through `struct
   page`, which is saved.
 - **Caches**: a snapshot the host asks for with IRQ 11 (drop caches) set
   together with IRQ 8 (`SnapshotOptions.dropCaches`: by default one the
-  machine stops at, `stop` or `commit`; js.md) does not save the file
+  machine stops at, `stop` or `commit`; ../.agents/js.md) does not save the file
   cache. While everything still runs, kwparkd calls `ksys_sync()` (dirty
   pages cannot be dropped) and has a work item call `drop_caches(3)`
   (fs/drop_caches.c: clean page cache, unused dentries and inodes): with
@@ -205,7 +205,7 @@ kernel (SMP, below).
   kwvsock resets every connected socket (ECONNRESET, as virtio-vsock does
   on TRANSPORT_RESET after a live migration) except the established ones
   the host keeps (`wasm_driver_vsock_keep(guest_port, host_port)` > 0: the
-  9p sessions of host file systems, whose state the host saved, js.md);
+  9p sessions of host file systems, whose state the host saved, ../.agents/js.md);
   listeners stay. kwserial hangs up every port that was open (the host
   keeps no port state), so its users see EOF and EIO and open it again.
   kwbt makes its hci_dev stale and leaves it to its work item to
@@ -215,7 +215,7 @@ kernel (SMP, below).
   that had a device; a work item on CPU 0 reads the ports from the new
   host.
   The other devices need no kernel help: their host side
-  restores what the kernel told it (js.md, Devices in snapshots).
+  restores what the kernel told it (../.agents/js.md, Devices in snapshots).
 
 ## Cost
 
@@ -235,15 +235,15 @@ kernel threads (riscv64 guest; the mechanism is ISA-neutral):
 ## SMP
 
 Parking and snapshots work on the SMP kernel (kwtest's `park:` check runs
-there; `test/api.test.ts` snapshots and restores machines on several
+there; `../test/api.test.ts` snapshots and restores machines on several
 CPUs).
 
 - **Holds**: a parked task stays held on its CPU (`migrate_disable()`
-  from its first run, smp.md), so it resumes there, on a fresh stack whose
+  from its first run, kernel/smp.md), so it resumes there, on a fresh stack whose
   old one that CPU's host drops (`is_new`), and `__ret_from_fork()` takes
   no second hold for it. `kw_park_self()` warns if a task parks unheld,
   movable or at a restart point. So a restore needs the snapshot's CPU
-  count (the host checks it, js.md).
+  count (the host checks it, ../.agents/js.md).
 - **kwparkd** is bound to CPU 0, where the device imports answer (a
   failed snapshot's `wasm_snapshot_point()`, the restore notifiers) and
   which leads the rendezvous.
@@ -353,7 +353,7 @@ CPUs).
   counts (no CPU waits for a lock or a csd there), `kw_tlb_lazy` and
   `kw_tlb_stale` (consistent with the saved state), `jit_busy` (no
   compile in progress) or the per-CPU clockevent expiries (the guest's
-  monotonic clock continues, on every CPU: js.md, CPU threads).
+  monotonic clock continues, on every CPU: ../.agents/js.md, CPU threads).
 - Cost (2026-11-19, Node, i7-10700K, base shell, a busy workload beside
   it): 12-15 ms per cycle on 2, 4 and 8 CPUs (users 1.5 ms, kernel threads
   about 12 ms waiting for a grace period, rendezvous 0.1 ms); kwtest's

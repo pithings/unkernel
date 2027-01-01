@@ -43,7 +43,7 @@ import { fileURLToPath } from "node:url";
 import { bundledKernelUrl, createKernel } from "../js/node.ts";
 
 const kernel = process.env.UNKERNEL_TEST_KERNEL ? path.resolve(process.env.UNKERNEL_TEST_KERNEL) : undefined;
-/** Does the bundle carry the SMP kernel (its patch; kernel.md, Two kernels)? */
+/** Does the bundle carry the SMP kernel (its patch; kernel/.agents/kernel.md, Two kernels)? */
 const hasSmpPatch = WebAssembly.Module.customSections(await WebAssembly.compile(readFileSync(kernel ?? fileURLToPath(bundledKernelUrl))), "unkernel.kernel.smp.kwpatch").length > 0;
 const distroDir = path.resolve(process.env.UNKERNEL_TEST_DISTRO_DIR ?? fileURLToPath(new URL("../vendor/build/distro/", import.meta.url)));
 const debian = path.join(distroDir, "debian.erofs");

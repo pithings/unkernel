@@ -5560,7 +5560,7 @@ static int cg_write(const char *path, const char *str)
 /*
  * A fork in a cpuset other than the root one keeps the parent's affinity
  * (cpuset_fork()): user tasks are held on their CPU (migrate_disable(),
- * kernel/smp.md), so cpus_ptr is one CPU once the parent has switched out,
+ * kernel/.agents/kernel/smp.md), so cpus_ptr is one CPU once the parent has switched out,
  * and a child given cpus_ptr kept only that CPU (nproc 1 under systemd,
  * which puts each service in a cpuset). In a cgroup2 cpuset made here,
  * after a sleep (so this task is held), the child's sched_getaffinity()
@@ -6043,7 +6043,7 @@ static void excl_smp_checks(void)
 /*
  * Moving tasks (SMP, more than one CPU online): a user task moves to
  * another CPU where it is switched out on its way to user mode, and starts
- * there on a fresh kernel stack (kernel.md, SMP). Its registers, FP state
+ * there on a fresh kernel stack (kernel/.agents/kernel.md, SMP). Its registers, FP state
  * (rounding mode, flags) and TLS must survive, as must signals and
  * wakeups; busy threads started on one CPU must spread; affinity changes
  * must take effect, for the caller itself, a busy thread and one asleep
@@ -6494,7 +6494,7 @@ static void mv_pingpong_check(void)
 }
 
 /*
- * Placement of held tasks (kernel.md, SMP). A thread asleep in read() on
+ * Placement of held tasks (kernel/.agents/kernel.md, SMP). A thread asleep in read() on
  * CPU 0, which a busy thread pinned there keeps busy, is woken from CPU 1
  * again and again: it must leave CPU 0 on one of its ways back to user
  * mode (to the waker's CPU, which is about to sleep, or an idle one) and

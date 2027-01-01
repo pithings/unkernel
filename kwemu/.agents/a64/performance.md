@@ -363,7 +363,7 @@ on 4 CPUs, against 506 MiB with 24 MiB from the start, whose structs
 +110 MiB, sqlite3.c +55 MiB, two Lua builds +320 MiB on 4 CPUs,
 `mj.mjs` +30 to +45 MiB). `MemTotal` was that of 24 MiB either way
 then; the kernel now lends a CPU's reserve to the guest until that CPU
-grows, and 24 MiB is the default maximum (../.agents/kernel.md, Lending the
+grows, and 24 MiB is the default maximum (../kernel/.agents/kernel.md, Lending the
 reserve).
 
 **Sizes**: `kwemu.o` (wasm64, ReleaseFast) 234 KB, 199.6 KB with
