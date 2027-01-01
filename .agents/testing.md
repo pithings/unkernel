@@ -205,19 +205,21 @@ Not in the workflow, so only the full matrix covers them: kwtest without
 the JIT on 2 CPUs, the api tests with `UNKERNEL_TEST_CPUS=2`, the block and net tests, the page (`web/test/`), and
 `fetchDistro()` and the page's build against a real release.
 
-`.github/workflows/kwemu.yml` tests kwemu on pushes and pull requests that
-touch `kwemu/`: `zig build test`, also with `-Dkwemu-atomics=true` and with
-`-Dkwemu-x86=false`, and `zig build test-x64`.
+`.github/workflows/kwemu.yml` tests kwemu: `zig build test`, also with
+`-Dkwemu-atomics=true` and with `-Dkwemu-x86=false`, and `zig build
+test-x64`. No push or pull request starts it: the kwemu release calls it,
+and it runs by hand on any ref.
 
 `.github/workflows/kwemu-release.yml` releases the kwemu libraries on their
 own; the maintainer runs it by hand from main (its `release` input unchecked
-makes it a build only). It runs `kwemu/release.sh --build`, which builds
+makes it a build and test only). It runs kwemu.yml's tests, which must pass
+before it publishes, and `kwemu/release.sh --build`, which builds
 `libkwemu.a`, `libkwemu-smp.a` and both without the x86 front end (`-nox86`)
 and packs them with `kw_emu.h` and their index `kwemu.json` (version, commit,
 ABI, Zig version, each file's size, sha256 and build options), `--reproduce`
 (a second build with empty caches must give the same files), then
 `--publish`: a GitHub release tagged `kwemu-v<version>`, not marked latest.
-It runs no tests. `kernel/release.sh` links the one pinned in `kernel/kwemu.pin`;
+`kernel/release.sh` links the one pinned in `kernel/kwemu.pin`;
 `kernel/build.sh` alone builds kwemu from source.
 
 `.github/workflows/kernel-release.yml` releases the UP and SMP kernels on

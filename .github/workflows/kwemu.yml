@@ -23,33 +23,24 @@
 # Binaryen's wasm-opt (the wasm32+jit runs: the harness lowered to a 32-bit
 # memory as the kernel is) is the release kernel/build.sh pins, downloaded by
 # `kernel/build.sh binaryen`, which needs nothing else of the kernel build.
-# So changes to that script and to tools/env.sh run this workflow too.
+#
+# It does not run on pushes or pull requests: kwemu-release.yml calls it, and
+# publishes only after every job here passed. By hand (Actions > kwemu > Run
+# workflow) it tests any ref.
 #
 # Cache: Zig and its build cache, one per job, by setup-zig.
 name: kwemu
 
 on:
-  pull_request:
-    paths:
-      - "kwemu/**"
-      - ".github/workflows/kwemu.yml"
-      - "kernel/build.sh"
-      - "tools/env.sh"
-  push:
-    branches: [main]
-    paths:
-      - "kwemu/**"
-      - ".github/workflows/kwemu.yml"
-      - "kernel/build.sh"
-      - "tools/env.sh"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: kwemu-${{ github.ref }}
-  cancel-in-progress: true
+  group: kwemu-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 defaults:
   run:

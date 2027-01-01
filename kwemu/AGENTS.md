@@ -36,7 +36,7 @@ zig build test-x64    # x86 unit tests and guests against this x86 machine's CPU
 kernel. ../.agents/testing.md has the checks per area.
 `../.github/workflows/kwemu.yml` runs `zig build test`, also with
 `-Dkwemu-atomics=true` and with `-Dkwemu-x86=false`, and `zig build
-test-x64` on pushes and pull requests that touch this directory.
+test-x64` for a kwemu release and by hand, not on pushes or pull requests.
 
 `release.sh` builds the libraries a kernel links, compares a second build,
 and publishes them as the GitHub release `kwemu-v<version>` (a

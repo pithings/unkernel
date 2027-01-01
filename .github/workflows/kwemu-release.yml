@@ -8,9 +8,10 @@
 # kwemu-v<version>. kwemu/release.sh does the packing and the publishing;
 # this file gives it a runner and its tools.
 #
-# It runs no tests: kwemu.yml does, on every push to main that touches
-# kwemu/. It does build everything twice, the second time with empty caches,
-# and fails if the files differ.
+# It runs kwemu's tests, the jobs of kwemu.yml, which nothing else starts (but
+# a run by hand), beside the build, and publishes only when they passed. It
+# builds everything twice, the second time with empty caches, and fails if
+# the files differ.
 #
 # The release is not marked latest: the latest release stays the kernel's
 # (release.yml), which the SDK and the page download from. The tag does not
@@ -19,8 +20,8 @@
 # Runs only by hand, from main (Actions > kwemu release > Run workflow).
 # The version is <package.json version>-<YYMMDD>-<commit> (the commit's UTC
 # date and short hash), as release.yml's. Unchecking "release" makes it a
-# build only: the packed files are the run's artifact "kwemu-release", and
-# nothing is tagged or published. Any other ref is refused before anything
+# build and test only: the packed files are the run's artifact
+# "kwemu-release", and nothing is tagged or published. Any other ref is refused before anything
 # is built.
 name: kwemu release
 
@@ -28,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: Tag this commit kwemu-v<version>-<YYMMDD>-<commit> and publish a GitHub release (unchecked = build only)
+        description: Tag this commit kwemu-v<version>-<YYMMDD>-<commit> and publish a GitHub release (unchecked = build and test only)
         type: boolean
         default: true
 
@@ -70,6 +71,11 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "ok: $GITHUB_SHA, $([ "$RELEASE_INPUT" = true ] && echo "release" || echo "build") of kwemu-v$version"
 
+  test:
+    name: Test
+    needs: guard
+    uses: ./.github/workflows/kwemu.yml
+
   build:
     name: Build and pack
     needs: guard
@@ -105,7 +111,7 @@ jobs:
   # file against kwemu.json before it uploads.
   release:
     name: Publish on GitHub
-    needs: [guard, build]
+    needs: [guard, build, test]
     if: inputs.release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
