@@ -9,7 +9,8 @@
 // Integration): the kernel calls the suspending import `wasm_switch_to`,
 // which parks the current stack on a promise and resumes (or starts) the
 // next task. Idle and periodic yields are suspending imports as well, which
-// is when the host event loop gets to run (console input, timers).
+// is when the host event loop gets to run (console input, timers); a switch
+// lets it run too when the guest just gave the host work (hostWork).
 //
 // Imports: generic services (clocks, randomness, console, idle, yield, exit,
 // command line, initrd) are a WASI preview 1 subset (wasi.ts); task
@@ -49,7 +50,7 @@ import { HOLD_CLOCK_LAG_MS, SNAPSHOT_BUSY_RETRIES, SNAPSHOT_BUSY_RETRY_MS, SNAPS
 import { SMP_PATCH_SECTION } from "./kpatch.ts";
 import { VirtioHost, type VirtioDeviceFactory, type VirtioDeviceModel } from "./virtio.ts";
 import { VsockDevice } from "./vsock.ts";
-import { STACK_DROPPED, WasiHost, dropStack, stackDropped } from "./wasi.ts";
+import { STACK_DROPPED, WasiHost, dropStack, kernelsYielding, stackDropped, yieldToEventLoop } from "./wasi.ts";
 import { errorText } from "./output.ts";
 
 const IRQ_CONSOLE = 1;
@@ -137,6 +138,8 @@ export interface KernelStats {
 	switches: number;
 	idles: number;
 	yields: number;
+	/** Task switches that let the host's event loop run first (Kernel.hostWork). */
+	hostTurns: number;
 }
 
 export interface KernelConfig {
@@ -398,6 +401,14 @@ export class Kernel {
 	idleWake: (() => void) | null;
 	/** task -> resolve(lastTask) */
 	resumers: Map<bigint, Resolver>;
+	/**
+	 * The guest gave the host something that goes on in the host's event
+	 * loop (a vsock packet, an shm answer), so the next task switch lets the
+	 * loop run once first. The guest task that waits for the host sleeps by
+	 * then, and a busy one would run up to 20 ms, until its yield, before the
+	 * loop does.
+	 */
+	hostWork = false;
 	onStage: (stage: BootStage, detail?: MemoryStage | ExitResult) => void;
 	/** Settles with the first exit (halt, panic, trap, fatal, stop). */
 	exited: Promise<ExitResult>;
@@ -545,7 +556,7 @@ export class Kernel {
 		const exit = new AbortController();
 		this.exitSignal = exit.signal;
 		void this.exited.then((res) => exit.abort(new Error(`the kernel has ended (${res.reason})`)));
-		this.stats = { switches: 0, idles: 0, yields: 0 };
+		this.stats = { switches: 0, idles: 0, yields: 0, hostTurns: 0 };
 		this.block = new BlockHost(this, opts.disks ?? []);
 		const smp = WebAssembly.Module.imports(opts.module).some((i) => i.module === "unkernel" && i.name === "wasm_cpu_start");
 		const cpus = Math.max(1, Math.floor(opts.cpus ?? 1));
@@ -584,7 +595,7 @@ export class Kernel {
 		this.vsock = new VsockDevice({ enabled: opts.vsock, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_VSOCK), onPacket: opts.onVsockPacket, onInit: opts.onVsockInit });
 		this.syncReports = WebAssembly.Module.imports(opts.module).some((i) => i.module === "unkernel" && i.name === "wasm_sync_end");
 		this.shm = new ShmDevice({
-			enabled: opts.shm, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_SHM),
+			enabled: opts.shm, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_SHM), onReply: () => { this.hostWork = true; },
 			driver: WebAssembly.Module.imports(opts.module).some((i) => i.module === "unkernel" && i.name === "wasm_driver_shm_init"),
 		});
 		this.virtio = new VirtioHost({ memory: () => this.memory, raise: () => this.raiseIrq(IRQ_VIRTIO), log: this.log });
@@ -1354,6 +1365,46 @@ export class Kernel {
 		if (w) w();
 	}
 
+	/** wasm_switch_to: `prev` is parked, run `next`. */
+	runTask(prev: bigint, next: bigint, isNew: boolean): void {
+		if (isNew) {
+			// A parked task resumes on a fresh stack too (park.c): drop
+			// its old one, which never runs again.
+			dropStack(this.resumers, next);
+			queueMicrotask(() => {
+				this.retFromFork(prev, next).then(
+					() => this.fatal("task returned from ret_from_fork"),
+					(e) => this.onTrap(e));
+			});
+		} else {
+			const resume = this.resumers.get(next);
+			if (!resume) {
+				this.fatal(`switch to unknown task 0x${next.toString(16)}`);
+			} else {
+				this.resumers.delete(next);
+				resume(prev);
+			}
+		}
+	}
+
+	/**
+	 * Does the host's event loop run before the next task (hostWork)? Not with
+	 * other CPUs, which would spin on this one's run queue lock (the kernel
+	 * holds it across a switch), nor while another busy kernel on this thread
+	 * waits for the loop, which would run that one for up to 20 ms first.
+	 */
+	hostTurnDue(): boolean {
+		return this.hostWork && this.cpus === 1 && !kernelsYielding();
+	}
+
+	/** runTask() once the host's event loop has run (hostWork). `next` stays in `resumers` meanwhile, so that an exit unwinds it. */
+	async runAfterHostTurn(prev: bigint, next: bigint, isNew: boolean): Promise<void> {
+		this.hostWork = false;
+		this.stats.hostTurns++;
+		await yieldToEventLoop();
+		if (!this.result) this.runTask(prev, next, isNew);
+	}
+
 	imports(): WebAssembly.Imports {
 		const k = this;
 		const unkernel: Record<string, unknown> = {
@@ -1390,24 +1441,8 @@ export class Kernel {
 				const parked = prevDead
 					? stackDropped()
 					: new Promise<bigint>((r) => k.resumers.set(prev, r));
-				if (isNew) {
-					// A parked task resumes on a fresh stack too (park.c): drop
-					// its old one, which never runs again.
-					dropStack(k.resumers, next);
-					queueMicrotask(() => {
-						k.retFromFork(prev, next).then(
-							() => k.fatal("task returned from ret_from_fork"),
-							(e) => k.onTrap(e));
-					});
-				} else {
-					const resume = k.resumers.get(next);
-					if (!resume) {
-						k.fatal(`switch to unknown task 0x${next.toString(16)}`);
-					} else {
-						k.resumers.delete(next);
-						resume(prev);
-					}
-				}
+				if (k.hostTurnDue()) void k.runAfterHostTurn(prev, next, !!isNew);
+				else k.runTask(prev, next, !!isNew);
 				return parked;
 			}),
 		};

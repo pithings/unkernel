@@ -323,6 +323,21 @@ a patch re-export.
   returns a promise. Every other import must return synchronously; in
   particular `wasm_driver_block_submit` is called by blk-mq in atomic
   context, and the console's zero-timeout `poll_oneoff` must not suspend.
+- **The host's turn**: the host's event loop runs only while the kernel is
+  suspended, so a busy task keeps it waiting until the 20 ms yield. When
+  the guest gave the host work that goes on there (`Kernel.hostWork`: a
+  vsock packet for an inline machine's `VsockHost` that somebody may wait
+  for, js.md, or kwshm's answer to a request), the next `wasm_switch_to`
+  lets the loop run once before `next` runs (`runAfterHostTurn()`). Both
+  tasks stay in `resumers` meanwhile, so an exit in that turn unwinds them
+  and `next` never runs. IRQ bits set in it are taken at the next slice
+  end, or before the idle wait. Not with more than one CPU: the kernel
+  holds the CPU's run queue lock across the switch, and the others would
+  spin on it. Not while another busy kernel on the thread waits for the
+  loop, which would run that one up to its own yield: with four such
+  machines a `vm.exec()` took 490 ms instead of 84 (2026-12-28). Not for a
+  worker's vsock packets, which leave in a microtask and are answered from
+  another thread.
 - `Kernel.stop()` and every exit unwind the kernel's stacks: each parked
   task's suspended import, and the next suspending import the running one
   reaches, throws `STACK_DROPPED` (js/core/wasi.ts), which runs no kernel

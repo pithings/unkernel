@@ -203,6 +203,8 @@ export interface ShmDeviceOptions {
 	memory: () => WebAssembly.Memory;
 	/** Set IRQ_SHM and wake the kernel. */
 	raise: () => void;
+	/** The kernel answered a request (inside the import). */
+	onReply?: () => void;
 }
 
 export interface ShmDeviceStats {
@@ -253,6 +255,7 @@ export class ShmDevice {
 	#nextTag = 1;
 	#memory: () => WebAssembly.Memory;
 	#raise: () => void;
+	#onReply: (() => void) | undefined;
 	#closed = false;
 	#encoder = new TextEncoder();
 
@@ -261,6 +264,7 @@ export class ShmDevice {
 		this.driver = opts.driver ?? true;
 		this.#memory = opts.memory;
 		this.#raise = opts.raise;
+		this.#onReply = opts.onReply;
 	}
 
 	imports(): Record<string, unknown> {
@@ -308,6 +312,7 @@ export class ShmDevice {
 					this.stats.failed++;
 					p.reject(errnoError(-result, p.what));
 				} else p.resolve(result);
+				this.#onReply?.();
 			},
 		};
 	}

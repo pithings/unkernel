@@ -128,14 +128,25 @@ type RefPort = MessagePort & { ref?: () => void; unref?: () => void };
 let yieldChannel: MessageChannel | undefined;
 /** Waiting yields, oldest first: one message, so one task, each (as with a channel per yield). */
 const yieldWaiters: (() => void)[] = [];
+let yielding = 0;
+
+/** Kernels on this thread that wait in yieldToEventLoop(): each runs on, a busy one for up to 20 ms, when the loop comes to it. */
+export const kernelsYielding = (): number => yielding;
 
 export function yieldToEventLoop(): Promise<void> {
-	if (typeof setImmediate === "function") return new Promise((r) => setImmediate(r));
+	yielding++;
+	if (typeof setImmediate === "function") {
+		return new Promise((r) => setImmediate(() => {
+			yielding--;
+			r();
+		}));
+	}
 	if (!yieldChannel) {
 		const ch = new MessageChannel();
 		const port1 = ch.port1 as RefPort;
 		port1.onmessage = () => {
 			const r = yieldWaiters.shift();
+			yielding--;
 			if (!yieldWaiters.length) port1.unref?.();
 			r?.();
 		};

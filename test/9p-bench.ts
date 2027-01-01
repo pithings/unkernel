@@ -5,10 +5,11 @@
 // tmpfs as the baseline. Prints a markdown table row; .agents/js.md has dated
 // results.
 //
-//   node test/9p-bench.ts [--worker] [--no-jit] [--node] [--quick]
+//   node test/9p-bench.ts [--worker] [--no-jit] [--node] [--quick] [--busy]
 //   UNKERNEL_TEST_KERNEL=path ...   another bundle instead of the bundled kernel
 //
 // --node serves a temp directory through nodeFs() instead of a MemoryFs.
+// --busy runs everything, tmpfs included, beside a loop in the guest that never sleeps.
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -19,6 +20,7 @@ const flag = (f: string) => argv.includes(f);
 const worker = flag("--worker");
 const jit = !flag("--no-jit");
 const quick = flag("--quick");
+const busy = flag("--busy");
 const BIG = 16 << 20;
 const TREE_DIRS = 30, TREE_FILES = 100; // the metadata workload: 3000 small files
 
@@ -62,6 +64,7 @@ const rows: Array<Record<string, string>> = [];
 try {
 	await sh("true");
 	const boot = performance.now() - t0;
+	if (busy) await sh("while :; do :; done > /dev/null 2>&1 < /dev/null &");
 	// tmpfs baselines (the same files)
 	await sh(`mkdir -p /tmp/b/a/b/c /tmp/b/many && echo hello > /tmp/b/small.txt && echo deep > /tmp/b/a/b/c/deep.txt && cd /tmp/b/many && ${loop("echo $i > f$i", 1000)}`);
 	await sh(`cd /tmp/b && for d in $(seq 0 ${TREE_DIRS - 1}); do mkdir -p tree/d$d; for f in $(seq 0 ${TREE_FILES - 1}); do printf 'file %s\\n%.0s' $d/$f 1 2 3 4 > tree/d$d/f$f.txt; done; done`);
@@ -74,13 +77,13 @@ try {
 		create: (await sh("mkdir -p /tmp/b/c && cd /tmp/b/c && " + loop("echo $i > n$i", 200))).ms,
 		work: (await sh(work("/tmp/b"))).ms,
 	};
-	console.log(`booted in ${boot.toFixed(0)} ms; ${worker ? "worker" : "inline"}, jit ${jit}, ${flag("--node") ? "nodeFs" : "MemoryFs"}; ${new Date().toISOString().slice(0, 10)}; tmpfs workload ${base.work.toFixed(0)} ms`);
+	console.log(`booted in ${boot.toFixed(0)} ms; ${worker ? "worker" : "inline"}, jit ${jit}, ${flag("--node") ? "nodeFs" : "MemoryFs"}${busy ? ", busy guest" : ""}; ${new Date().toISOString().slice(0, 10)}; tmpfs workload ${base.work.toFixed(0)} ms`);
 	// The first pass pays for JIT compiling the shell loops, dd, find and tar: run it once unreported.
 	for (const i of [0, 1]) {
 		const dir = `/mnt/bench${i}`;
 		const m = await vm.mount(dir, makeFs());
 		const s = () => m.stats.requests;
-		const row: Record<string, string> = { run: `${worker ? "worker" : "inline"}${flag("--node") ? ", nodeFs" : ""}` };
+		const row: Record<string, string> = { run: `${worker ? "worker" : "inline"}${flag("--node") ? ", nodeFs" : ""}${busy ? ", busy guest" : ""}` };
 		await sh(`[ -e ${dir}/small.txt ] && [ -e ${dir}/a/b/c/deep.txt ]`);
 		let q = s();
 		const st = await sh(loop(`[ -e ${dir}/small.txt ]`));

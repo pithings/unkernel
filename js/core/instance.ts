@@ -1317,7 +1317,7 @@ export async function bootLocalKernel(
 			cameraStore: graphics?.cameraStore,
 			virtioDevices: opts.virtioDevices ?? graphics?.gx.devices,
 			vsock: !!vopt,
-			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
+			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => { if (vsock.receive(pkt)) kernel.hostWork = true; }),
 			onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
 			shm: !!opts.shm,
 			serialPorts: nSerial,

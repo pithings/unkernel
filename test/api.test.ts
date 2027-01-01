@@ -4649,6 +4649,149 @@ describe("api: worker-mode capture from a source on this thread, after the concu
 	for (const register of ownerThreadTests) register();
 });
 
+// A busy task keeps the host's event loop from running until the kernel's 20 ms yield, so a switch after a send lets the loop run first.
+// Not in the concurrent suite: another busy machine on this thread puts these turns off.
+describe("api: the host runs before the guest's next task when the guest sent it something (inline)", {
+	skip: ((testCpus ?? 1) > 1 && "not with other CPUs") || (!kernelHasVsock && "the kernel under test has no kwvsock") || (!kernelHas9p && "the kernel under test has no 9p"),
+}, () => {
+	const FILES = 40;
+	const mounts = () => {
+		const fs = new MemoryFs();
+		for (let i = 0; i < FILES; i++) fs.writeFile(`/f${i}`, `file ${i}\n`);
+		return { "/mnt/h": fs };
+	};
+	/** Read every file beside a loop that never sleeps; `forks`: beside one that starts processes. */
+	const readBeside = (forks = false) => `while :; do ${forks ? "/bin/true" : ":"}; done & i=0; while [ $i -lt ${FILES} ]; do read x < /mnt/h/f$i; echo "$x"; i=$((i+1)); done; kill $!`;
+	const read = Array.from({ length: FILES }, (_, i) => `file ${i}\n`).join("");
+	/** Call `fn` inside the host's first turn before a new task, or before a resumed one. */
+	const inTurn = (vm: KernelHandle, isNew: boolean, fn: () => void) => {
+		assert.ok(vm instanceof sdk.KernelInstance);
+		const k = vm.kernel, give = k.runAfterHostTurn;
+		k.runAfterHostTurn = (prev, next, fresh) => {
+			const turn = give.call(k, prev, next, fresh);
+			if (fresh === isNew) {
+				k.runAfterHostTurn = give;
+				queueMicrotask(fn);
+			}
+			return turn;
+		};
+	};
+
+	test("a 9p answer is there before a busy task runs up to its yield", async (t) => {
+		const vm = await boot(t, { log: () => {}, memoryMiB: 512, mounts: mounts() });
+		assert.ok(vm instanceof sdk.KernelInstance);
+		await vm.exec("true"); // kwtty is up, the mount too
+		const { vsock, stats } = vm.kernel, RW = 5;
+		const { onPacket, deliver } = vsock;
+		let asked = -1, answers = 0, late = 0;
+		vsock.onPacket = (pkt) => {
+			if (sdk.decodeVsockHeader(pkt).op === RW) asked = stats.yields;
+			onPacket!(pkt);
+		};
+		vsock.deliver = (pkt) => {
+			if (sdk.decodeVsockHeader(pkt).op === RW && asked >= 0) {
+				answers++;
+				if (stats.yields !== asked) late++;
+				asked = -1;
+			}
+			deliver.call(vsock, pkt);
+		};
+		assert.equal((await vm.exec("sh", ["-c", readBeside()])).stdout, read);
+		assert.ok(answers >= 2 * FILES, `${answers} answers for ${FILES} files`);
+		assert.ok(late <= answers / 10, `${late} of ${answers} answers came after the kernel had yielded`);
+	});
+
+	test("streamed output, which waits for no answer, gets a few turns and not one for each packet", async (t) => {
+		const vm = await boot(t, { log: () => {}, memoryMiB: 512 });
+		assert.ok(vm instanceof sdk.KernelInstance);
+		await vm.exec("true");
+		const { onPacket } = vm.kernel.vsock, before = vm.kernel.stats.hostTurns;
+		let packets = 0;
+		vm.kernel.vsock.onPacket = (pkt) => {
+			packets++;
+			onPacket!(pkt);
+		};
+		assert.equal((await vm.exec("dd", ["if=/dev/zero", "bs=64k", "count=64"])).stdout.length, 4 << 20);
+		const turns = vm.kernel.stats.hostTurns - before;
+		assert.ok(packets >= 64 && turns > 0 && turns <= packets / 4, `${turns} turns for ${packets} packets`);
+	});
+
+	test("no turn while another busy machine on this thread waits for one, which would run it up to its yield first", async (t) => {
+		const [vm, other] = await Promise.all([boot(t, { log: () => {} }), boot(t, { log: () => {} })]);
+		assert.ok(vm instanceof sdk.KernelInstance);
+		await Promise.all([vm.exec("true"), other.exec("true")]);
+		const { stats } = vm.kernel;
+		const pid = (await other.exec("sh", ["-c", "while :; do :; done > /dev/null 2>&1 < /dev/null & echo $!"])).stdout.trim();
+		const before = stats.hostTurns;
+		for (let i = 0; i < 5; i++) await vm.exec("true");
+		const beside = stats.hostTurns - before;
+		assert.equal((await other.exec("kill", ["-9", pid])).exitCode, 0);
+		for (let i = 0; i < 50 && stats.hostTurns - before - beside < 5; i++) await vm.exec("true");
+		assert.ok(beside <= 2, `${beside} turns beside a busy machine`);
+		assert.ok(stats.hostTurns - before - beside >= 5, "the turns did not come back once the other machine was idle");
+	});
+
+	test("shm: open() has its answer before a busy task runs up to its yield", { skip: !kernelHasShm && "the kernel under test has no kwshm" }, async (t) => {
+		const vm = await boot(t, { log: () => {}, shm: true });
+		assert.ok(vm instanceof sdk.KernelInstance);
+		assert.equal((await vm.exec("sh", ["-c", "echo hi > /dev/shm/x; while :; do :; done > /dev/null 2>&1 < /dev/null &"])).exitCode, 0);
+		const { shm, stats } = vm.kernel, { onAttach } = shm;
+		let attached = -1, late = 0;
+		shm.onAttach = (info) => {
+			attached = stats.yields;
+			onAttach?.(info);
+		};
+		for (let i = 0; i < 10; i++) {
+			const file = await vm.shm!.open("x");
+			if (stats.yields !== attached) late++;
+			await file.close();
+		}
+		assert.ok(late <= 3, `${late} of 10 answers came after the kernel had yielded`);
+	});
+
+	for (const isNew of [false, true]) test(`stop() in that turn: ${isNew ? "a new" : "the next"} task never runs, and the memory is garbage collected`, async () => {
+		setFlagsFromString("--expose-gc");
+		const gc = runInNewContext("gc") as () => void;
+		const memory = await (async () => {
+			const vm = await createKernel({ kernel: testKernel, log: () => {}, memoryMiB: 512, mounts: mounts() });
+			try {
+				await vm.exec("true");
+				const image = () => Buffer.from(vm.kernel.u8().slice(0, Number((vm.kernel.exports!._end as WebAssembly.Global).value)));
+				let atStop: Buffer | undefined, ran = false;
+				inTurn(vm, isNew, () => {
+					void vm.stop({ reason: "in the host's turn" });
+					atStop = image();
+					vm.kernel.runTask = () => { ran = true; };
+				});
+				void vm.exec("sh", ["-c", readBeside(isNew)]).catch(() => {});
+				assert.equal((await vm.exited).reason, "in the host's turn");
+				await new Promise((r) => setTimeout(r, 50));
+				assert.ok(!ran && atStop!.equals(image()), "the kernel ran on after the stop");
+				return new WeakRef(vm.kernel.memory);
+			} finally {
+				await vm.stop({ reason: "test over" });
+			}
+		})();
+		for (let i = 0; i < 50 && memory.deref(); i++) {
+			await new Promise((r) => setTimeout(r, 20));
+			gc();
+		}
+		assert.equal(memory.deref(), undefined, "the stopped kernel's memory is still reachable");
+	});
+
+	test("snapshot() asked for in that turn: the guest reads on, and so does a restored one", async (t) => {
+		const vm = await boot(t, { log: () => {}, memoryMiB: 512, mounts: mounts() });
+		await vm.exec("true");
+		const asked = new Promise<Promise<import("../js/node.ts").KernelSnapshot>>((resolve) => inTurn(vm, false, () => resolve(vm.snapshot())));
+		const reading = vm.exec("sh", ["-c", readBeside()]);
+		const snap = await (await asked);
+		assert.equal((await reading).stdout, read);
+		await vm.stop();
+		const vm2 = await boot(t, { log: () => {}, restore: snap, mounts: mounts() });
+		assert.equal((await vm2.exec("sh", ["-c", readBeside()])).stdout, read);
+	});
+});
+
 // Memory reclaim drops host files' dentries, whose fids it clunks: nothing in it may wait for a packet from the host.
 // After the concurrent suite: a guest that drops and reads its files over and over keeps this thread busy for seconds.
 for (const { worker, name } of MODES) describe(`host file systems in a guest short of memory (${name})`,

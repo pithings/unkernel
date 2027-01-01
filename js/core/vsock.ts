@@ -67,6 +67,8 @@ const FIRST_HOST_PORT = 49152;
 const CLOSE_TIMEOUT_MS = 8000;
 /** While the guest's credit stays exhausted, how often to send CREDIT_REQUEST again. */
 const CREDIT_RETRY_MS = 500;
+/** More packets of data in a row than this, none sent back, are a stream (a program's output) that waits for no answer; a 9p write of 128 KiB takes fewer. */
+const STREAM_PACKETS = 16;
 /** Connections waiting in a listener for accept() before further requests are refused. */
 const BACKLOG = 128;
 
@@ -453,6 +455,8 @@ class Connection implements VsockConnection {
 	#fwdCnt = 0;
 	#sentFwd = 0;
 	#rc!: ReadableStreamDefaultController<Uint8Array>;
+	/** Packets of data that came since the host last sent some. */
+	#unanswered = 0;
 	#wantRead = false;
 	#readDone = false;
 	#readCancelled = false;
@@ -505,6 +509,12 @@ class Connection implements VsockConnection {
 
 	get key(): string {
 		return `${this.localPort}:${this.remotePort}`;
+	}
+
+	/** May the guest, or a write here, wait for what the host does with this packet from the guest? Asked before receive(). */
+	urgent(op: number): boolean {
+		if (op === VSOCK_OP_CREDIT_UPDATE) return this.#tx.length > 0;
+		return op !== VSOCK_OP_RW || ++this.#unanswered <= STREAM_PACKETS;
 	}
 
 	/**
@@ -699,6 +709,7 @@ class Connection implements VsockConnection {
 			const item = this.#tx[0]!;
 			const n = Math.min(credit, this.#host.maxPayload, item.data.length - item.at);
 			this.#send(VSOCK_OP_RW, 0, item.data.subarray(item.at, item.at + n));
+			this.#unanswered = 0;
 			this.#txCnt = (this.#txCnt + n) >>> 0;
 			this.#host.stats.bytesOut += n;
 			item.at += n;
@@ -998,28 +1009,29 @@ export class VsockHost implements Vsock {
 		}));
 	}
 
-	/** A packet from the guest. */
-	receive(pkt: Uint8Array): void {
-		if (this.#down || pkt.length < VSOCK_HEADER_SIZE) return;
+	/** A packet from the guest. True if the guest or a write here may wait for what the host does with it (Kernel.hostWork). */
+	receive(pkt: Uint8Array): boolean {
+		if (this.#down || pkt.length < VSOCK_HEADER_SIZE) return false;
 		const h = decodeVsockHeader(pkt);
 		if (h.dstCid !== VSOCK_HOST_CID || h.len !== pkt.length - VSOCK_HEADER_SIZE) {
 			this.stats.violations++;
-			return;
+			return false;
 		}
 		if (h.type !== VSOCK_TYPE_STREAM) {
 			this.stats.violations++;
 			this.#refuse(h);
-			return;
+			return false;
 		}
 		const conn = this.#conns.get(`${h.dstPort}:${h.srcPort}`);
 		if (conn) {
+			const urgent = conn.urgent(h.op);
 			if (h.op === VSOCK_OP_REQUEST) conn.reset();
 			else conn.receive(h, pkt);
-			return;
+			return urgent;
 		}
 		if (h.op !== VSOCK_OP_REQUEST) {
 			this.#refuse(h);
-			return;
+			return false;
 		}
 		const l = this.#listeners.get(h.dstPort);
 		if (!l || l.full) {
@@ -1030,7 +1042,7 @@ export class VsockHost implements Vsock {
 					try { cb(); } catch (e) { this.log(`[vsock] knock handler on port ${h.dstPort} threw: ${errorText(e)}`); }
 				}
 			}
-			return;
+			return true;
 		}
 		const c = new Connection(this, h.dstPort, h.srcPort, "established");
 		this.#conns.set(c.key, c);
@@ -1039,6 +1051,7 @@ export class VsockHost implements Vsock {
 		c.receive({ ...h, op: VSOCK_OP_CREDIT_UPDATE }, pkt); // the guest's credit
 		this.sendPacket(encodeVsockPacket(c.header(VSOCK_OP_RESPONSE)));
 		l.offer(c);
+		return true;
 	}
 
 	/** The kernel exited: every connection ends (ECONNABORTED), listeners return null. */
