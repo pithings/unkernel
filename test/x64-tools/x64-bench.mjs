@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpus, hostname, platform, release } from "node:os";
 import { Session } from "node:inspector/promises";
-import { createJitHost } from "../kwemu-jit-host.mjs";
+import { createJitHost } from "../../kwemu/test/kwemu-jit-host.mjs";
 
 const [specPath, outPath] = process.argv.slice(2);
 if (!specPath || !outPath) throw new Error("usage: node test/x64-tools/x64-bench.mjs SPEC.json OUTPUT.json");

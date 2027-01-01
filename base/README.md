@@ -8,7 +8,7 @@ puts on top of every distro's root, the guest tools and the kernel's test
 programs. The distro images it mounts under an overlay root are in
 [distros/](../distros/README.md). Behaviour and invariants:
 `.agents/kernel/guest.md` and `.agents/data-disk.md` (the overlay root on
-the data disk). `test/guest/` is unrelated: kwemu's own test programs.
+the data disk). `kwemu/test/guest/` is unrelated: kwemu's own test programs.
 
 ```sh
 base/build.sh                        # vendor/build/initramfs/base.cpio (+ base-test.cpio)

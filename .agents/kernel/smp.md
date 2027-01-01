@@ -3,7 +3,7 @@
 The `CONFIG_SMP` build of the same tree: `make kw_defconfig kw_smp.config`
 (`arch/wasm/configs/kw_smp.config`: SMP, `NR_CPUS` 16, and the options
 of a Kubernetes node, config.md), linked with
-`--shared-memory`, with kwemu built by `zig build -Dkwemu-atomics=true`.
+`--shared-memory`, with kwemu built by `zig build -Dkwemu-atomics=true` (in `kwemu/`).
 `kernel/build.sh smp` builds it into `vendor/build/kernel-smp` (kernel.md,
 Two kernels). Every SMP piece is `#ifdef CONFIG_SMP` or compiles away, so
 the UP build does not change. Status and open issues: status.md item 8.
@@ -295,7 +295,7 @@ times, all resumed in place, and restarted 6 kthreads on 2 CPUs, 21 on 4.
   in the mask that uses the mm.
 - New code: a guest's IC IVAU on one CPU reaches every CPU at its next
   block boundary through kwemu's code epoch; the kernel does nothing
-  (kw_emu.h; a64/tier.md, Coherence).
+  (kw_emu.h; kwemu/.agents/a64/tier.md, Coherence).
 - Flushes do not wait for a CPU that cannot be using the mm's
   translations at that moment; instead they mark it, and it flushes
   everything before it runs user code or uaccess for that mm again:
@@ -313,7 +313,7 @@ times, all resumed in place, and restarted 6 kthreads on 2 CPUs, 21 on 4.
     reads `jit_busy` (acquire, pairing with kwemu's release store, so the
     user stores made before the compile are visible). kwemu clears
     `jit_busy`, then takes `flush_all` and flushes everything before it
-    runs user code (`kw_flush_later()`, tlb.c; kwemu.md, JIT on several
+    runs user code (`kw_flush_later()`, tlb.c; kwemu/.agents/kwemu.md, JIT on several
     CPUs).
 
   `flush_tlb_all()` skips them too. Unlike on x86 this holds when page
@@ -499,11 +499,11 @@ So:
 
 Each CPU has its own `struct kw_cpu`, with the ISA CPU 0 enabled, and its
 own JIT tier compiling into its own instance's function table through its
-own host (kwemu.md, JIT on several CPUs). A `kw_cpu` is used only by its
+own host (kwemu/.agents/kwemu.md, JIT on several CPUs). A `kw_cpu` is used only by its
 CPU's instance (`wasm_kw_cpu` is `kw_cpus[smp_processor_id()]`, and a task
 that moves starts afresh on the new CPU), so nothing compiled on one CPU is
 reachable from another. The atomics build makes exclusives, LSE and
-barriers atomic (a64/isa.md, Exclusives).
+barriers atomic (kwemu/.agents/a64/isa.md, Exclusives).
 
 ## Costs
 
@@ -537,4 +537,4 @@ mechanisms are the same):
   fault waited for CPU 0's flush) and forks and reaps a child in 80 µs
   (118 µs); the plain teardown clear saves 4.3 ns per mapped page at exit.
 
-With the JIT on every CPU: kwemu.md, Numbers, SMP with the JIT.
+With the JIT on every CPU: kwemu/.agents/kwemu.md, Numbers, SMP with the JIT.

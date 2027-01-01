@@ -339,7 +339,7 @@ above 4 GiB it refuses with `VK_ERROR_OUT_OF_HOST_MEMORY`.
    (ERROR_NOACCESS). A JIT region could then mix 32-bit and 64-bit code,
    which truncated RIP and crashed wineserver on `amd64`; the new WoW64 runs
    both modes in one process, so this was probably the same bug (inferred).
-   With it fixed (kwemu.md, ISA identity), 52 of 52 fresh `wow64` prefixes
+   With it fixed (kwemu/.agents/kwemu.md, ISA identity), 52 of 52 fresh `wow64` prefixes
    worked on 2026-12-30.
 4. **D3D features wined3d cannot get from WebGL2.** `probe9.exe` and
    `probe11.exe` (`test/wine/apps`) on `proton-arm64`, real GPU, 2026-12-30:
@@ -462,7 +462,7 @@ first run, not recorded for the others):
   way on `gl` and `vk`.
 - wined3d beats DXVK for Doom's Direct3D 9 on the page, so the tile keeps it.
 - FEX moves x86's carry through NZCV. `MSR NZCV` in the JIT and FEAT_FlagM
-  (a64/performance.md) took Doom on DXVK under Xvfb, one CPU, from 25 to
+  (kwemu/.agents/a64/performance.md) took Doom on DXVK under Xvfb, one CPU, from 25 to
   41 frames/s with sound (medians of 5, load average 5 to 10) and from 67.5 to 75
   without (medians of 6, load average 7 to 23). On four CPUs they made no
   difference that shows (63 to 68 before, 64 to 69 after; the page 186 to 197
@@ -484,7 +484,7 @@ counters.
 Not done, with what is known:
 
 - **A TLB per address space.** Each switch of address space flushes the TLB
-  (kwemu.md). Doom on `gl` under Xvfb, one CPU, `csmt=0`: 11,000 flushes, a
+  (kwemu/.agents/kwemu.md). Doom on `gl` under Xvfb, one CPU, `csmt=0`: 11,000 flushes, a
   million page walks and 1.4 million block revalidations a second, but
   `flushAll` and `translate` themselves are under 2% of the time; what the
   walks and revalidations cost inside the run loop is not known. 23% of the

@@ -185,7 +185,7 @@ Open:
 
 ## Roadmap
 
-1. **JIT and interpreter** (a64/performance.md, Next levers; kwemu.md,
+1. **JIT and interpreter** (kwemu/.agents/a64/performance.md, Next levers; kwemu/.agents/kwemu.md,
    Next steps). Node, Bun and Claude Code, in order: measure V8's
    worker-thread cycles and the decode share again; more tenured capacity
    or a second-chance ring (mixed sequences still evict compiled code;
@@ -200,12 +200,12 @@ Open:
    all measured and rejected): structured forward branches for hops
    inside a region and a shorter path through the chained exit (in
    progress, unmeasured), then the two causes of run-to-run variance
-   (kwemu.md, Next steps). Apk
+   (kwemu/.agents/kwemu.md, Next steps). Apk
    and shell: `run`'s entry path and region prologues, NZCV
    materialisation. Not worth revisiting: the compile threshold and heat
    policy, the block-table size, the interpreter's dispatch.
 2. **A64 features**: ARMv8.0-A with AES, PMULL, SHA1, SHA2, CRC32, LSE,
-   SHA512, SHA3, DOTPROD, LRCPC2 and FP16 is in (a64/isa.md, What is
+   SHA512, SHA3, DOTPROD, LRCPC2 and FP16 is in (kwemu/.agents/a64/isa.md, What is
    implemented). Not implemented: SVE/SME, SM3 and SM4, RNDR,
    later-architecture encodings (the coverage tool lists what corpora
    use). The interpreter's AES is bitsliced; compiled AES reads
@@ -261,7 +261,7 @@ Open:
    the UP build, user code, syscalls and copies are unchanged, while
    anonymous faults cost +40% and fork+exit+wait +46% (atomics, spinlocks,
    per-CPU offsets; kernel/smp.md, Costs); compiled loops scale 1.99x on
-   2 CPUs and 3.9x on 4, gzip/bzip2/awk jobs 1.94x and 3.81x (kwemu.md,
+   2 CPUs and 3.9x on 4, gzip/bzip2/awk jobs 1.94x and 3.81x (kwemu/.agents/kwemu.md,
    Numbers). The scratch stress tools (kwtlb, kwfork, kwwake and others)
    are in `vendor/smp-deferred/tools`.
    Open, roughly in order:
@@ -292,13 +292,13 @@ Open:
      is split into records that another CPU's write can land between.
    - No browser test in `web/test/` covers the CPUs option.
    - JIT on SMP, what is left: TLB flushes no longer wait for a CPU
-     that compiles or yields to its host (kwemu.md, JIT on several
+     that compiles or yields to its host (kwemu/.agents/kwemu.md, JIT on several
      CPUs, and Numbers, Compile stalls), but other IPIs do (`membarrier()`,
      other cross-CPU calls; a wakeup onto a compiling CPU starts after
      the compile), and so does a flush whose IPI was already on its way
      when the compile began; modules are not shared between CPUs, so a
      task that moves compiles its hot code again; exclusive pairs and
-     CASP stay interpreter calls in compiled code (a64/jit.md, Atomics in
+     CASP stay interpreter calls in compiled code (kwemu/.agents/a64/jit.md, Atomics in
      compiled code).
    - Scaling stops near 4x: independent shell loops ran 2.9x on 4 CPUs,
      3.8x on 8 and 3.2x on 16 (Node, i7-10700K, 8 cores), 4.0x on 14
@@ -436,14 +436,14 @@ Open:
   unchecked), which shows its time on a hosted runner and whether
   kwtest's timing checks hold there with the A64 JIT.
 - **aarch64: the rest of AdvSIMD FP and system instructions are calls
-  of the interpreter in compiled code.** The A64 JIT (a64/jit.md)
+  of the interpreter in compiled code.** The A64 JIT (kwemu/.agents/a64/jit.md)
   translates every ALU, memory and branch op, the frequent FP moves,
   compares and AdvSIMD moves, scalar FP arithmetic, min/max, FMADD and
   conversions (with a fast path that needs FPCR's defaults and calls the
   interpreter off it; FMADD, and double FMUL, FDIV and FSQRT without a
   zero input, only once FPSR.IXC is set) inline
   (generic.zig), and where the host compiles SIMD the integer AdvSIMD
-  ops, the AdvSIMD FP forms a64/jit.md lists (vector arithmetic, min/max,
+  ops, the AdvSIMD FP forms kwemu/.agents/a64/jit.md lists (vector arithmetic, min/max,
   compares, single-precision FMLA/FMLS (and 2D where the host's relaxed
   multiply-adds are fused) and conversions; a fast path, and
   off it a call that stores only the V registers read), LD1/ST1, LDP/STP
@@ -460,7 +460,7 @@ Open:
   host.** The image's libcrypto now picks its code from HWCAP and the
   kernel enables SHA512 by default, because the JIT translates those
   paths (aes-128-gcm 99 MB/s, sha256 157, sha512 217 against 24, 59, 131
-  on the integer paths; 2026-11-18, a64/performance.md). A host whose
+  on the integer paths; 2026-11-18, kwemu/.agents/a64/performance.md). A host whose
   engine has no SIMD (V8 on an x86-64 without SSE4.1) runs them as
   interpreter calls, 2-13x slower than the integer paths would be; such a
   host could boot with `kw.isa=-sha512` or set `OPENSSL_armcap=0`.
@@ -479,7 +479,7 @@ Open:
   until it returns or calls `cond_resched()`.
 - **Safari on plain http has no JIT** (web.md). The page does not warn.
 - **JavaScriptCore and freed JIT modules**: not confirmed on a phone, and
-  about 50 MiB of growth per long WebKit session is unexplained (kwemu.md,
+  about 50 MiB of growth per long WebKit session is unexplained (kwemu/.agents/kwemu.md,
   Collecting freed modules).
 - The browser keeps every range-fetched root-disk chunk in memory, and data
   disk export and import hold the whole image in memory.

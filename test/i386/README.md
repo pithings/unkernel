@@ -4,7 +4,7 @@
 # Native IA32 userspace
 
 Checks of i386 (IA32) programs that the kernel runs as tasks of their own
-(`CONFIG_WASM_X86` with `CONFIG_COMPAT`; .agents/x64.md), from the base
+(`CONFIG_WASM_X86` with `CONFIG_COMPAT`; kwemu/.agents/x64.md), from the base
 shell.
 
 ## What it checks

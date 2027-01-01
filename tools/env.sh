@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 # Sourced by setup.sh and the kernel/, base/, distros/ (through
-# distros/lib/env.sh), graphics/ and web/wine/ build scripts (bash). Sets:
+# distros/lib/env.sh), graphics/, kwemu/ and
+# web/wine/ build scripts (bash). Sets:
 #   root, vendor        repository root and its vendor/ directory
 #   build               where the build outputs go: $KW_BUILD (an absolute
 #                       path), default vendor/build; sources, downloads and

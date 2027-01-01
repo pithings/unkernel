@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const build = resolve(process.env.KW_BUILD ?? join(root, "vendor/build"));
-const guests = resolve(process.env.KWEMU_GUEST_PREFIX ?? join(root, "zig-out"));
+const guests = resolve(process.env.KWEMU_GUEST_PREFIX ?? join(root, "kwemu/zig-out"));
 const output = resolve(process.argv[2] ?? join(build, "x64-audit/kernel"));
 // Schedule concurrently up to a total guest vCPU budget across all host CPUs
 // by default; set KWEMU_KERNEL_JOBS=1 to run one VM at a time serially.

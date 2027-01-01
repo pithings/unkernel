@@ -75,7 +75,7 @@ const kernelImports = WebAssembly.Module.imports(kernelModule);
 const kernelHas9p = kernelBytes.includes("9P2000.L");
 const kernelHasVsock = kernelImports.some((i) => i.name === "wasm_driver_vsock_init");
 const kernelHasShm = kernelImports.some((i) => i.name === "wasm_driver_shm_init");
-/** Was kwemu built with its JIT tier (kw_host_jit_*)? kernel/build.sh builds it unless KWEMU_JIT=0 (.agents/a64/jit.md). */
+/** Was kwemu built with its JIT tier (kw_host_jit_*)? kernel/build.sh builds it unless KWEMU_JIT=0 (kwemu/.agents/a64/jit.md). */
 const kernelHasJit = kernelImports.some((i) => i.name === "kw_host_jit_caps");
 /** Does the bundle carry the SMP kernel (its patch; kernel.md, Two kernels)? */
 const hasSmpPatch = WebAssembly.Module.customSections(kernelModule, "unkernel.kernel.smp.kwpatch").length > 0;

@@ -486,7 +486,7 @@ layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
   x86 front end; `/lib64/ld-linux-x86-64.so.2` and `/lib/ld-linux.so.2`
   link to stand-in loaders that install the architecture's libc6,
   libgcc-s1 and libstdc++6 on a dynamic program's first use
-  (`/usr/lib/kw/x86/install`; x64.md, Libraries on first use).
+  (`/usr/lib/kw/x86/install`; kwemu/.agents/x64.md, Libraries on first use).
 - **Docker (Debian)**: `/usr/local/bin/docker` (ahead of `/usr/bin` on
   PATH, run for every call, described at its top) installs docker.io,
   docker-cli (a Recommends in trixie) and crun on first use (apt-get,
@@ -506,7 +506,7 @@ layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
   without it when no rule denies; runc adds rules of its own and fails), no
   empty `blockIO` (crun then wants the io controller; the UP kernel's
   cgroup2 has only pids), and x86_64, x86 and `arch_prctl` in the default
-  seccomp profile, so that amd64 and 386 images run (`--platform`; x64.md).
+  seccomp profile, so that amd64 and 386 images run (`--platform`; kwemu/.agents/x64.md).
   So containers can open any device node they
   make, and Docker drops `--memory` with a warning. The SMP kernel (2 or
   more CPUs) has a bpf(2) for device filters and the cpuset, cpu and memory controllers
@@ -597,7 +597,7 @@ The files are in `distros/alpine/rootfs/`.
   front end; `/lib/ld-musl-x86_64.so.1`, `/lib64/ld-linux-x86-64.so.2`,
   `/lib/ld-musl-i386.so.1` and `/lib/ld-linux.so.2` link to stand-in
   loaders that make an x86 root `/usr/lib/kw-ARCH` (musl, libgcc,
-  libstdc++, gcompat) on a dynamic program's first use (x64.md, Libraries
+  libstdc++, gcompat) on a dynamic program's first use (kwemu/.agents/x64.md, Libraries
   on first use). riscv64 and arm (armv5-armv7, little-endian; the kernel
   has no AArch32) run through qemu-user. The inittab runs
   `/etc/kw-binfmt.sh`, which registers those two ELF types (flag P,
@@ -649,7 +649,7 @@ Built static by `base/build.sh` with `zig cc -target
 aarch64-linux-musl -mcpu=generic` (ARMv8.0) into the kw layer; the test
 programs (`base/src/test/`) into the second archive. New code must stay
 within what kwemu implements: check it with the coverage classifier
-(a64/isa.md).
+(kwemu/.agents/a64/isa.md).
 
 The layer's tools and vtest-bridge are one program, `/usr/bin/kwbox`
 (`kwbox.c`), with one copy of libc: each source is compiled as an object

@@ -32,7 +32,7 @@
 #                           image does not carry; an installed
 #                           mesa-va-drivers replaces it
 #     /usr/lib/kw/x86_64/, i386/   the ICD for x86-64 and i386 glibc
-#                           (.agents/x64.md; 32-bit Wine), for multiarch's
+#                           (kwemu/.agents/x64.md; 32-bit Wine), for multiarch's
 #                           libvulkan1 of their architecture, which cannot
 #                           load the aarch64 one. The manifest is
 #                           not in the loader's search path (an arm64

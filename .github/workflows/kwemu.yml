@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# kwemu: build the software CPU (kwemu/) and run its tests, on their own: no
+# kernel, no wasm-ld, no npm packages. Each job is one `zig build` in kwemu/:
+#   a64           the A64 unit tests (native, and wasm64 with the JIT) and the
+#                 A64 guests on every runner against qemu-aarch64
+#   a64-atomics   the same with the SMP kernel's library (-Dkwemu-atomics=true)
+#   a64-no-x86    the same without the x86 front end (-Dkwemu-x86=false)
+#   x64           the x86 unit tests, and the x86-64 and i386 guests against the
+#                 runner's own CPU
+#
+# The tests skip what they have no reference or tool for and still pass, so a
+# job also fails when qemu-aarch64 or wasm-opt was not found, or when no guest
+# was compared. A guest that needs a CPU feature the runner lacks is only a
+# warning (hosted runners vary in CPU model). The counts and the skips are in
+# the job summary.
+#
+# The runner is Ubuntu 26.04, not 24.04 as the other workflows', for its
+# qemu-user (10.2): 24.04's 8.2 gives wrong results in atomictest (LDAPUR,
+# STLUR), fp16test and fptest (FJCVTZS).
+#
+# Binaryen's wasm-opt (the wasm32+jit runs: the harness lowered to a 32-bit
+# memory as the kernel is) is the release kernel/build.sh pins, downloaded by
+# `kernel/build.sh binaryen`, which needs nothing else of the kernel build.
+# So changes to that script and to tools/env.sh run this workflow too.
+#
+# Cache: Zig and its build cache, one per job, by setup-zig.
+name: kwemu
+
+on:
+  pull_request:
+    paths:
+      - "kwemu/**"
+      - ".github/workflows/kwemu.yml"
+      - "kernel/build.sh"
+      - "tools/env.sh"
+  push:
+    branches: [main]
+    paths:
+      - "kwemu/**"
+      - ".github/workflows/kwemu.yml"
+      - "kernel/build.sh"
+      - "tools/env.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kwemu-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: a64, args: test }
+          - { name: a64-atomics, args: test -Dkwemu-atomics=true }
+          - { name: a64-no-x86, args: test -Dkwemu-x86=false }
+          - { name: x64, args: test-x64 }
+    env:
+      WASM_OPT: ${{ github.workspace }}/vendor/toolchain/binaryen/bin/wasm-opt
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install qemu-aarch64
+        if: matrix.name != 'x64'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-user
+          qemu-aarch64 --version
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+          cache-key: ${{ matrix.name }}
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Fetch Binaryen
+        run: kernel/build.sh binaryen
+
+      - name: zig build ${{ matrix.args }}
+        working-directory: kwemu
+        env:
+          ARGS: ${{ matrix.args }}
+        run: |
+          # shellcheck disable=SC2086 # several arguments
+          zig build $ARGS --summary all 2>&1 | tee "$RUNNER_TEMP/kwemu.log"
+
+      # The guests' lines (kwemu/test/a64-test.mjs, x64-test.mjs):
+      # "ok   a64 <runner> <guest> = qemu", "ok   x64 <runner> <guest> =
+      # physical CPU", "FAIL ...", "skipped a64 ..." and "SKIP x64 ...".
+      - name: Summarize, and refuse a run that skipped its references
+        if: success() || failure()
+        run: |
+          log="$RUNNER_TEMP/kwemu.log"
+          [ -f "$log" ] || exit 0
+          count() { grep -cE "$1" "$log" || true; }
+          compared="$(count '^ok +(a64|x64) .* = (qemu|physical CPU) ')"
+          skips="$(grep -E '^(skipped a64|SKIP x64) ' "$log" || true)"
+          {
+            echo "### zig build ${{ matrix.args }}"
+            echo '```'
+            echo "$compared guest runs equal to the reference, $(count '^FAIL ') FAIL lines"
+            grep -E '^(x64: [0-9]+ ok|Build Summary:)|unit \(wasm64\+jit\): ' "$log" || true
+            [ -z "$skips" ] || echo "$skips"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$compared" = 0 ]; then
+            echo "::error::no guest was compared with its reference"
+            exit 1
+          fi
+          if grep -E '^skipped a64 |wasm32\+jit' <<< "$skips"; then
+            echo "::error::qemu-aarch64 or wasm-opt was not found"
+            exit 1
+          fi
+          [ -z "$skips" ] || echo "::warning::some guests were skipped (see the job summary)"

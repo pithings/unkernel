@@ -88,7 +88,7 @@
 #                  kernel in `all` and no patch in the bundle. Default: `all` builds
 #                  both and requires it, every other step adds it when it matches
 #   KWEMU=path     wasm64 kwemu static library for the UP kernel (default:
-#                  zig-out/lib/libkwemu.a, rebuilt with `zig build` on every run;
+#                  kwemu/zig-out/lib/libkwemu.a, rebuilt with `zig build` (in kwemu/) on every run;
 #                  set KWEMU=none for the stub)
 #   KWEMU_SMP=path the same for the SMP kernel, built with -Dkwemu-atomics=true
 #                  (default: vendor/build/kwemu-smp/lib/libkwemu.a, rebuilt on every run).
@@ -96,7 +96,7 @@
 #                  default options (the build id hashes the sources, not the library).
 #                  A kernel configured without CONFIG_WASM_X86 gets its default library
 #                  built with -Dkwemu-x86=false, under the same prefix with -nox86
-#                  (zig-out's becomes vendor/build/kwemu-nox86)
+#                  (kwemu/zig-out's becomes vendor/build/kwemu-nox86)
 #   KWEMU_JIT=0    build those libraries without the JIT tier (-Dkwemu-jit=false; the
 #                  kernel then imports no unkernel.kw_host_jit_*; ignored with KWEMU=).
 #                  Default 1
@@ -236,18 +236,18 @@ prepare_kernel_tree() {
 		echo "warning: $ksrc has $ncommit commits on $LINUX_BASE, kernel/patches/linux has $npatch patches;" >&2
 		echo "  export your commits (kernel/build.sh patches), or rename the branch (git -C $ksrc branch -m kw-arm64-user old) to re-apply the series" >&2
 	fi
-	# The emulator contract (include/kw_emu.h) is the source of truth; the
+	# The emulator contract (kwemu/include/kw_emu.h) is the source of truth; the
 	# kernel tree has a copy (arch/wasm/include/asm/kw_emu.h). Keep the build consistent if they
 	# drift, and say so: the kernel patch needs updating.
-	if ! cmp -s "$root/include/kw_emu.h" "$ksrc/arch/wasm/include/asm/kw_emu.h"; then
-		echo "warning: include/kw_emu.h differs from the kernel tree's arch/wasm/include/asm/kw_emu.h;" >&2
+	if ! cmp -s "$root/kwemu/include/kw_emu.h" "$ksrc/arch/wasm/include/asm/kw_emu.h"; then
+		echo "warning: kwemu/include/kw_emu.h differs from the kernel tree's arch/wasm/include/asm/kw_emu.h;" >&2
 		echo "  copying it (commit it on kw-arm64-user and run kernel/build.sh patches)" >&2
-		cp "$root/include/kw_emu.h" "$ksrc/arch/wasm/include/asm/kw_emu.h"
+		cp "$root/kwemu/include/kw_emu.h" "$ksrc/arch/wasm/include/asm/kw_emu.h"
 	fi
 }
 
-# The zig build option for the kwemu JIT tier (src/emu/jitcore.zig, A64:
-# src/a64/jit/; .agents/a64/jit.md), on unless KWEMU_JIT=0. Hosts without
+# The zig build option for the kwemu JIT tier (kwemu/emu/jitcore.zig, A64:
+# kwemu/a64/jit/; kwemu/.agents/a64/jit.md), on unless KWEMU_JIT=0. Hosts without
 # the JIT simply answer kw_host_jit_caps() with 0.
 kwemu_jit_flag() {
 	if [ "${KWEMU_JIT:-1}" = 0 ]; then echo -Dkwemu-jit=false; else echo -Dkwemu-jit=true; fi
@@ -255,11 +255,11 @@ kwemu_jit_flag() {
 
 # kwemu_obj up|smp CONFIG: the kwemu library to link into that kernel (empty
 # for the stub). The SMP kernel's is built with atomics (kernel.md, SMP), into
-# its own prefix, as a stats library is, so zig-out keeps the normal one. A
+# its own prefix, as a stats library is, so kwemu/zig-out keeps the normal one. A
 # kernel whose CONFIG has no CONFIG_WASM_X86 gets one without the x86 front
 # end (-Dkwemu-x86=false), in a prefix of its own too.
 kwemu_obj() {
-	local prefix="$root/zig-out" flags=() k="${KWEMU:-}"
+	local prefix="$root/kwemu/zig-out" flags=() k="${KWEMU:-}"
 	if [ "$1" = smp ]; then
 		prefix="$build/kwemu-smp"
 		flags=(-Dkwemu-atomics=true)
@@ -269,7 +269,7 @@ kwemu_obj() {
 		flags=(-Dkwemu-stats=true)
 	fi
 	if ! grep -q '^CONFIG_WASM_X86=y' "$2"; then
-		[ "$prefix" = "$root/zig-out" ] && prefix="$build/kwemu"
+		[ "$prefix" = "$root/kwemu/zig-out" ] && prefix="$build/kwemu"
 		prefix="$prefix-nox86"
 		flags+=(-Dkwemu-x86=false)
 	fi
@@ -281,7 +281,7 @@ kwemu_obj() {
 		# Always run it: zig build is incremental and keeps libkwemu.a current
 		# (also after a `zig build` or `zig build test` without the JIT option).
 		need_zig
-		(cd "$root" && "$zig" build "$(kwemu_jit_flag)" "${flags[@]}" --prefix "$prefix" >&2) || return 1
+		(cd "$root/kwemu" && "$zig" build "$(kwemu_jit_flag)" "${flags[@]}" --prefix "$prefix" >&2) || return 1
 		k="$prefix/lib/libkwemu.a"
 	fi
 	if [ ! -f "$k" ]; then
@@ -292,7 +292,8 @@ kwemu_obj() {
 }
 
 # digest_files DIR PATH...: sha256 lines of the files under PATH (tracked or
-# untracked but not ignored, when DIR is a git checkout).
+# untracked but not ignored, when DIR is a git checkout; there a PATH may be
+# a git pathspec, as ":!kwemu/test", which elsewhere leaves nothing out).
 digest_files() {
 	local dir="$1"
 	shift
@@ -301,7 +302,7 @@ digest_files() {
 		if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 			git --no-optional-locks ls-files -z -co --exclude-standard -- "$@"
 		else
-			find "$@" -type f ! -path '*/__pycache__/*' -print0 2>/dev/null | sort -z
+			find "$@" -type f ! -path '*/__pycache__/*' ! -path '*/.zig-cache/*' ! -path '*/zig-out/*' -print0 2>/dev/null | sort -z
 		fi | xargs -0r sha256sum 2>/dev/null || true
 	)
 }
@@ -318,7 +319,7 @@ kernel_stamps() {
 			echo "tree $(git -C "$ksrc" rev-parse 'HEAD^{tree}')"
 			git -C "$ksrc" --no-optional-locks diff --binary HEAD
 			(cd "$ksrc" && git --no-optional-locks ls-files -z -o --exclude-standard | xargs -0r sha256sum)
-			digest_files "$root" src include build.zig build.zig.zon kernel/patches/llvm kernel/tools/fake-llvm
+			digest_files "$root" kwemu ':!kwemu/test' ':!kwemu/*.md' ':!kwemu/release.sh' kernel/patches/llvm kernel/tools/fake-llvm
 			echo "zig $("$zig" version 2>/dev/null || echo "$ZIG_VERSION") jit ${KWEMU_JIT:-1} stats ${KWEMU_STATS:-0}"
 		} | sha256sum | cut -c1-12
 	)"

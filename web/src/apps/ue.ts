@@ -18,7 +18,7 @@
 //   that.
 // - ue.sh runs the game, as the session's user (Unreal Engine refuses root).
 //   An aarch64 game runs as it is, on the image's ICD. An x86-64 one
-//   (.agents/x64.md) needs amd64 libraries from multiarch (`dpkg
+//   (kwemu/.agents/x64.md) needs amd64 libraries from multiarch (`dpkg
 //   --add-architecture amd64`, as kw-binfmt does) and runs one of two ways
 //   (KW_X86): on the kernel's x86 front end,
 //   with binfmt_misc's box64 entry off while it runs, the amd64 Vulkan

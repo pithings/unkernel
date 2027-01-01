@@ -47,7 +47,7 @@ and its checksums in env.sh) into `vendor/toolchain/zig`. A `$ZIG` of
 another version is an error.
 
 The API differs from 0.13-0.15. Examples of all of these are in
-`src/emu/harness_native.zig` and `build.zig`:
+`kwemu/emu/harness_native.zig` and `kwemu/build.zig`:
 
 - `pub fn main(init: std.process.Init)` provides `init.io`, `init.gpa` and
   `init.arena`.
@@ -56,7 +56,7 @@ The API differs from 0.13-0.15. Examples of all of these are in
   `std.Io.Clock`.
 - `std.ArrayList(T)` is unmanaged: initialise it with `.empty` and pass the
   allocator to each call.
-- build.zig uses `root_module = b.createModule(...)`,
+- kwemu/build.zig uses `root_module = b.createModule(...)`,
   `b.addLibrary(.{ .linkage })` and `b.addTranslateC`.
 - kwemu is built for wasm64 with cpu `mvp` plus bulk memory, sign-ext,
   nontrapping-fptoint and mutable globals, which the kernel's C objects
@@ -65,7 +65,7 @@ The API differs from 0.13-0.15. Examples of all of these are in
 - The guest programs (kwtest, kwbench, glimmer, kwtty, kw9p, kwvsock,
   kwshm) are built with `zig cc` (`aarch64-linux-musl`, `-mcpu=generic`,
   static); abitest freestanding (`aarch64-linux-none`, `-nostdlib`).
-- `zig build test` compares the A64 test guests with `qemu-aarch64`
+- `zig build test` (in `kwemu/`) compares the A64 test guests with `qemu-aarch64`
   (`QEMU_AARCH64=` names another binary) and skips the comparison, with a
   note, when it is missing; `setup.sh --check` reports it as optional.
 

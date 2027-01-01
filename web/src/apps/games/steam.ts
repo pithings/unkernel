@@ -12,7 +12,7 @@
 // client again when it exits with 42 (it updated itself) or gives up on its
 // first update. The client downloads the rest of itself on the first start
 // (about 660 MB, into ~/.local/share/Steam). Its games are x86, which the
-// kernel runs itself (kwemu's x86 front end, .agents/x64.md). Steam starts
+// kernel runs itself (kwemu's x86 front end, kwemu/.agents/x64.md). Steam starts
 // them through its FEX tool, which has no x86 root file system here, so
 // steam.sh puts a script in place of that tool's FEX that runs the game's
 // command as it is (FEX_SHIM, below), and adds a compatibility tool that
@@ -138,7 +138,7 @@ exit "$st"
 `;
 
 // A Steam Play compatibility tool (compatibilitytools.d) that runs a game's
-// command as it is, so that the kernel runs its x86 binary (.agents/x64.md)
+// command as it is, so that the kernel runs its x86 binary (kwemu/.agents/x64.md)
 // instead of the FEX tool Steam installs, which wants the Steam Frame's x86
 // root file system (/usr/share/guestos/fex-mesa).
 const NATIVE_TOOL = `"compatibilitytools"

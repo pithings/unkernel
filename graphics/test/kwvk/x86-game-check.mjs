@@ -3,7 +3,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // An x86-64 Linux Vulkan program (e.g. an Unreal Engine game) on guest
 // Vulkan in headless Chrome with WebGPU: a kernel bundle with the x86
-// front end (.agents/x64.md) boots the base shell with
+// front end (kwemu/.agents/x64.md) boots the base shell with
 // the disk of x86-root.sh, which the script below mounts at /mnt/r and
 // chroots into (proc, sys, dev and a tmpfs /tmp in it). The program runs
 // there as uid 1000 (/usr/bin/runas) with KWVK_DEBUG=1, from /game, for

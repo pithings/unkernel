@@ -329,7 +329,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
 - `node test/kwvk/page-check.mjs`: the page's option (../.agents/web.md, Guest Vulkan).
 - `node test/kwvk/x86-game-check.mjs --kernel BUNDLE -- PROGRAM ARGS...`: an
   x86-64 Vulkan program (an Unreal Engine game) on guest Vulkan. BUNDLE
-  must have the x86 front end (../.agents/x64.md); it boots the base
+  must have the x86 front end (../kwemu/.agents/x64.md); it boots the base
   shell, mounts `$KW_BUILD/vk/x86-root.ext4` (`--disk`) and runs PROGRAM
   chrooted there as uid 1000 with `KWVK_DEBUG=1` for `--secs` seconds
   (default 600), the SDK from its sources; prints the renderer's stats and

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Node, Bun and Claude Code timings of one or more bundles on the profile
-// disk (.agents/a64/performance.md, Measuring): boots Debian with
+// disk (kwemu/.agents/a64/performance.md, Measuring): boots Debian with
 // test/app-bench.sh for every bundle in every round (the order rotates per
 // round), and prints per command the median first run and the median later
 // run in ms, with the difference to the first bundle.

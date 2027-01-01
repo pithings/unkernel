@@ -1,0 +1,8 @@
+.{
+    .name = .unkernel,
+    .version = "0.0.0",
+    .fingerprint = 0xb60b4c2d5267df45,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{},
+    .paths = .{ "build.zig", "build.zig.zon", "a64", "cpu", "emu", "x64", "include", "test", "libkwemu.zig", "a64_classify.zig", "x64_isa_audit.zig", "test_runner_wasm.zig", "tests_a64.zig", "tests_a64_wasm.zig", "tests_x64.zig", "tests_x64_interp.zig", "tests_x64_wasm.zig" },
+}

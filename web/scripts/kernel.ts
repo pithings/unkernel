@@ -245,11 +245,11 @@ async function fileSha256(file: string): Promise<string> {
 	return sum;
 }
 
-/** This checkout's include/kw_emu.h KW_ABI_VERSION. */
+/** This checkout's kwemu/include/kw_emu.h KW_ABI_VERSION. */
 async function wantAbi(): Promise<number> {
-	const h = await readFile(`${ROOT}include/kw_emu.h`, "utf8");
+	const h = await readFile(`${ROOT}kwemu/include/kw_emu.h`, "utf8");
 	const want = Number(/^#define KW_ABI_VERSION (\d+)$/m.exec(h)?.[1]);
-	if (!Number.isInteger(want)) throw new Error("include/kw_emu.h: no KW_ABI_VERSION");
+	if (!Number.isInteger(want)) throw new Error("kwemu/include/kw_emu.h: no KW_ABI_VERSION");
 	return want;
 }
 
@@ -341,7 +341,7 @@ async function localSource(base: string, images: PageImage[], why: string): Prom
 	checkWasm(bytes, rel(base));
 	const want = await wantAbi();
 	const { abi } = await bundleInfo(bytes);
-	if (abi !== want) log(`warning: ${rel(base)} has kwemu ABI ${abi ?? "unknown"}, this checkout's include/kw_emu.h has ${want} (a stale local build?)`);
+	if (abi !== want) log(`warning: ${rel(base)} has kwemu ABI ${abi ?? "unknown"}, this checkout's kwemu/include/kw_emu.h has ${want} (a stale local build?)`);
 	return { why, kernel: { tag: "local", date: (await stat(base)).mtime.toISOString(), sha256: sha256(bytes) }, linux: banner(bytes), base, distros: images, gx: eachGx(() => ({ local: null, why: "" })), winePrograms: null, wineProgramsWhy: "", remote: null };
 }
 
@@ -405,7 +405,7 @@ async function download(r: Resolved, name: string, why: string): Promise<Uint8Ar
 /** page.json's ABI, which is its bundle's (page-assets.ts), and its images, checked: this checkout's ABI, well-formed entries, at least one image. */
 function checkPage(j: PageJson, tag: string, want: number): IndexEntry[] {
 	if (j.abi !== want) {
-		throw new Error(`release ${tag}: ${PAGE_ASSET} says kwemu ABI ${j.abi ?? "unknown"}, this checkout's include/kw_emu.h has ${want}: ` +
+		throw new Error(`release ${tag}: ${PAGE_ASSET} says kwemu ABI ${j.abi ?? "unknown"}, this checkout's kwemu/include/kw_emu.h has ${want}: ` +
 			`the release was built for another guest CPU or kernel contract. Cut a release from this checkout first (.github/workflows/release.yml), ` +
 			`build from a local build (KW_LOCAL=1, or KW_KERNEL and KW_DISTROS) or pick a matching release (KW_KERNEL_RELEASE=<tag>)`);
 	}

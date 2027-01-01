@@ -167,7 +167,7 @@ check() {
 	else
 		note cargo "not found or no wasm32-unknown-unknown target (optional, for guest Vulkan: rustup target add wasm32-unknown-unknown)"
 	fi
-	# Optional: zig build test also runs the A64 test guests under
+	# Optional: zig build test (in kwemu/) also runs the A64 test guests under
 	# qemu-aarch64 (QEMU_AARCH64=) and compares; without it, kwemu only.
 	if [ -n "${QEMU_AARCH64:-}" ] || [ -n "$(real_bin qemu-aarch64)" ]; then
 		note qemu-aarch64 "found (zig build test compares the A64 guests with it)"
@@ -201,7 +201,7 @@ export ZIG="$zig"
 echo
 echo "== zig build (kwemu library with the JIT tier, test harness, test guests)"
 # The same option kernel/build.sh passes, so it does not rebuild libkwemu.a.
-"$zig" build -Dkwemu-jit="$([ "${KWEMU_JIT:-1}" = 0 ] && echo false || echo true)"
+(cd kwemu && "$zig" build -Dkwemu-jit="$([ "${KWEMU_JIT:-1}" = 0 ] && echo false || echo true)")
 echo
 echo "== kernel/build.sh all"
 "$root/kernel/build.sh" all

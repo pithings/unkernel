@@ -572,7 +572,7 @@ static void isa_checks(void)
 	midr_ok &= read_line("/proc/cpuinfo", "BogoMIPS", 1, line, sizeof(line));
 	CHECK(midr_ok, "cpuinfo: CPU implementer 0x00, architecture 8, part 0x000, BogoMIPS");
 
-	/* EL0's system registers (.agents/a64/isa.md): CTR, DCZID, TPIDRRO, MIDR, TPIDR. */
+	/* EL0's system registers (kwemu/.agents/a64/isa.md): CTR, DCZID, TPIDRRO, MIDR, TPIDR. */
 	unsigned long ctr = MRS(ctr_el0), dczid = MRS(dczid_el0), tpidrro = MRS(tpidrro_el0);
 	unsigned long midr = MRS(midr_el1), tp = MRS(tpidr_el0);
 	CHECK(ctr == 0x8444c004 && dczid == 4 && tpidrro == 0 && midr == 0x000f0000 &&
@@ -1678,7 +1678,7 @@ static void fp_checks(char *self)
 	CHECK(!bad, "fp: FPSR flags (IOC, DZC, OFC, UFC, IXC, IDC, sticky), FZ and DN: %d wrong", bad);
 
 	/*
-	 * What FPCR and FPSR keep (.agents/a64/isa.md: AHP, DN, FZ, RMode, and
+	 * What FPCR and FPSR keep (kwemu/.agents/a64/isa.md: AHP, DN, FZ, RMode, and
 	 * FZ16 with fphp; QC, IDC, IXC..IOC).
 	 */
 	unsigned long fpcr_want = 0x07c00000 | (getauxval(AT_HWCAP) & (1UL << 9) ? 1UL << 19 : 0);

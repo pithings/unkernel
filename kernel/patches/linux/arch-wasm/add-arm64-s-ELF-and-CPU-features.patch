@@ -171,7 +171,7 @@ new file mode 100644
 + * (MIDR_EL1, MPIDR_EL1, REVIDR_EL1 and the ID_AA64* space, which Linux
 + * emulates on hardware). kwemu answers those MRS itself, with Linux's EL0
 + * view and ID_AA64ISAR{0,1}_EL1 built from the enabled KW_ISA_* bits
-+ * (.agents/a64.md), so the kernel never emulates MRS: an MRS kwemu
++ * (kwemu/.agents/a64.md), so the kernel never emulates MRS: an MRS kwemu
 + * refuses is an illegal instruction, SIGILL. Set KW_HWCAP_CPUID to 0 for a
 + * kwemu that does not answer them.
 + */
@@ -307,7 +307,7 @@ new file mode 100644
 +#ifdef CONFIG_PROC_FS
 +
 +/*
-+ * MIDR_EL1 as kwemu answers MRS (src/a64/branch.zig): implementer 0, so
++ * MIDR_EL1 as kwemu answers MRS (kwemu/a64/branch.zig): implementer 0, so
 + * nothing picks code for a particular core.
 + */
 +#define KW_MIDR	0x000f0000U

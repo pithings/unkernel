@@ -1,8 +1,8 @@
 # kernel/
 
 Linux 7.4 built as one wasm module (`arch/wasm`, grown from Joel Severin's
-linux-wasm port), with the kwemu aarch64 CPU (`src/`, contract in
-`include/kw_emu.h`) linked in to run unmodified aarch64 user space, and the
+linux-wasm port), with the kwemu aarch64 CPU (`kwemu/`, contract in
+`kwemu/include/kw_emu.h`) linked in to run unmodified aarch64 user space, and the
 bundle that carries it with the base initramfs (in the top-level
 `base/`, its README.md; the distro images are in `distros/`). The overview is the top-level README.md; the
 reference for changing anything here is in `.agents/` (start at
@@ -18,13 +18,13 @@ reference for changing anything here is in `.agents/` (start at
 ## Build
 
 `./setup.sh` (repository root) checks the prerequisites and runs `zig
-build` and `kernel/build.sh all`. Steps, each on its own:
+build` in `kwemu/` and `kernel/build.sh all`. Steps, each on its own:
 
 | Step | Output |
 | --- | --- |
 | `toolchain` | `wasm-ld` from LLVM 22.1.8 with `patches/llvm/` (clang 22 comes from the system; .agents/toolchain.md) |
 | `binaryen` | Binaryen 134.a in `vendor/toolchain/binaryen` (`lower` fetches it if needed) |
-| `kernel` | the UP kernel `vendor/build/kernel/vmlinux` (wasm64) with kwemu from `zig-out/lib/libkwemu.a`, then `lower` and the bundle; the quick loop |
+| `kernel` | the UP kernel `vendor/build/kernel/vmlinux` (wasm64) with kwemu from `kwemu/zig-out/lib/libkwemu.a`, then `lower` and the bundle; the quick loop |
 | `smp` | the SMP kernel in `vendor/build/kernel-smp`, then the bundle with its patch |
 | `lower` | `vmlinux32.wasm`, the 32-bit-memory build every host runs |
 | `datadisk` | `vendor/build/disk/kwdata.kwsparse.gz`, the data disk template |

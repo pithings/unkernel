@@ -242,7 +242,7 @@ jobs:
           path: |
             vendor/build/kernel
             vendor/build/kernel-smp
-          key: kernel-out-${{ steps.keys.outputs.clang }}-${{ hashFiles('kernel/patches/linux/**', 'kernel/tools/fake-llvm/**') }}-${{ hashFiles('src/**', 'include/**', 'build.zig', 'build.zig.zon', 'kernel/build.sh') }}
+          key: kernel-out-${{ steps.keys.outputs.clang }}-${{ hashFiles('kernel/patches/linux/**', 'kernel/tools/fake-llvm/**') }}-${{ hashFiles('kwemu/**', '!kwemu/test/**', '!kwemu/**/*.md', '!kwemu/release.sh', 'kernel/build.sh') }}
           restore-keys: kernel-out-${{ steps.keys.outputs.clang }}-${{ hashFiles('kernel/patches/linux/**', 'kernel/tools/fake-llvm/**') }}-
 
       - name: Drop a kernel build that does not match the tree
@@ -254,15 +254,16 @@ jobs:
       # which invalidates that part of the zig cache. Build for a baseline
       # CPU instead and hand build.sh the library.
       - name: Build kwemu
+        working-directory: kwemu
         run: |
           zig build -Dkwemu-jit=true -Dcpu=baseline
-          zig build -Dkwemu-jit=true -Dkwemu-atomics=true -Dcpu=baseline --prefix vendor/build/kwemu-smp
+          zig build -Dkwemu-jit=true -Dkwemu-atomics=true -Dcpu=baseline --prefix "$GITHUB_WORKSPACE/vendor/build/kwemu-smp"
 
       # Both kernels of the one tree: the bundle carries the UP kernel and a
       # patch to the SMP one (kernel/build.sh, bundle.mjs --smp).
       - name: Build the kernels
         env:
-          KWEMU: ${{ github.workspace }}/zig-out/lib/libkwemu.a
+          KWEMU: ${{ github.workspace }}/kwemu/zig-out/lib/libkwemu.a
           KWEMU_SMP: ${{ github.workspace }}/vendor/build/kwemu-smp/lib/libkwemu.a
         run: |
           kernel/build.sh kernel
@@ -303,8 +304,8 @@ jobs:
             import fs from "node:fs";
             import { bundleInfo } from "./kernel/tools/bundle.mjs";
             const { abi, base } = bundleInfo(fs.readFileSync("vendor/build/bundle/unkernel.wasm"));
-            const want = Number(/^#define KW_ABI_VERSION (\d+)$/m.exec(fs.readFileSync("include/kw_emu.h", "utf8"))[1]);
-            if (abi !== want || !base) { console.log(`::error::unkernel.wasm: abi ${abi} (include/kw_emu.h has ${want}), base ${base}`); process.exit(1); }
+            const want = Number(/^#define KW_ABI_VERSION (\d+)$/m.exec(fs.readFileSync("kwemu/include/kw_emu.h", "utf8"))[1]);
+            if (abi !== want || !base) { console.log(`::error::unkernel.wasm: abi ${abi} (kwemu/include/kw_emu.h has ${want}), base ${base}`); process.exit(1); }
             console.log(`ok: abi ${abi}, ${base}`);
           '
 

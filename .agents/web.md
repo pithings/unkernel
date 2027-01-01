@@ -1531,7 +1531,7 @@ external buffer), else as wl_shm windows (frames read back).
   unpacked), or takes the zip from `~/Downloads` (dropped on the page) and
   says so when the download fails. `ue.sh` runs the game as the user: an
   x86-64 one with amd64 libraries from multiarch, on the kernel's x86 front
-  end (x64.md; a box64 entry of
+  end (kwemu/.agents/x64.md; a box64 entry of
   binfmt_misc off while it runs, the image's x86-64 ICD
   `/usr/lib/kw/x86_64` named with `VK_DRIVER_FILES`) where both are there,
   else on box64 (`KW_X86=auto|native|box64`); SDL on Wayland, or X through
@@ -2887,7 +2887,7 @@ web/test/autosuspend.test.ts web/test/stats.test.ts`).
   WebKit has no such policy, so it cannot reproduce this. When Safari or
   an iPhone is slow, check the origin first. The page does not warn about
   it.
-- JavaScriptCore collects freed JIT modules only when prompted (kwemu.md,
+- JavaScriptCore collects freed JIT modules only when prompted (kwemu/.agents/kwemu.md,
   Collecting freed modules). On an iPhone the JIT row of System's Environment
   should show `collected` keeping up with `freed`, uncollected modules in
   the hundreds, and `refused` 0. Not yet measured on a phone.

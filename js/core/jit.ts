@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Host side of kwemu's JIT tier (src/emu/jitcore.zig; contract in
-// include/kw_emu.h and .agents/kwemu.md).
+// Host side of kwemu's JIT tier (kwemu/emu/jitcore.zig; contract in
+// kwemu/include/kw_emu.h and kwemu/.agents/kwemu.md).
 //
 // A kernel whose kwemu is built with the tier (kernel/build.sh does so by
 // default) imports three functions from module "unkernel":
@@ -118,9 +118,9 @@ export interface KwemuStats {
 	/** Guest instructions retired (struct kw_cpu icount). */
 	icount: number;
 	/**
-	 * kwemu.Stats as 64-bit words, in the layout of src/emu/kwemu.zig: 11
+	 * kwemu.Stats as 64-bit words, in the layout of kwemu/emu/kwemu.zig: 11
 	 * counters, op_hist[192], JIT insns, hand-backs, hb[192], hb_gen[40],
-	 * jx[64] (indices in src/emu/jitcore.zig Jx), gen_words[3 * 256] (A64:
+	 * jx[64] (indices in kwemu/emu/jitcore.zig Jx), gen_words[3 * 256] (A64:
 	 * `generic` ops by word, kwemu.zig countGenWord).
 	 */
 	words: number[];
@@ -293,14 +293,14 @@ const WARM = 1;
 const MAX_MODULE = 1 << 20;
 /** Failure messages logged before going quiet. */
 const MAX_LOGGED = 5;
-/** Words in kwemu.Stats with -Dkwemu-stats (src/emu/kwemu.zig), and the offset of icount in struct kw_cpu. */
+/** Words in kwemu.Stats with -Dkwemu-stats (kwemu/emu/kwemu.zig), and the offset of icount in struct kw_cpu. */
 const KWEMU_STATS_WORDS = 11 + 192 + 2 + 192 + 40 + 64 + 3 * 256;
 const KW_CPU_ICOUNT = 32;
 /**
  * Compile cost (compile, instantiation and first call, in us per KiB of
  * module over all compiles so far) from which kwemu is told that compiles
  * are slow (kw_host_jit_compile returns 2: it doubles its compile threshold,
- * src/emu/jitcore.zig costShift), and below which it is told they are not
+ * kwemu/emu/jitcore.zig costShift), and below which it is told they are not
  * (1) once they were. An i7-10700K in Node 24 compiles kwemu's modules at
  * 40-50 us/KiB; there 2^17 and 2^18 tie, and with compiles 4x as slow 2^18
  * was 7% faster (test/app-bench.mjs, 2026-12-01). Liftoff alone costs about

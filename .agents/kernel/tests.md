@@ -139,7 +139,7 @@ What it covers beyond syscalls:
   about to sleep in `pause()` must return (smp.md); 500 park cycles requested back to
   back while 4 processes change the affinity of 4 sleeping ones must all end
   (parking.md, SMP, Stoppers); `/proc/kwmove` shows moves and no lost drops.
-- `jit:` (more than one CPU; kwemu.md, JIT on several CPUs): `hot()` and
+- `jit:` (more than one CPU; kwemu/.agents/kwemu.md, JIT on several CPUs): `hot()` and
   `fphot()` on every CPU at once while signal handlers change FPCR and FPSR
   (sigreturn must undo both); four threads increment their own byte and
   halfword of one cache line beside an atomic add and a CAS loop (no store

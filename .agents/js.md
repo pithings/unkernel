@@ -943,7 +943,7 @@ parts that are easy to get wrong.
     a task on CPU 1 reaches the host about 0.1-0.3 ms after it was
     written also while CPU 0 runs user code (before: at CPU 0's next
     yield, 10 ms at the median).
-- The JIT per CPU (kwemu.md, JIT on several CPUs): each CPU's thread
+- The JIT per CPU (kwemu/.agents/kwemu.md, JIT on several CPUs): each CPU's thread
   has a `JitHost` of its own (`CpuInit.jit`, `memory64`), attached to
   its instance's `__indirect_function_table` before the kernel runs
   there, so a CPU compiles into its own table and never sees another's
@@ -958,15 +958,15 @@ parts that are easy to get wrong.
   `new Instance` + first call + `table.set`: with kwemu's `flags` bit 0
   the host calls the new `f` once with `cpu` = 0 (it returns at once), so
   that V8's lazy compile of it happens inside the import, in kwemu's
-  compile window, where other CPUs do not wait for this one (kwemu.md,
+  compile window, where other CPUs do not wait for this one (kwemu/.agents/kwemu.md,
   JIT on several CPUs).
 - `JitHost.caps()` offers SIMD (bit 5, `CAP_SIMD`) when
   `WebAssembly.validate` accepts a small module with v128 code
   (`jitSimd()`, exported by the SDK, asked once per host). Every engine with JSPI has SIMD; V8
   on an x86-64 without SSE4.1 refuses it, and kwemu then keeps the i64
   register locals and calls its interpreter for AdvSIMD and crypto
-  (a64/jit.md, AdvSIMD and crypto). The test host
-  (`test/kwemu-jit-host.mjs`) offers it unless `KWEMU_JIT_SIMD=0`.
+  (kwemu/.agents/a64/jit.md, AdvSIMD and crypto). The test host
+  (`kwemu/test/kwemu-jit-host.mjs`) offers it unless `KWEMU_JIT_SIMD=0`.
 - `sched_yield` is a Suspending import here too (the kernel yields on
   every CPU, kernel/smp.md): it returns through `yieldToEventLoop()`.
   This thread otherwise never reaches its event loop (it idles in the
@@ -976,7 +976,7 @@ parts that are easy to get wrong.
   after 256 frees every compile and free allocated a nudge of up to
   4 GiB (a shootdown once waited 0.58 s for that CPU), and at 2048 it
   would have refused every compile (2026-11-16, compile churn on CPU 1;
-  kwemu.md, Numbers).
+  kwemu/.agents/kwemu.md, Numbers).
 - A task the kernel moves to another CPU starts there on a fresh stack
   (`isNew`), and its old stack's CPU then calls `wasm_stack_drop(task)`
   (CPU 0's `Kernel` and `runCpu()` both answer it): the host forgets

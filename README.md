@@ -1091,10 +1091,10 @@ the command that installs it. The first build takes about 12 minutes, most of it
 patched `wasm-ld`, and uses 5 GiB of disk.
 
 ```sh
-./setup.sh              # check, then build everything
-node js/cli.ts          # boot your build (Alpine from vendor/build/distro/)
-pnpm install && pnpm dev   # the web page at http://localhost:8080
-zig build test          # emulator tests
+./setup.sh                     # check, then build everything
+node js/cli.ts                 # boot your build (Alpine from vendor/build/distro/)
+pnpm install && pnpm dev       # the web page at http://localhost:8080
+(cd kwemu && zig build test)   # emulator tests
 ```
 
 The build makes the kernel bundle `vendor/build/bundle/unkernel.wasm` and

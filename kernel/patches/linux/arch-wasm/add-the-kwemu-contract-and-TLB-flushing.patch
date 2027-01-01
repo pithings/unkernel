@@ -73,7 +73,7 @@ new file mode 100644
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
 + * Contract between the wasm Linux kernel (arch side) and the guest CPU
-+ * emulator ("kwemu", Zig, src/a64 on top of the MMU in src/emu). The
++ * emulator ("kwemu", Zig, kwemu/a64 on top of the MMU in kwemu/emu). The
 + * emulator is a freestanding library with no allocator and no global
 + * mutable state: everything lives in the kernel-owned struct kw_cpu, and
 + * guest registers in a kernel-owned struct kw_regs (normally inside the
@@ -86,7 +86,7 @@ new file mode 100644
 + * RCpc loads and stores with an immediate offset, half-precision
 + * arithmetic and the flag manipulation instructions are optional features (KW_ISA_*, below), enabled only when
 + * this build implements them.
-+ * .agents/a64.md lists which instructions are implemented; every other
++ * kwemu/.agents/a64.md lists which instructions are implemented; every other
 + * encoding raises KW_EV_ILLEGAL.
 + *
 + * Memory model: kernel and emulator share one wasm64 linear memory. A
@@ -106,7 +106,7 @@ new file mode 100644
 + * D=0, raises KW_EV_FAULT so the kernel can set the bits.
 + *
 + * Decoded-code cache: kw_run decodes guest code into blocks of up
-+ * to 64 instructions inside one page (src/a64/tier.zig) and keeps them in
++ * to 64 instructions inside one page (kwemu/a64/tier.zig) and keeps them in
 + * struct kw_cpu, keyed by virtual pc and trusted only under the exec-TLB
 + * fill they were checked against. Every flush below (kw_flush_tlb_range()
 + * of a page that maps the code, kw_flush_tlb_all(), kw_set_pgd()) makes
@@ -346,9 +346,9 @@ new file mode 100644
 +
 +/*
 + * Optional JIT tier (-Dkwemu-jit; not part of the ABI version): hot decoded
-+ * blocks are compiled to wasm (src/a64/jit on the ISA-neutral core in
-+ * src/emu/jitcore.zig). A library built with it imports these from wasm
-+ * module "unkernel" (see src/emu/jitcore.zig for their contract):
++ * blocks are compiled to wasm (kwemu/a64/jit on the ISA-neutral core in
++ * kwemu/emu/jitcore.zig). A library built with it imports these from wasm
++ * module "unkernel" (see kwemu/emu/jitcore.zig for their contract):
 + *   uint32_t kw_host_jit_caps(void);
 + *   int32_t kw_host_jit_compile(const uint8_t *module, size_t len, uint32_t slot,
 + *                               uint32_t flags);
@@ -478,7 +478,7 @@ new file mode 100644
 +++ b/arch/wasm/kernel/kwemu_stub.c
 @@ -0,0 +1,52 @@
 +// SPDX-License-Identifier: GPL-2.0-only
-+/* Placeholder kwemu (include/kw_emu.h) used when building without KWEMU=. */
++/* Placeholder kwemu (kwemu/include/kw_emu.h) used when building without KWEMU=. */
 +
 +#include <linux/kernel.h>
 +#include <linux/string.h>

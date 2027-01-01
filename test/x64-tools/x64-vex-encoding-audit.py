@@ -75,7 +75,7 @@ def main():
     fixture = '\n'.join(lines)
     generated = out / 'vex_encoding_cases.zig'
     generated.write_text(fixture)
-    committed = root / 'src/x64/jit/vex_encoding_cases.zig'
+    committed = root / 'kwemu/x64/jit/vex_encoding_cases.zig'
     if args.update_fixture:
         committed.write_text(fixture)
     elif re.sub(r'\s', '', committed.read_text()) != re.sub(r'\s', '', fixture):

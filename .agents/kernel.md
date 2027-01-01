@@ -122,9 +122,9 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
 | guest pc sampling (`kw_prof`, its rings and file names) | `arch/wasm/kernel/prof.c`, `asm/kwprof.h` |
 | devices | `drivers/tty/hvc/hvc_wasm.c`, `drivers/block/kwblk.c`, `drivers/net/kwnet.c`, `drivers/video/fbdev/kwfb.c`, `drivers/input/kwinput.c`, `sound/drivers/kwsnd.c`, `drivers/media/platform/kwcam.c`, `net/vmw_vsock/kwvsock.c`, `drivers/misc/kwshm.c`, `drivers/virtio/kwvirtio.c`, `drivers/tty/serial/kwserial.c`, `drivers/usb/host/kwusb.c`, `drivers/bluetooth/kwbt.c` |
 
-## The kwemu contract (`include/kw_emu.h`)
+## The kwemu contract (`kwemu/include/kw_emu.h`)
 
-`include/kw_emu.h` is the source of truth; the kernel's copy is
+`kwemu/include/kw_emu.h` is the source of truth; the kernel's copy is
 `arch/wasm/include/asm/kw_emu.h`. build.sh copies the header over it and
 warns if they differed, so a header change also needs a kernel commit and
 a patch re-export.
@@ -165,7 +165,7 @@ a patch re-export.
   980). `setup_arch()` takes every CPU's from memblock, and
   `kw_cpu_init()` gets the size: kwemu's caches of decoded and compiled
   code start with what `KW_CPU_SIZE` holds and take what is beyond it
-  when the guest needs it (kwemu.md, Interpreter machinery, Cache size).
+  when the guest needs it (kwemu/.agents/kwemu.md, Interpreter machinery, Cache size).
   `/proc/cpuinfo` has each CPU's current size (`kw cache`, from
   `cpu->cache_size`).
   **Lending the reserve** (`tlb.c`, `kw_cache_lend()`; `select CMA`):
@@ -198,13 +198,13 @@ a patch re-export.
   CPU asked and stayed at 9 MiB, and the build finished.
   About 9 KiB of `KW_CPU_SIZE` is spare with the JIT, whose
   emission state (8 KiB, jitcore.zig `EmitArea`) lives there rather than
-  on the 16 KiB kernel stack (kwemu.md, Numbers, Sizes). Zig checks its layouts against the header at compile
+  on the 16 KiB kernel stack (kwemu/.agents/kwemu.md, Numbers, Sizes). Zig checks its layouts against the header at compile
   time through translate-c.
 - kwemu has no allocator and no globals: all state is in `struct kw_cpu`
   and `struct kw_regs`, which the kernel owns. The atomics build (SMP
   kernels) has two static words in kwemu's data section, shared by every
   CPU as they must be: `pair_lock` (128-bit STXP and CASP) and
-  `code_epoch` (IC IVAU on any CPU; a64/tier.md, Coherence). A snapshot
+  `code_epoch` (IC IVAU on any CPU; kwemu/.agents/a64/tier.md, Coherence). A snapshot
   is taken with every CPU out of `kw_run()`, so `pair_lock` is free in it,
   and `code_epoch` only counts up (kernel/parking.md, SMP).
 - User page tables are read at `phys_base + pa` (Memory model), and kwemu
@@ -224,7 +224,7 @@ a patch re-export.
   call `flush_dcache_page`/`flush_dcache_folio` after them (file writes,
   `process_vm_writev`, a generic patch). On SMP the arm64 user loop calls
   `kw_x64_sync()` after `kw_run()` then (memory shared between an arm64
-  and an x86 task; kwemu.md, x86 code and several CPUs). Not covered:
+  and an x86 task; kwemu/.agents/kwemu.md, x86 code and several CPUs). Not covered:
   futex ops and the host's writes (kwshm, device DMA) into x86 code.
 - `kw_clear_reservation` runs before every `kw_run()` in
   `user_mode_loop()` (traps.c), as ERET clears the exclusive monitor on
@@ -250,7 +250,7 @@ a patch re-export.
   `compile` as 0), and the kernel never calls them. Only a kwemu built with
   `-Dkwemu-jit=true` (build.sh's default; `KWEMU_JIT=0` leaves it out)
   imports them, and it then owns 4096 stub functions in the kernel's
-  exported `__indirect_function_table` (kwemu.md; a64/jit.md). A host
+  exported `__indirect_function_table` (kwemu/.agents/kwemu.md; kwemu/.agents/a64/jit.md). A host
   that returns 0 from `kw_host_jit_caps` gets the interpreter only.
 
 ## Memory model
@@ -398,7 +398,7 @@ Node's `node:wasi`.
   (requests queued), snapshot = 8 (a park cycle that ends in
   `wasm_snapshot_point`; host `Kernel.snapshot()`), profile = 9 (a time
   sample, prof.c; the host's sampler sets it in every CPU's word, without
-  a notify: kwemu.md, Measuring), virtio = 10 (kwvirtio: used buffers or a
+  a notify: kwemu/.agents/kwemu.md, Measuring), virtio = 10 (kwvirtio: used buffers or a
   config change; on SMP also another CPU's queue notifications for CPU 0),
   drop caches = 11 (set with snapshot: sync and drop the file caches
   before it; parking.md), serial = 12 (kwserial: a port's events; on SMP
@@ -542,7 +542,7 @@ MTE, PAC, BTI, GCS or POE.
   `arch_setup_new_exec()` (process.c) lowers the top-down `mmap_base`
   until it is an odd multiple of 32 MiB below the stack top (160 MiB for
   a stack limit under 127 MiB, against Linux's 128 MiB), half the span
-  of kwemu's direct-mapped data TLB (kwemu.md, Memory fast path), so the
+  of kwemu's direct-mapped data TLB (kwemu/.agents/kwemu.md, Memory fast path), so the
   top 32 MiB of the stack and of the mmap area never share an entry; its
   `KW_DTLB_SPAN` must follow kwemu's `dtlb_n`. With randomisation, and in
   the bottom-up layout (an unlimited stack limit), Linux's choice stands.
@@ -565,7 +565,7 @@ MTE, PAC, BTI, GCS or POE.
 ## x86 user ABIs (`CONFIG_WASM_X86`)
 
 The same kernel runs x86-64 and i386 programs as their own tasks, on kwemu's x86
-front end (src/x64, `kw_x64_run`; x64.md). The kernel's user ABI headers
+front end (kwemu/x64, `kw_x64_run`; kwemu/.agents/x64.md). The kernel's user ABI headers
 stay arm64's; what x86-64 lays out or numbers differently is in
 `asm/x86.h` and handled at the syscall boundary.
 
@@ -700,7 +700,7 @@ the quick loop and never builds SMP.
   2026-11-17). `kernel_stamps` exports `KBUILD_BUILD_USER` and `_HOST`
   (`unkernel`), `_VERSION` (the build id: 12 hex digits of a hash of the
   kernel tree's HEAD tree, its uncommitted and untracked changes, the
-  repository's `src`, `include`, `build.zig*`, `kernel/patches/llvm` and
+  repository's `kwemu` (without its tests and docs), `kernel/patches/llvm` and
   `kernel/tools/fake-llvm`, the zig version and the JIT and stats options)
   and `_TIMESTAMP` (the newest author date on the tree, which a fresh `git
   am` reproduces), unless the environment sets them. The banner reads
