@@ -18,7 +18,8 @@
 # and provides real_bin, use_real_host_tools, fetch_verified and need_zig.
 #
 # The guest's pins are next to their builders (base/pins.sh,
-# distros/*/pins.sh), the kernel's and the toolchain's in kernel/build.sh.
+# distros/*/pins.sh), the kernel's and the toolchain's in kernel/build.sh,
+# the kwemu release a kernel release links in kernel/kwemu.pin.
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 vendor="$root/vendor"

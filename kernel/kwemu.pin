@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+# The kwemu release (kwemu/release.sh) whose libraries kernel/release.sh links
+# into the kernels it releases, sourced: the checksums of its libkwemu.a,
+# libkwemu-smp.a and kw_emu.h. `kernel/release.sh --check` prints the lines of
+# the newest one. kernel/build.sh on its own builds kwemu from source.
+KWEMU_TAG=kwemu-v0.3.0-270101-5482ef0
+KWEMU_URL="https://github.com/pithings/unkernel/releases/download/$KWEMU_TAG"
+KWEMU_LIB_SHA256=603feaf4cb36b7413012b67a684cc9c43d286264ec2293ee20059402975b5912
+KWEMU_SMP_LIB_SHA256=3bcbff913bb051050418d5c8a1da5ccdf9f50c97096b2d1fa354c156ea250365
+KWEMU_H_SHA256=cbb27f9aa9adfec20eb178b443973731ac17cdb8554d85bf8cca6259e0baab5d

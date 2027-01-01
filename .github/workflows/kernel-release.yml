@@ -1,0 +1,280 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# Kernel release: build the UP and SMP kernels from source (with this commit's
+# patched wasm-ld), link in the kwemu libraries of the release pinned in
+# kernel/kwemu.pin, test them, pack them (vmlinux-up.wasm,
+# vmlinux-smp.wasm and their configurations) with their index kernel.json,
+# and publish them as a GitHub release of their own, tagged
+# kernel-v<version>. No base bundle, distro image, graphics artifact, npm
+# package or page: release.yml builds those. kernel/release.sh does the
+# building, the tests and the publishing; this file gives it a runner, its
+# tools and the caches.
+#
+# The tests are release.yml's kernel tests: kwtest (with and without the JIT,
+# and on 2 CPUs) and abitest (UP, and on 2 CPUs), for arm64 and x86-64.
+#
+# The release is not marked latest: the latest release stays release.yml's,
+# which the SDK and the page download from. The tag does not match
+# release.yml's v*, so it starts nothing. Nothing downloads it yet: the base
+# bundle's kernels are still built by release.yml, which builds their kwemu from
+# source too. This one warns when a newer kwemu release than the pinned one
+# exists.
+#
+# Runs only by hand, from main (Actions > Kernel release > Run workflow).
+# The version is <package.json version>-<YYMMDD>-<commit> (the commit's UTC
+# date and short hash), as release.yml's. Unchecking "release" makes it a
+# build and test only: the packed files are the run's artifact
+# "kernel-release", and nothing is tagged or published. Any other ref is
+# refused before anything is built.
+#
+# Caches: toolchain, linux-src and kernel-out are release.yml's, with the
+# same keys and paths (its header describes them), so each workflow starts
+# from what the other saved: change them in both. kernel-out's key has
+# release.yml's hash of kwemu/ and not kernel/kwemu.pin: nearly all of it is
+# kernel objects that do not depend on kwemu, and Kbuild links again when the
+# library's path (with the release's tag) or the banner's build id (with its
+# checksums) is another. The pinned downloads (Binaryen, the kwemu
+# release, the test initramfs's busybox) have a key of their own, so
+# release.yml's downloads cache is never saved without the rest of its files.
+name: Kernel release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Tag this commit kernel-v<version>-<YYMMDD>-<commit> and publish a GitHub release (unchecked = build and test only)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  guard:
+    name: Check the ref is main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Refuse refs that are not main; pick the version
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_INPUT: ${{ inputs.release }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] ||
+            { echo "::error::kernel releases run only from main, not $GITHUB_REF"; exit 1; }
+          base="$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$GITHUB_SHA" \
+            -H "Accept: application/vnd.github.raw" | jq -r .version)"
+          date="$(date -u -d "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq .commit.committer.date)" +%y%m%d)"
+          version="$base-$date-${GITHUB_SHA::7}"
+          if [ "$RELEASE_INPUT" = true ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/kernel-v$version" --silent 2>/dev/null; then
+            echo "::error::tag kernel-v$version exists already: this commit's kernels have been released"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ok: $GITHUB_SHA, $([ "$RELEASE_INPUT" = true ] && echo "release" || echo "build and test") of kernel-v$version"
+
+  build:
+    name: Build, test and pack
+    needs: guard
+    # The repository variable RELEASE_RUNNER names a larger runner, as in
+    # release.yml.
+    runs-on: ${{ vars.RELEASE_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install clang 22 and host tools
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-22.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            clang-22 lld-22 llvm-22 cmake ninja-build flex bison bc m4
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+
+      # For the test initramfs's programs only: kwemu is a release's.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Cache keys
+        id: keys
+        run: |
+          {
+            echo "linux=$(sed -n 's/^LINUX_BASE=//p' kernel/build.sh)"
+            echo "llvm=$(sed -n 's/^LLVM_COMMIT=//p' kernel/build.sh)"
+            echo "clang=$(clang --version | head -1 | sha256sum | cut -c1-16)"
+          } >> "$GITHUB_OUTPUT"
+
+      # Patched wasm-ld. With vendor/toolchain/bin/wasm-ld present and its
+      # stamp (.llvm-patches) matching kernel/patches/llvm, build.sh skips
+      # the toolchain step; lld is linked statically against LLVM.
+      # The key leaves out the clang version: apt.llvm.org rebuilds change
+      # it often, and which clang compiled the linker does not matter.
+      - name: Restore toolchain
+        id: toolchain
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/lld22/bin/lld
+            vendor/toolchain/bin
+          key: toolchain-${{ runner.os }}-${{ steps.keys.outputs.llvm }}-${{ hashFiles('kernel/patches/llvm/**') }}
+          # The earlier key (with the clang version), only while that cache exists.
+          restore-keys: toolchain-${{ runner.os }}-${{ steps.keys.outputs.llvm }}-${{ steps.keys.outputs.clang }}-${{ hashFiles('kernel/patches/llvm/**') }}
+      # A toolchain cached before build.sh stamped it has no stamp, and the
+      # kernel build would rebuild it from scratch (no LLVM source or build
+      # directory is cached). The key hashes the same patches, so stamp it
+      # here (build.sh's llvm_patches_sum).
+      - name: Build the patched wasm-ld
+        run: |
+          if [ -x vendor/toolchain/bin/wasm-ld ]; then
+            echo "restored from ${{ steps.toolchain.outputs.cache-matched-key }}"
+            [ -f vendor/toolchain/bin/.llvm-patches ] ||
+              cat kernel/patches/llvm/*.patch | sha256sum | cut -d' ' -f1 > vendor/toolchain/bin/.llvm-patches
+          else
+            kernel/build.sh toolchain
+          fi
+      - name: Save toolchain
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/lld22/bin/lld
+            vendor/toolchain/bin
+          key: ${{ steps.toolchain.outputs.cache-primary-key }}
+
+      - name: Restore downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: kernel-downloads-${{ hashFiles('tools/env.sh', 'kernel/build.sh', 'kernel/kwemu.pin', 'base/pins.sh') }}
+          restore-keys: |
+            kernel-downloads-
+            downloads-
+
+      # Exact key only: build.sh never re-applies the series on an existing
+      # kw-arm64-user branch, so a tree with other patches must not be restored.
+      - name: Restore the kernel tree
+        id: linux-src
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/src/linux-wasm-kernel
+          key: linux-src-${{ steps.keys.outputs.linux }}-${{ hashFiles('kernel/patches/linux/**') }}
+
+      # Only from a build of the same tree (exact linux-src key above), so
+      # file times order correctly and make rebuilds what changed.
+      - name: Restore the kernel build
+        id: kernel-out
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/kernel
+            vendor/build/kernel-smp
+          key: kernel-out-${{ steps.keys.outputs.clang }}-${{ hashFiles('kernel/patches/linux/**', 'kernel/tools/fake-llvm/**') }}-${{ hashFiles('kwemu/**', '!kwemu/test/**', '!kwemu/**/*.md', '!kwemu/release.sh', 'kernel/build.sh') }}
+          restore-keys: kernel-out-${{ steps.keys.outputs.clang }}-${{ hashFiles('kernel/patches/linux/**', 'kernel/tools/fake-llvm/**') }}-
+
+      - name: Drop a kernel build that does not match the tree
+        if: steps.linux-src.outputs.cache-hit != 'true'
+        run: rm -rf vendor/build/kernel vendor/build/kernel-smp
+
+      - name: Compare the kwemu pin with the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          pin="$(kernel/release.sh --check)" || status=$?
+          case $status in
+          0) ;;
+          1) echo "::warning file=kernel/kwemu.pin::a newer kwemu release exists; to pin it:%0A${pin//$'\n'/%0A}" ;;
+          *) echo "::warning file=kernel/kwemu.pin::cannot tell whether a newer kwemu release exists (see the log)" ;;
+          esac
+
+      # kernel/release.sh --build fetches the pinned kwemu release, builds both
+      # kernels, and takes the version from KERNEL_VERSION.
+      - name: Build and pack the kernels
+        env:
+          KERNEL_VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          kernel/release.sh --build out
+          [ "$(jq -r .commit out/kernel.json)" = "$GITHUB_SHA" ]
+
+      - name: Save the kernel tree
+        if: steps.linux-src.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/src/linux-wasm-kernel
+          key: ${{ steps.linux-src.outputs.cache-primary-key }}
+      - name: Save the kernel build
+        if: steps.kernel-out.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/build/kernel
+            vendor/build/kernel-smp
+          key: ${{ steps.kernel-out.outputs.cache-primary-key }}
+
+      # Builds the test initramfs (zig cc and the pinned busybox) and boots the
+      # packed kernels on it with the SDK's sources, which need no npm packages.
+      - name: Test the kernels
+        run: kernel/release.sh --test out
+
+      - name: Save downloads
+        if: steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-release
+          path: out/
+          if-no-files-found: error
+
+  # kernel/release.sh --publish refuses a tag that has a release, and checks each
+  # file against kernel.json before it uploads.
+  release:
+    name: Publish on GitHub
+    needs: [guard, build]
+    if: inputs.release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # the tag and the GitHub release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-release
+          path: out
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: kernel/release.sh --publish out

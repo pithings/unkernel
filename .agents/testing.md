@@ -217,8 +217,23 @@ and packs them with `kw_emu.h` and their index `kwemu.json` (version, commit,
 ABI, Zig version, each file's size, sha256 and build options), `--reproduce`
 (a second build with empty caches must give the same files), then
 `--publish`: a GitHub release tagged `kwemu-v<version>`, not marked latest.
-It runs no tests. Nothing downloads it yet: `kernel/build.sh` builds kwemu
-from source.
+It runs no tests. `kernel/release.sh` links the one pinned in `kernel/kwemu.pin`;
+`kernel/build.sh` alone builds kwemu from source.
+
+`.github/workflows/kernel-release.yml` releases the UP and SMP kernels on
+their own; the maintainer runs it by hand from main (its `release` input
+unchecked makes it a build and test only). It runs `kernel/release.sh`:
+`--build` (both kernels from source with the libraries of the kwemu release
+pinned in `kernel/kwemu.pin`, refusing a kernel tree that is not what
+`kernel/patches/linux` makes, or another `kw_emu.h` than the pinned one) packs `vmlinux-up.wasm`,
+`vmlinux-smp.wasm`, their configurations and the index `kernel.json`
+(version, commit, ABI, Linux release, banner, tool versions, kwemu release, each file's size
+and sha256), `--test` runs release.yml's kwtest and abitest steps on them,
+and `--publish` makes a GitHub release tagged `kernel-v<version>`, not marked
+latest. It warns when the pin is not the newest kwemu release (`--check`).
+It shares release.yml's toolchain, linux-src and kernel-out caches:
+change their keys and paths in both. Nothing downloads it yet: release.yml
+builds the bundle's kernels, and their kwemu, from source.
 
 `.github/workflows/graphics-release.yml` releases the graphics layer's artifacts
 on their own; the maintainer runs it by hand from main (its `release`

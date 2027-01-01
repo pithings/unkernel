@@ -39,5 +39,5 @@ kernel. ../.agents/testing.md has the checks per area.
 test-x64` on pushes and pull requests that touch this directory.
 
 `release.sh` builds the libraries a kernel links, compares a second build,
-and publishes them as the GitHub release `kwemu-v<version>` (nothing
-downloads it yet); `../.github/workflows/kwemu-release.yml` runs it by hand.
+and publishes them as the GitHub release `kwemu-v<version>` (a
+kernel release links the one in `../kernel/kwemu.pin`); `../.github/workflows/kwemu-release.yml` runs it by hand.

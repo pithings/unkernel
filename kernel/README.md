@@ -11,6 +11,8 @@ reference for changing anything here is in `.agents/` (start at
 | Path | What |
 | --- | --- |
 | `build.sh` | every kernel-side build step (below) |
+| `release.sh` | builds both kernels on their own, with the kwemu libraries of `kwemu.pin`, tests them (kwtest, abitest) and publishes them as the GitHub release `kernel-v<version>` (nothing downloads it yet); `.github/workflows/kernel-release.yml` runs it, by hand from main |
+| `kwemu.pin` | the kwemu release `release.sh` links: its tag and the checksums of its `libkwemu.a`, `libkwemu-smp.a` and `kw_emu.h` (`build.sh` builds kwemu from source) |
 | `patches/linux/` | the kernel series on Linux v7.4 (`87b69755cfd`), applied as branch `kw-arm64-user` in `vendor/src/linux-wasm-kernel` (.agents/kernel.md, Tree and patch workflow); `arch-wasm/` in it has `arch/wasm`, one patch per area |
 | `patches/llvm/` | the wasm-ld patches (.agents/toolchain.md) |
 | `tools/` | `bundle.mjs` (the bundle), `kwdiff.mjs` (the UP-to-SMP patch), `kwsparse.mjs`, `fake-llvm/` (Kbuild's toolchain wrapper) |
@@ -24,6 +26,7 @@ build` in `kwemu/` and `kernel/build.sh all`. Steps, each on its own:
 | --- | --- |
 | `toolchain` | `wasm-ld` from LLVM 22.1.8 with `patches/llvm/` (clang 22 comes from the system; .agents/toolchain.md) |
 | `binaryen` | Binaryen 134.a in `vendor/toolchain/binaryen` (`lower` fetches it if needed) |
+| `tree` | the kernel tree `vendor/src/linux-wasm-kernel`, when it is missing (`kernel` and `smp` make it too) |
 | `kernel` | the UP kernel `vendor/build/kernel/vmlinux` (wasm64) with kwemu from `kwemu/zig-out/lib/libkwemu.a`, then `lower` and the bundle; the quick loop |
 | `smp` | the SMP kernel in `vendor/build/kernel-smp`, then the bundle with its patch |
 | `lower` | `vmlinux32.wasm`, the 32-bit-memory build every host runs |
@@ -36,7 +39,7 @@ build` in `kwemu/` and `kernel/build.sh all`. Steps, each on its own:
 `kernel`, `smp`, `lower` and `datadisk` refresh the bundle when
 `base.cpio` exists. `KSRC`, `KOUT`, `KOUT_SMP` and `KW_BUILD` build another tree or into
 another output root; the header of `build.sh` lists every variable.
-Downloads are pinned (`build.sh`, the repository's `tools/env.sh`,
+Downloads are pinned (`build.sh`, `kwemu.pin`, the repository's `tools/env.sh`,
 `base/pins.sh`, `distros/**/pins.sh`, `graphics/**/pins.sh`).
 
 ## Run

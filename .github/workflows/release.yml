@@ -53,6 +53,8 @@
 #               anyway); key: tools/env.sh, kernel/build.sh and the pins
 #               (base/pins.sh, distros/**/pins.sh, graphics/**/pins.sh)
 #   zig, pnpm   by their setup actions
+# kernel-release.yml, which releases the two kernels on their own, uses the
+# first three with the same keys and paths: change them in both.
 name: Release
 
 on:
