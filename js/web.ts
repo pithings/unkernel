@@ -44,6 +44,8 @@ export { WEB_BLUETOOTH_BLOCKLIST, WEB_BLUETOOTH_SERVICES, WebBluetoothCentral, g
 export type { WebBluetooth, WebBluetoothCentralOptions, WebBluetoothDevice } from "./web/bluetooth.ts";
 export { WebUsbBackend, openWebUsbByKey, usbDeviceLabel, webUsb, webUsbBackend, webUsbBlocker, webUsbKey } from "./web/usb.ts";
 export type { WebUsb, WebUsbDevice } from "./web/usb.ts";
+export { previewBlocker, previewEscape, servePreview } from "./web/preview.ts";
+export type { GuestPreview, PreviewGuest, PreviewOptions } from "./web/preview.ts";
 
 /**
  * The bundled kernel: vmlinux32.wasm with the base initramfs, its command
