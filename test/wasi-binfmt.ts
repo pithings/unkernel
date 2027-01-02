@@ -1403,7 +1403,8 @@ async function linuxIoChecks() {
 	await check("linux: urgent data: its mark, poll, SIGURG to the owner; no SIGPIPE from a socket", `timeout -s KILL 30 ${io} urgent`, { stdout: "urgent ok\n", code: 0 });
 	await check("linux: listeners, whoever's", `nc -l -p 7014 & p=$!; for i in $(seq 100); do grep -q ':1B66 .* 0A ' /proc/net/tcp && break; sleep 0.05; done; timeout -s KILL 30 ${io} listeners && ${io} listening 7014; kill $p; wait`, { stdout: "listeners ok\n1\n", code: 0 });
 	await check("linux: an interface's name, sched_setaffinity, SO_RCVTIMEO_NEW and SO_SNDTIMEO_NEW", `timeout -s KILL 30 ${io} net`, { stdout: "net ok\n", code: 0 });
-	for (const mode of ["ppoll", "recvmsg", "sendmsg", "sendmsg-dgram", "epoll", "timerfd", "flock", "ofd", "sock_accept", "sock_recv", "sock_send", "fd_write"]) {
+	await check("linux: receives that wait after a shutdown, and beside an error queue", `timeout -s KILL 30 ${io} ended`, { stdout: "ended ok\n", code: 0 });
+	for (const mode of ["ppoll", "recvmsg", "recvmsg-errors", "sendmsg", "sendmsg-dgram", "epoll", "timerfd", "flock", "ofd", "sock_accept", "sock_recv", "sock_send", "fd_write"]) {
 		await signalled(`linux: a signal ends a blocked ${mode} with EINTR`, io, mode);
 	}
 }

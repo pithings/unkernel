@@ -1976,6 +1976,34 @@ static long sock_wait(int fd, short events, int64_t end, int late, int blind)
 	return k > 0 || (!k && nap) ? 0 : k ? k : -late;
 }
 
+/*
+ * sock_wait() for a receive that was -EAGAIN. *again, 0 at first, is this
+ * function's. Two things are for poll() a reason to try again, each time,
+ * while a receive that does not wait is -EAGAIN as before:
+ * - The receiving side is shut down, on a datagram socket. One that waits in
+ *   the kernel ends with no bytes then, and so does this: 1, once a receive
+ *   after the shutdown found nothing either.
+ * - The error queue is not empty (IP_RECVERR). One that waits in the kernel
+ *   goes on waiting, and so does this, in naps (`blind`).
+ */
+static long recv_wait(int fd, short events, int64_t end, int *again, int blind)
+{
+	if (*again) {
+		struct pollfd p = { .fd = fd, .events = POLLRDHUP };
+
+		poll(&p, 1, 0);
+		if (p.revents & POLLRDHUP) {
+			if (*again == 2)
+				return 1;
+			*again = 2;
+			return 0;
+		}
+		blind |= !!(p.revents & POLLERR);
+	}
+	*again = 1;
+	return sock_wait(fd, events, end, EAGAIN, blind);
+}
+
 static int blocking(int fd)
 {
 	int fl = fcntl(fd, F_GETFL);
@@ -2296,7 +2324,7 @@ static long do_msg(int fd, uint8_t *const p[], uint32_t n[], uint8_t *res, unsig
 	_Alignas(8) uint8_t control[CONTROL_MAX];
 	struct iovec iov = { p[2], n[2] }; /* NULL with a size is the kernel's EFAULT */
 	struct msghdr m;
-	int proto = 0;
+	int proto = 0, again = 0;
 	socklen_t pl = sizeof(proto);
 	long r, cn = 0;
 
@@ -2320,7 +2348,11 @@ static long do_msg(int fd, uint8_t *const p[], uint32_t n[], uint8_t *res, unsig
 			break;
 		if (first)
 			end = sock_end(fd, send ? SO_SNDTIMEO : SO_RCVTIMEO);
-		r = sock_wait(fd, send ? POLLOUT : POLLIN, end, EAGAIN, send && !first);
+		r = send ? sock_wait(fd, POLLOUT, end, EAGAIN, !first) : recv_wait(fd, POLLIN, end, &again, 0);
+		if (r > 0) {
+			r = m.msg_namelen = m.msg_controllen = 0;
+			break;
+		}
 		if (r)
 			break;
 	}
@@ -2517,6 +2549,7 @@ static int do_syscall(struct req *r, struct buf *out)
 		/* The error queue and urgent data are not waited for, on a blocking socket either. */
 		int once = (v[3] & (send ? MSG_DONTWAIT : MSG_DONTWAIT | MSG_ERRQUEUE | MSG_OOB)) || !blocking(fd);
 		int64_t end = 0;
+		int again = 0;
 
 		for (int first = 1;; first = 0) {
 			ret = raw(syscall(nr, fd, v[1], v[2], v[3] | MSG_DONTWAIT, v[4], v[5]));
@@ -2524,7 +2557,14 @@ static int do_syscall(struct req *r, struct buf *out)
 				break;
 			if (first)
 				end = sock_end(fd, send ? SO_SNDTIMEO : SO_RCVTIMEO);
-			ret = sock_wait(fd, send ? POLLOUT : POLLIN, end, EAGAIN, send && !first);
+			ret = send ? sock_wait(fd, POLLOUT, end, EAGAIN, !first) : recv_wait(fd, POLLIN, end, &again, 0);
+			if (ret > 0) {
+				/* As the kernel answers that: no bytes, from nobody. */
+				ret = 0;
+				if (v[4] && v[5])
+					memcpy((void *)v[5], &(socklen_t){ 0 }, sizeof(socklen_t));
+				break;
+			}
 			if (ret)
 				break;
 		}
@@ -5731,7 +5771,7 @@ static int take_rights(struct msghdr *m, int room, struct came *c)
  */
 static long sock_recv(int fd, uint8_t *to, size_t room, int flags, int moved, int rights, struct came *c)
 {
-	int all = flags & MSG_WAITALL, peek = flags & MSG_PEEK, oob = flags & MSG_OOB;
+	int all = flags & MSG_WAITALL, peek = flags & MSG_PEEK, oob = flags & MSG_OOB, again = 0;
 	int64_t end = 0;
 	size_t at = 0;
 
@@ -5792,9 +5832,9 @@ static long sock_recv(int fd, uint8_t *to, size_t room, int flags, int moved, in
 		/* poll() tells of SO_RCVLOWAT bytes, or of any: not of the fewer that are left to come, or beside those that a peek saw. */
 		low = sock_opt(fd, SO_RCVLOWAT);
 		/* Of an urgent byte by itself, at which this ends once something has moved, POLLIN does not tell. */
-		r = sock_wait(fd, oob ? POLLPRI : at || moved ? POLLIN | POLLPRI : POLLIN, end, EAGAIN, (peek && at) || (low > 1 && (at || moved || room < (size_t)low)));
+		r = recv_wait(fd, oob ? POLLPRI : at || moved ? POLLIN | POLLPRI : POLLIN, end, &again, (peek && at) || (low > 1 && (at || moved || room < (size_t)low)));
 		if (r)
-			return at || moved ? (long)at : r;
+			return r > 0 || at || moved ? (long)at : r;
 	}
 }
 

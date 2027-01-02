@@ -1010,6 +1010,17 @@ static void waits(void)
 	want("alarm", took(ALRM), 1);
 	gets_("and leaves", p[0], 8, 0, "xy");
 
+	// A datagram socket that is shut down has an end as well.
+	int32_t g[2];
+	pair(DGRAM, 0, g);
+	want("a time", set_time(g[0], PS_SO_RCVTIMEO, 2000 * MS), 0);
+	want("send", sends(g[1], "last", 0), 4);
+	want("shutdown", ps_shutdown(g[0], PS_SHUT_RD), 0);
+	gets_("before the end", g[0], 9, 0, "last");
+	want("the end", recvs(g[0], 9, 0), 0);
+	close(g[0]);
+	close(g[1]);
+
 	// Times.
 	want("a time", set_time(p[0], PS_SO_RCVTIMEO, 100 * MS) | set_time(l, PS_SO_RCVTIMEO, 100 * MS), 0);
 	from = now_ms();
