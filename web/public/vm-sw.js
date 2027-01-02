@@ -241,9 +241,10 @@ function shimOffset(b, end) {
 	const m = /^(?:\s|<!--(?:[^-]|-(?!->))*-->)*<!doctype[^>]*>/i.exec(s.slice(bom));
 	if (m) return bom + m[0].length;
 	if (end || b.length >= SNIFF_BYTES) return bom;
-	// Still on whitespace, a comment or a doctype not yet complete: wait.
+	// Still on a BOM, whitespace, a comment or a doctype not yet complete: wait.
+	if (!bom && "\xEF\xBB\xBF".startsWith(s)) return -1;
 	const rest = s.slice(bom).replace(/^(?:\s|<!--(?:[^-]|-(?!->))*-->)*/, "");
-	const open = rest.startsWith("<!--") || (rest.length < 9 ? "<!doctype".startsWith(rest.toLowerCase()) : /^<!doctype/i.test(rest));
+	const open = rest.startsWith("<!--") || (rest.length < 9 ? "<!doctype".startsWith(rest.toLowerCase()) || "<!--".startsWith(rest) : /^<!doctype/i.test(rest));
 	return open ? -1 : bom;
 }
 
