@@ -270,7 +270,7 @@ wasm speed, under unmodified binaries with a real MMU.
 | Syscall emulators (WebVM / CheerpX) | none: a runtime reimplements the syscalls | unmodified, emulated | the runtime's own |
 | POSIX runtimes for wasm (Wasmer WASIX, WebContainers, BrowserPod) | none: a runtime provides the syscalls | rebuilt for wasm, or JavaScript | none |
 | Linux without an MMU (linux-wasm, tombl/linux, WasmLinux (LKL)) | Linux, native wasm | rebuilt for wasm | none |
-| **unkernel** | **Linux, native wasm** | **unmodified aarch64, emulated** | **real page tables** |
+| **unkernel** | **Linux, native wasm** | **unmodified aarch64 and x86, emulated** | **real page tables** |
 
 The kernel is compiled straight to WebAssembly. User programs run on
 **kwemu**, an aarch64 CPU written in Zig and linked into the kernel. kwemu

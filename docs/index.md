@@ -6,7 +6,7 @@ icon: ph:info-duotone
 
 > A real Linux kernel, compiled to WebAssembly. It boots to a shell in less than a second.
 
-unkernel is Linux 7.x built as a single wasm module with a real MMU. The kernel (syscalls, scheduler, memory management, ext4, TCP/IP) is compiled code, not emulated, so programs get Linux's own behavior down to the edge cases. Only user programs are emulated: unmodified aarch64 (arm64) Linux binaries, so Alpine and Debian packages run as they are.
+unkernel is Linux 7.x built as a single wasm module with a real MMU. The kernel (syscalls, scheduler, memory management, ext4, TCP/IP) is compiled code, not emulated, so programs get Linux's own behavior down to the edge cases. Only user programs are emulated: unmodified aarch64 (arm64) Linux binaries, so Alpine and Debian packages run as they are, and x86-64 and i386 ones beside them.
 
 Open a page and you have a Linux machine with a shell, a package manager, a persistent disk, internet access, and a screen with sound. It runs entirely on your device, with nothing to install and no server, and every layer is open source.
 
@@ -75,10 +75,11 @@ Anything a program relies on, from `/proc` and `epoll` to cgroups and overlayfs,
 - **cgroups, namespaces, userfaultfd, fanotify and TUN**: enough for systemd to boot Ubuntu 26.10 to `multi-user.target`.
 - **Devices**: a framebuffer, evdev keyboard, mouse and touch, sound and a microphone through ALSA, a V4L2 camera, AF_VSOCK, shared memory with the host, a virtio-gpu with guest GL and Vulkan on the page's WebGL2 and WebGPU, VA-API video on WebCodecs, and serial ports, Bluetooth and USB devices from Web Serial, Web Bluetooth and WebUSB.
 - **aarch64 user space**: ARMv8.0-A with FP and AdvSIMD plus the crypto, CRC32, LSE atomics, dot product and RCpc load-acquire extensions, so distribution binaries run unchanged.
+- **x86-64 and i386 programs** on the same kernel, as processes beside the arm64 ones: see [x86-64 and i386 programs](/sdk/programs#x86-64-and-i386-programs).
 
 ## How it works
 
-The kernel is compiled straight to WebAssembly. User programs run on **kwemu**, an aarch64 CPU written in Zig and linked into the kernel. kwemu walks the kernel's own page tables, so memory management is done by the real Linux code.
+The kernel is compiled straight to WebAssembly. User programs run on **kwemu**, an aarch64 CPU (with an x86 front end beside it) written in Zig and linked into the kernel. kwemu walks the kernel's own page tables, so memory management is done by the real Linux code.
 
 When a program makes a syscall, kwemu returns to the kernel, which handles it as native wasm. There is no emulated trap and no emulated kernel mode in between. Task switches use JSPI (`WebAssembly.Suspending`), so the kernel gets real stacks that it can suspend and resume.
 
@@ -88,7 +89,7 @@ Most "Linux in the browser" projects emulate a whole PC (faithful but slow), emu
 
 | Approach | Kernel | User space | MMU |
 | --- | --- | --- | --- |
-| **unkernel** | ✅ **Linux, native wasm** | ✅ **unmodified aarch64, emulated** | ✅ **real page tables** |
+| **unkernel** | ✅ **Linux, native wasm** | ✅ **unmodified aarch64 and x86, emulated** | ✅ **real page tables** |
 | Whole-machine emulators | ⚠️ Linux, emulated | ✅ unmodified, emulated | ⚠️ emulated |
 | Syscall emulators | ❌ none: a runtime reimplements the syscalls | ✅ unmodified, emulated | ⚠️ the runtime's own |
 | POSIX runtimes for wasm | ❌ none: a runtime provides the syscalls | ❌ rebuilt for wasm, or JavaScript | ❌ none |
