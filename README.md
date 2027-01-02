@@ -537,8 +537,13 @@ const { stdout: sum } = await vm.exec("sha256sum", [], { input: "hello" });
 ```
 
 `exec()` runs a program on pipes and resolves with `{ stdout, stderr,
-exitCode, signal }`, also for a non-zero exit. Pass `encoding: "buffer"`
-for bytes, and `cwd` or `env` as you would to `child_process`. On the
+exitCode, signal }`, also for a non-zero exit or termination by a signal.
+A normal exit has a numeric `exitCode` and `signal: null`. A process killed
+by a signal has `exitCode: null` and the guest Linux signal number, for
+example `signal: 9` for SIGKILL (including a guest OOM kill). Check
+`result.exitCode === 0` for success. A truthiness check of `exitCode` alone
+would miss signal termination. Pass `encoding: "buffer"` for bytes, and
+`cwd` or `env` as you would to `child_process`. On the
 distro images programs run as the user `user` (uid 1000, in
 `/home/user`), who has `sudo` without a password; pass `user: "root"` (or
 another name or uid) to run as someone else. The default is the account
@@ -561,8 +566,8 @@ file or directory` (or `Permission denied`), `kwtty: chdir DIR: ...` for a
 bad `cwd`, `kwtty: no user NAME`. Its `stage` (`"exec"`, `"chdir"` or
 `"user"`) and `guestCode` (the errno name, such as `"ENOENT"`, `"EACCES"`
 or `"ENOTDIR"`; none for an unknown user) say the same without parsing. A
-program that starts and fails is not an error: `exec()` resolves with its
-`exitCode`. A guest that does not run unkernel's terminal server rejects
+program that starts and fails still resolves with its `exitCode` or
+`signal`. A guest that does not run unkernel's terminal server rejects
 with `ETIMEDOUT` after `timeout` (30 s by default).
 
 On every distro image, `node`, `npm`, `npx`, `bun`, `bunx`, `uv`, `uvx`,

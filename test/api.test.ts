@@ -2435,6 +2435,14 @@ console.log(r.stdout + r.stderr);
 			await assert.rejects(k.vm.exec("/no/such/program"), (e: Error & { code?: string }) => e.code === "EREMOTE" && /exec \/no\/such\/program/.test(e.message));
 		});
 
+		test("exec(): returns a null exit code and the guest signal when killed", async () => {
+			for (const signal of [9, 15]) {
+				const r = await k.vm.exec("sh", ["-c", `kill -${signal} $$`]);
+				assert.deepEqual(r, { stdout: "", stderr: "", exitCode: null, signal });
+			}
+			assert.deepEqual(await k.vm.exec("true"), { stdout: "", stderr: "", exitCode: 0, signal: null });
+		});
+
 		test("exec(): binary output byte for byte, input through stdin then EOF, 300 KB each way", async () => {
 			const bin = await k.vm.exec("printf", ["\\000\\377\\r\\n\\200"], { encoding: "buffer" });
 			assert.deepEqual([...bin.stdout], [0, 255, 13, 10, 128]);

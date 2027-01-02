@@ -597,7 +597,9 @@ export interface KernelHandle extends GxHosts {
 	/**
 	 * Run `file` with `args` on pipes, feed it `input`, and resolve with
 	 * its stdout and stderr (strings, or bytes with `encoding: "buffer"`)
-	 * and how it ended (a non-zero exit resolves too). tty.ts.
+	 * and how it ended. A non-zero exit or termination by a signal resolves
+	 * too. Check `exitCode === 0` for success; `exitCode` is null when
+	 * `signal` is the number of the terminating guest signal. tty.ts.
 	 */
 	exec(file: string, args?: readonly string[], opts?: ExecOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
 	exec(file: string, args: readonly string[] | undefined, opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
