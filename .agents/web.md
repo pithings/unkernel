@@ -668,7 +668,8 @@ programs, which it fetches: below).
   which `net.ts` makes `DEFAULT_WISP_SERVERS`; a relative URL such as
   `/wisp/` is on the page's own origin, `ws:` or `wss:` as the page is
   `http:` or `https:`), or loaded with `?wisp=`, which overrides it.
-  Without `KW_WISP` the default is the project's server. Debian's route
+  Without `KW_WISP` the default is the project's server. It carries no
+  UDP; `?webtransport=` names a proxy that does (js.md). Debian's route
   (mirror.unkernel.dev/deb) answered another origin with
   `Access-Control-Allow-Origin: *` (2026-11-28), so apt needs no build
   setting of its own. A `ws://`

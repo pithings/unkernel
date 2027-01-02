@@ -6,11 +6,11 @@
 //
 // The settings below are kept in localStorage (SETTINGS_KEY: {name: value},
 // only those that differ from the defaults). Each one except ?simulate,
-// ?showcase and ?routes has a control in Settings (Options.tsx); Reboot saves
+// ?showcase, ?routes and ?webtransport has a control in Settings (Options.tsx); Reboot saves
 // them there (ui.ts nextSettings()) and loads the page's bare URL. A URL
 // parameter of the same name overrides the saved one for that load (links,
-// the browser tests); the page never writes the URL. ?simulate, ?showcase
-// and ?routes are read from the URL only.
+// the browser tests); the page never writes the URL. ?simulate, ?showcase,
+// ?routes and ?webtransport are read from the URL only.
 //
 //   ?mem=MiB                           kernel memory (default: auto, from the SDK's autoMemoryMiB():
 //                                      512 on phones, 2048 otherwise, less on low-memory devices)
@@ -58,6 +58,10 @@
 //   ?routes=0                          URL only: plain HTTP to the hosts of DEFAULT_ROUTES goes
 //                                      through Wisp too (default: answered with fetch() from
 //                                      their CORS mirrors, the SDK's fetchRoutes(); net.ts)
+//   ?webtransport=https://user:password@host:port/
+//                                      URL only: the guest's UDP goes through this WebTransport
+//                                      proxy (a SunnyPort server, the SDK's webTransportUdp());
+//                                      TCP stays on Wisp, whose default server carries no UDP
 //   ?jit=0                             kwemu interprets only (default: its JIT tier compiles hot
 //                                      guest code to WebAssembly; counters in KW.jitStats())
 //   ?verbose=1                         write every kernel message to the terminal, in gray
@@ -367,6 +371,8 @@ export interface Config {
 	wisp: string[] | null;
 	/** Plain-HTTP hosts answered with fetch(): DEFAULT_ROUTES, or null with ?routes=0. */
 	routes: Record<string, string> | null;
+	/** ?webtransport=: the WebTransport proxy for the guest's UDP, or null (not given, or not an https: URL). */
+	webtransport: { url: string; username: string; password: string } | null;
 	/** The Tailscale option (?tailscale=1; off by default). */
 	tailscaleParam: boolean;
 	/** This load joins a tailnet (the option, with the network, where tailscaleBlocker() allows): the spec's parts that are settings, else null. */
@@ -699,6 +705,19 @@ const isMobileUA = (): boolean => typeof navigator !== "undefined" && /Android|i
 /** A touch device or a mobile user agent (Config.mobile). */
 export const isMobile = (): boolean => isCoarse() || isMobileUA();
 
+/** ?webtransport=: the URL without its user name and password, and those decoded. */
+function webTransportProxy(param: string | null): Config["webtransport"] {
+	try {
+		const u = new URL(param ?? "");
+		if (u.protocol !== "https:") return null;
+		const username = decodeURIComponent(u.username), password = decodeURIComponent(u.password);
+		u.username = u.password = u.hash = "";
+		return { url: u.href, username, password };
+	} catch {
+		return null;
+	}
+}
+
 export function readConfig(search: string = location.search, saved: Record<string, string> = loadSettings()): Config {
 	const url = new URLSearchParams(search);
 	const params = new URLSearchParams(saved);
@@ -808,6 +827,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		net: wispParam !== "0",
 		wisp: wisp?.length ? wisp : null,
 		routes: url.get("routes") === "0" ? null : { ...DEFAULT_ROUTES },
+		webtransport: webTransportProxy(url.get("webtransport")),
 		tailscaleParam,
 		// Not started at all while the URL's settings wait for the user (not even on the saved ones).
 		tailscale: tailscaleParam && !tailscaleWhy && !tailscaleAsk ? {

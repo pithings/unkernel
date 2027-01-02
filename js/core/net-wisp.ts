@@ -27,6 +27,7 @@
 //     a no-op and NetStack buffers what the server sends.
 //   * A UDP flow is a stream to one host and port. A server without UDP
 //     closes it (reason 0x41 or 0x48), and the guest's datagrams are lost.
+//     The `udp` option sends UDP elsewhere (webTransportUdp()).
 
 import { UDP_QUEUE, type NetBackend, type NetConnection, type NetConnectionEvents, type NetDatagramSocket } from "./net.ts";
 
@@ -45,6 +46,12 @@ export interface WispBackendOptions {
 	 * the server.
 	 */
 	lookup?: (name: string) => Promise<string[]>;
+	/**
+	 * Carry the guest's UDP with this instead of Wisp, e.g. webTransportUdp().
+	 * It gets the names behind the fake addresses, and is closed with the
+	 * backend.
+	 */
+	udp?: Pick<NetBackend, "close"> & Required<Pick<NetBackend, "udp">>;
 }
 
 /** Browsers (window or worker) cannot set WebSocket handshake headers. */
@@ -196,12 +203,18 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 		}
 	}
 
+	/** The name lookup() gave this address for, else the address. */
+	function realHost(host: string): string {
+		const name = isIPv4(host) ? ipToName.get(ip4(host)) ?? host : host;
+		if (name !== host) touch(name, ip4(host));
+		return name;
+	}
+
 	/** Open a stream (CONNECT once the WebSocket is up). */
 	function open(type: number, host: string, port: number, ev: NetConnectionEvents): { id: number; st: Stream } {
 		const id = nextId++;
 		const udp = type === TYPE_UDP;
-		const name = isIPv4(host) ? ipToName.get(ip4(host)) ?? host : host;
-		if (name !== host) touch(name, ip4(host));
+		const name = realHost(host);
 		const st: Stream = {
 			ev, udp, credit: 0, out: [], outBytes: 0, done: false, scheduled: false, open: false,
 			closed(err) {
@@ -275,6 +288,7 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 			};
 		},
 		udp({ host, port }, ev): NetDatagramSocket {
+			if (opts.udp) return opts.udp.udp({ host: realHost(host), port }, ev);
 			const { id, st } = open(TYPE_UDP, host, port, {
 				onConnect() {}, onEnd() {}, onDrain() {},
 				onData: (u8) => ev.onMessage(u8),
@@ -310,6 +324,7 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 		},
 		/** Drop the WebSocket (and with it every stream), or abandon a handshake in progress. */
 		close() {
+			opts.udp?.close?.();
 			ws?.close();
 			if (!ws) for (const s of connecting) s.close();
 		},

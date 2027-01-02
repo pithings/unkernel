@@ -40,6 +40,7 @@ import type { ControlState } from "./tailscale/control.ts";
 import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
 import { fetchRoutes } from "./net-fetch.ts";
 import { wispBackend } from "./net-wisp.ts";
+import { webTransportUdp, type WebTransportUdpOptions } from "./net-webtransport.ts";
 
 /** The spec format. A spec may carry `v`; a factory refuses other versions. */
 export const DEVICE_SPEC_VERSION = 1;
@@ -125,6 +126,8 @@ export interface NetSpec extends SpecCommon {
 			kind: "wisp"; servers: string | string[]; headers?: Record<string, string>;
 			/** Plain HTTP to these host names is answered with fetch() from these base URLs (net-fetch.ts fetchRoutes()). */
 			routes?: Record<string, string>;
+			/** Carry UDP over WebTransport instead (net-webtransport.ts webTransportUdp()). */
+			udp?: { kind: "webtransport"; url: string } & Omit<WebTransportUdpOptions, "log">;
 		};
 	/** TCP and UDP to the gateway (10.0.2.2) go to the host's 127.0.0.1 (direct only). */
 	hostLoopback?: boolean;
@@ -222,7 +225,7 @@ export const coreDevices: DeviceRegistry = {
 	backends: {
 		offline: () => offlineBackend(),
 		wisp: (spec: Extract<NetBackendSpec, { kind: "wisp" }>, ctx: DeviceContext) =>
-			wispBackend(spec.servers, { headers: spec.headers, log: ctx.log }),
+			wispBackend(spec.servers, { headers: spec.headers, log: ctx.log, udp: spec.udp && webTransportUdp(spec.udp.url, { ...spec.udp, log: ctx.log }) }),
 	},
 };
 

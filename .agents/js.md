@@ -2693,7 +2693,7 @@ parts that are easy to get wrong.
   `Headers`. A Request passed as `input` has already lost them, and a
   `clone()` of the Response loses `Set-Cookie`. `res.url` is empty.
 
-## Network (`js/core/net.ts`, `net-wisp.ts`, `js/node/net.ts`)
+## Network (`js/core/net.ts`, `net-wisp.ts`, `net-webtransport.ts`, `js/node/net.ts`)
 
 - `NetStack` is a user-mode stack that terminates the guest's frames:
   guest 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3. It handles ARP,
@@ -2732,8 +2732,21 @@ parts that are easy to get wrong.
   does not answer), has an allow list of Origins (the page's, and
   `http://localhost` for the dev server) and answers anything else,
   including no Origin, with 404. It does not carry UDP, so the page's
-  guest has none beyond DHCP and DNS (except through a tunnel: tailnet
-  peers, and everything with a Tailscale exit node).
+  guest has none beyond DHCP and DNS (except with `?webtransport=`, or
+  through a tunnel: tailnet peers, and everything with a Tailscale exit
+  node).
+- `webTransportUdp()` (`net-webtransport.ts`, which has the format) is the
+  Wisp backend's `udp` option (the spec's `udp: { kind: "webtransport" }`):
+  UDP through a SunnyPort server, one association, so one source port, per
+  flow. `wispBackend()` gives it the names behind its fake addresses. A
+  datagram over `maxDatagramSize` (1024 in Chromium) must go on a stream:
+  WebTransport drops it without an error. The server ends an association
+  over a reply too large for a datagram, so the next flow to that remote
+  asks for replies on streams (`largeReplies`). Replies from anywhere but
+  the flow's remote are dropped here, as the server's socket takes them.
+  Node has no WebTransport: the unit tests (`test/net-webtransport.test.ts`)
+  fake it. Checked 2027-01-01 in Chromium against the branch's server
+  library, with a booted guest, inline and in worker mode.
 - Wisp has no DNS, so the guest gets stable fake addresses from
   198.18.0.0/15 and a bad name fails at connect time (with a Tailscale
   exit node chosen, NetStack forwards the guest's queries through the

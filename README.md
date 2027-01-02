@@ -159,6 +159,7 @@ The page takes a few URL parameters:
 | `?append=...` | Extra kernel command line |
 | `?net=0` | Boot without a network |
 | `?wisp=wss://...` | Use your own [Wisp](https://github.com/MercuryWorkshop/wisp-protocol) proxy |
+| `?webtransport=https://user:password@host:port/` | Carry the guest's UDP through your own WebTransport proxy ([Add a network](#add-a-network)); TCP stays on Wisp |
 | `?jit=0` | Interpreter only |
 | `?data=0` | No persistent disk, a fresh system every time |
 | `?worker=0` | Run the kernel on the page's thread (default: in a Web Worker where the page is cross-origin isolated) |
@@ -321,7 +322,7 @@ well behind native.
   it can (`?cpus=`). A snapshot of several CPUs (SMP), and so a session
   suspended on the page, resumes only on as many.
 - No IPv6, no ICMP beyond the gateway, no UDP on the page beyond DHCP and
-  DNS (its Wisp server carries none), no inbound network connections
+  DNS (its Wisp server carries none) without `?webtransport=`, no inbound network connections
   ([`vm.connect()`, `vm.fetch()`](#talk-over-vsock) and `--forward` reach
   guest servers over vsock instead), except with tailnet peers when the
   network spec has `tailscale` (`--tailscale-authkey`), and through its
@@ -402,6 +403,21 @@ no half-close ([Known limits](#-known-limits)); `wispBackend(servers, {
 lookup })` takes a resolver of your own, such as DNS over HTTPS, for real
 addresses. With `hostLoopback` in the network spec, the guest reaches the
 host's 127.0.0.1 at the gateway, 10.0.2.2.
+
+In a browser, `webTransportUdp()` carries the guest's UDP as QUIC datagrams
+where the Wisp server does not:
+
+```js
+import { webTransportUdp, wispBackend } from "unkernel";
+
+const udp = webTransportUdp("https://proxy.example:1443/", { username, password });
+await createKernel({ net: wispBackend("wss://wisp.example/", { udp }) });
+```
+
+The proxy is a [SunnyPort](https://github.com/spongebob888/shadowquic/tree/sunnyport)
+server, a prototype that you run yourself: so far a Rust library
+(`SunnyPortServer`), which the `shadowquic` program's configuration does not
+offer yet. Node has no WebTransport; `directBackend()` carries UDP there.
 
 ```js
 const net = fetchRoutes(wispBackend("wss://wisp.example/"), {

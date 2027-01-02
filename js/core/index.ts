@@ -24,6 +24,8 @@ export type { ControlState as TailscaleControlState, TailscaleClient, TailscaleC
 export { wispBackend } from "./net-wisp.ts";
 export { offlineBackend } from "./net.ts";
 export type { WispBackend, WispBackendOptions } from "./net-wisp.ts";
+export { webTransportUdp } from "./net-webtransport.ts";
+export type { WebTransportUdp, WebTransportUdpOptions } from "./net-webtransport.ts";
 export { fetchRoutes } from "./net-fetch.ts";
 export type { FetchRoute, FetchRoutesBackend, FetchRoutesOptions } from "./net-fetch.ts";
 export { isPublicAddress, policyBackend } from "./net-policy.ts";
