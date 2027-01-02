@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { createServer, type AddressInfo } from "node:net";
 import { createServer as createHttpServer } from "node:http";
+import type { Duplex } from "node:stream";
 import { NetStack, ip4, type NetBackend } from "../js/core/net.ts";
 import { wispBackend, type WispBackend } from "../js/core/net-wisp.ts";
 import { acceptWebSocket, type TestWebSocket } from "./ws-server.ts";
@@ -171,38 +172,42 @@ export async function echoTest(backend: NetBackend): Promise<void> {
 
 /**
  * A minimal Wisp v1 server: CONNECT to "echo.test" echoes DATA and closes
- * (reason 0x02) after "bye"; any other host is refused (0x44). The credit is
- * tiny, so the client has to wait for CONTINUE. A UDP stream (seen as
+ * (reason 0x02) after "bye", to "sink.test" counts it; any other host is
+ * refused (0x44). The credit is tiny unless given, so the client has to wait
+ * for CONTINUE. `seen.socket` is what the server reads. A UDP stream (seen as
  * "udp:HOST:PORT") echoes each datagram, with no CONTINUE and no close.
  */
-export async function withWisp(fn: (b: WispBackend, seen: { hosts: string[]; packets: number }, url: string) => Promise<void>): Promise<void> {
-	const CREDIT = 2;
-	const seen = { hosts: [] as string[], packets: 0 };
+export async function withWisp(fn: (b: WispBackend, seen: { hosts: string[]; packets: number; sunk: number; socket?: Duplex }, url: string) => Promise<void>, credits = 2): Promise<void> {
+	const credit = new Uint8Array(Uint32Array.of(credits).buffer);
+	const seen = { hosts: [] as string[], packets: 0, sunk: 0, socket: undefined as Duplex | undefined };
 	const http = createHttpServer((_req, res) => res.writeHead(404).end());
 	http.on("upgrade", (req, socket, head) => {
+		seen.socket = socket;
 		const pkt = (type: number, id: number, payload: ArrayLike<number>) => {
 			const b = Buffer.alloc(5 + payload.length);
 			b[0] = type; b.writeUInt32LE(id, 1); b.set(payload, 5);
 			return b;
 		};
-		const udp = new Set<number>();
+		const udp = new Set<number>(), sinks = new Set<number>();
 		const ws: TestWebSocket = acceptWebSocket(req, socket, head, (m) => {
 			const id = m.readUInt32LE(1);
 			if (m[0] === 0x01) {
 				const host = m.subarray(8).toString();
 				if (m[5] === 0x02) udp.add(id);
 				seen.hosts.push(`${m[5] === 0x02 ? "udp:" : ""}${host}:${m.readUInt16LE(6)}`);
-				if (host !== "echo.test") ws.send(pkt(0x04, id, [0x44]));
+				if (host === "sink.test") sinks.add(id);
+				else if (host !== "echo.test") ws.send(pkt(0x04, id, [0x44]));
 			} else if (m[0] === 0x02) {
 				seen.packets++;
 				const data = m.subarray(5);
-				ws.send(pkt(0x02, id, data));
+				if (sinks.has(id)) seen.sunk += data.length;
+				else ws.send(pkt(0x02, id, data));
 				if (udp.has(id)) return;
-				ws.send(pkt(0x03, id, [CREDIT, 0, 0, 0]));
+				ws.send(pkt(0x03, id, credit));
 				if (data.toString().endsWith("bye")) ws.send(pkt(0x04, id, [0x02]));
 			}
 		}, () => {});
-		ws.send(pkt(0x03, 0, [CREDIT, 0, 0, 0]));
+		ws.send(pkt(0x03, 0, credit));
 	});
 	await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
 	const url = `ws://127.0.0.1:${(http.address() as AddressInfo).port}/`;
@@ -211,8 +216,52 @@ export async function withWisp(fn: (b: WispBackend, seen: { hosts: string[]; pac
 		await fn(b, seen, url);
 	} finally {
 		b.close();
+		seen.socket?.destroy();
 		http.closeAllConnections();
 		http.close();
+	}
+}
+
+/** A WebSocket to a Wisp server that grants `credit` packets. What is sent stays in bufferedAmount until the test takes it out. */
+export class HeldWebSocket {
+	readyState = 1;
+	bufferedAmount = 0;
+	/** How many streams were opened. */
+	opened = 0;
+	/** The DATA packets sent: stream id and size. */
+	readonly sent: Array<{ id: number; bytes: number }> = [];
+	/** The streams closed, with how many DATA packets went before. */
+	readonly closed = new Map<number, number>();
+	onmessage?: (e: { data: ArrayBuffer }) => void;
+	onclose?: () => void;
+	constructor(credit: number) {
+		queueMicrotask(() => this.grant(0, credit));
+	}
+	grant(id: number, credit: number): void {
+		const b = new DataView(new ArrayBuffer(9));
+		b.setUint8(0, 0x03); b.setUint32(1, id, true); b.setUint32(5, credit, true);
+		this.onmessage?.({ data: b.buffer });
+	}
+	send(p: Uint8Array): void {
+		this.bufferedAmount += p.length;
+		const id = new DataView(p.buffer).getUint32(1, true);
+		if (p[0] === 0x01) this.opened++;
+		else if (p[0] === 0x02) this.sent.push({ id, bytes: p.length - 5 });
+		else this.closed.set(id, this.sent.length);
+	}
+	close(): void { this.readyState = 3; this.onclose?.(); }
+}
+
+/** A Wisp backend over a HeldWebSocket. */
+export async function withHeldWisp(credit: number, fn: (b: WispBackend, ws: HeldWebSocket) => Promise<void>): Promise<void> {
+	const real = globalThis.WebSocket, ws = new HeldWebSocket(credit);
+	globalThis.WebSocket = function () { return ws; } as unknown as typeof WebSocket;
+	const b = wispBackend("ws://held.test/");
+	try {
+		await fn(b, ws);
+	} finally {
+		b.close();
+		globalThis.WebSocket = real;
 	}
 }
 

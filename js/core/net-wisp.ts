@@ -60,7 +60,9 @@ export interface WispBackend extends NetBackend {
 const RETRY_MS = 5000;
 const HANDSHAKE_TIMEOUT_MS = 10000;
 const MAX_PACKET = 64 * 1024;          // coalesce guest segments up to this size
-const UDP_WS_HIGH = 1 << 20;           // WebSocket bytes buffered past which UDP datagrams are dropped
+const ROOM_MIN = 32 * 1024, ROOM_MAX = 4 << 20; // bounds of the WebSocket bytes buffered past which data waits
+const UDP_HIGH = 1 << 20;              // bytes of UDP waiting past which datagrams are dropped
+const WS_LOOK_MS = 4;                  // a WebSocket has no event for room in its buffer
 const TYPE_TCP = 0x01, TYPE_UDP = 0x02;
 const FAKE_BASE = (198 << 24 | 18 << 16) >>> 0, FAKE_SIZE = 1 << 17;
 const enc = new TextEncoder();
@@ -82,18 +84,35 @@ function packet(type: number, id: number, payload?: Uint8Array): Uint8Array<Arra
 const ip4 = (s: string) => s.split(".").reduce((a, b) => ((a << 8) | Number(b)) >>> 0, 0);
 const isIPv4 = (s: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(s);
 
-interface Stream {
+/** What takes turns in flush(): a TCP connection, or all UDP flows together. */
+interface Sender {
+	out: Uint8Array<ArrayBuffer>[];
+	outBytes: number;
+	/** Something to send, and the credit for it. */
+	canSend(): boolean;
+	/** Send the oldest data, up to MAX_PACKET bytes. */
+	sendTurn(ws: WebSocket): void;
+	onSent(): void;
+}
+
+interface Stream extends Sender {
 	ev: NetConnectionEvents;
-	/** A UDP stream: one DATA packet per datagram, no credit. */
+	/** A UDP stream: one DATA packet per datagram, no credit. `out` holds its packets until it is open. */
 	udp: boolean;
 	credit: number;
-	out: Uint8Array[];
-	outBytes: number;
 	done: boolean;
-	scheduled: boolean;
 	open: boolean;
 	closed(err: Error | null): void;
 	pump(): void;
+}
+
+/** Take the oldest data out of `s`, up to MAX_PACKET bytes. */
+function take(s: Sender): { chunks: Uint8Array<ArrayBuffer>[]; bytes: number } {
+	let n = 0, k = 0;
+	while (k < s.out.length && n + s.out[k]!.length <= MAX_PACKET) n += s.out[k++]!.length;
+	if (k === 0) { n = s.out[0]!.length; k = 1; }
+	s.outBytes -= n;
+	return { chunks: s.out.splice(0, k), bytes: n };
 }
 
 /**
@@ -118,6 +137,59 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 	// nameToIp is kept in order of last use (lookup or connect), oldest first.
 	const touch = (name: string, ip: number) => { nameToIp.delete(name); nameToIp.set(name, ip); };
 	let connecting: WebSocket[] = [];   // sockets racing for the handshake
+	const waiting = new Set<Sender>();  // who has something to send, in the order of their turns
+	// The packets of all UDP flows, a flow's CLOSE behind its datagrams.
+	const udpOut: Sender = {
+		out: [], outBytes: 0,
+		canSend: () => udpOut.out.length > 0,
+		sendTurn(ws) { for (const p of take(udpOut).chunks) ws.send(p); },
+		onSent() {},
+	};
+	let flushing = false, lookTimer: ReturnType<typeof setTimeout> | undefined;
+	// Fits the uplink: doubles when the WebSocket ran empty while data waited, halves while it stays more than half full.
+	let room = ROOM_MIN, full = false;
+
+	/** Have flush() send what `s` has. */
+	function queue(s: Sender): void {
+		waiting.add(s);
+		if (!flushing) { flushing = true; queueMicrotask(flush); }
+	}
+
+	function queueUdp(p: Uint8Array<ArrayBuffer>): void {
+		udpOut.out.push(p);
+		udpOut.outBytes += p.length;
+		if (waiting.size) queue(udpOut);
+		else { waiting.add(udpOut); flush(); } // at once: a burst would fill the queue before a microtask runs
+	}
+
+	/** Send what waits, each in turn, while the WebSocket has room. The rest closes the guest's TCP windows. */
+	function flush(): void {
+		flushing = false;
+		if (ws?.readyState !== 1) return waiting.clear(); // closing: Node's drops data without counting it in bufferedAmount
+		if (full && !ws.bufferedAmount) room = Math.min(room * 2, ROOM_MAX);
+		full = false;
+		const sent = new Set<Sender>();
+		for (const s of waiting) {
+			if (ws.bufferedAmount >= room) {
+				full = true;
+				lookTimer ??= setTimeout(look, WS_LOOK_MS);
+				break;
+			}
+			waiting.delete(s);
+			if (!s.canSend()) continue;
+			s.sendTurn(ws);
+			sent.add(s);
+			if (s.canSend()) waiting.add(s); // behind the others: the loop comes back to it
+		}
+		for (const s of sent) s.onSent();
+	}
+
+	/** Look at the WebSocket again, and shrink the room if little has left. */
+	function look(): void {
+		lookTimer = undefined;
+		if (ws && ws.bufferedAmount > room / 2) room = Math.max(room / 2, ROOM_MIN);
+		flush();
+	}
 
 	// With several URLs, all are tried at once and the first to complete the
 	// handshake (the stream 0 CONTINUE) wins; the others are closed.
@@ -150,6 +222,7 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 						ws = null; ready = null;
 						log("[net] wisp connection closed");
 						for (const st of [...streams.values()]) st.closed(new Error("wisp connection closed"));
+						udpOut.out.length = udpOut.outBytes = 0; // last: a callback may have sent more
 					} else if (--pending === 0) fail();
 				};
 				s.onmessage = (e) => {
@@ -203,34 +276,31 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 		const name = isIPv4(host) ? ipToName.get(ip4(host)) ?? host : host;
 		if (name !== host) touch(name, ip4(host));
 		const st: Stream = {
-			ev, udp, credit: 0, out: [], outBytes: 0, done: false, scheduled: false, open: false,
+			ev, udp, credit: 0, out: [], outBytes: 0, done: false, open: false,
 			closed(err) {
 				if (st.done) return;
 				st.done = true;
 				streams.delete(id);
+				waiting.delete(st);
 				ev.onClose(err);
 			},
-			// Send queued guest data as DATA packets while credit lasts.
+			canSend: () => st.open && !st.done && st.out.length > 0 && st.credit > 0,
+			// Have flush() send the queued guest data while credit lasts.
 			pump() {
-				st.scheduled = false;
-				if (!st.open || st.done || !ws) return;
-				if (udp) { for (const d of st.out.splice(0)) ws.send(packet(0x02, id, d)); return; }
-				const before = st.outBytes;
-				while (st.out.length && st.credit > 0) {
-					let n = 0, k = 0;
-					while (k < st.out.length && n + st.out[k]!.length <= MAX_PACKET) n += st.out[k++]!.length;
-					if (k === 0) { n = st.out[0]!.length; k = 1; }
-					const p = new Uint8Array(5 + n);
-					p[0] = 0x02;
-					new DataView(p.buffer).setUint32(1, id, true);
-					let o = 5;
-					for (const c of st.out.splice(0, k)) { p.set(c, o); o += c.length; }
-					ws.send(p);
-					st.credit--;
-					st.outBytes -= n;
-				}
-				if (st.outBytes < before) ev.onDrain();
+				if (udp) for (const p of st.out.splice(0)) queueUdp(p);
+				else if (st.canSend()) queue(st);
 			},
+			sendTurn(ws) {
+				const { chunks, bytes } = take(st);
+				const p = new Uint8Array(5 + bytes);
+				p[0] = 0x02;
+				new DataView(p.buffer).setUint32(1, id, true);
+				let o = 5;
+				for (const c of chunks) { p.set(c, o); o += c.length; }
+				ws.send(p);
+				st.credit--;
+			},
+			onSent() { if (!st.done) ev.onDrain(); },
 		};
 		streams.set(id, st);
 		connectWs().then((s) => {
@@ -254,7 +324,11 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 		if (st.done) return;
 		st.done = true;
 		streams.delete(id);
-		if (st.open) ws?.send(packet(0x04, id, Uint8Array.of(0x02)));
+		waiting.delete(st);
+		if (!st.open) return;
+		const close = packet(0x04, id, Uint8Array.of(0x02));
+		if (st.udp) queueUdp(close); // behind its datagrams
+		else ws?.send(close);
 	}
 
 	return {
@@ -265,7 +339,7 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 					if (st.done) return;
 					st.out.push(u8.slice());
 					st.outBytes += u8.length;
-					if (!st.scheduled) { st.scheduled = true; queueMicrotask(st.pump); }
+					st.pump();
 				},
 				end() {},
 				destroy() { drop(id, st); },
@@ -283,9 +357,9 @@ export function wispBackend(url: string | readonly string[], opts: WispBackendOp
 			return {
 				send(data) {
 					if (st.done) return;
-					// No credit on UDP streams: drop when the WebSocket is backed up, as a NAT would.
-					if (st.open && ws) { if (ws.bufferedAmount < UDP_WS_HIGH) ws.send(packet(0x02, id, data)); }
-					else if (st.out.length < UDP_QUEUE) st.out.push(data);
+					// No credit on UDP streams: drop when too much waits, as a NAT would.
+					if (st.open) { if (udpOut.outBytes < UDP_HIGH) queueUdp(packet(0x02, id, data)); }
+					else if (st.out.length < UDP_QUEUE) st.out.push(packet(0x02, id, data));
 				},
 				close() { drop(id, st); },
 			};
