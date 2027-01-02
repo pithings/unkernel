@@ -4,8 +4,8 @@
 # PID 1 of the Debian image (/sbin/init -> /usr/local/sbin/kw-init; Debian's
 # /sbin is a link to /usr/sbin). The kw layer's runtime (/usr/lib/kw/, from
 # the base) does the rest: rc (mounts, hostname, binfmt), welcome, net
-# (DHCP, in the background), and at the end, after this has stopped every
-# process, shutdown (leave /data clean). Services are Debian's init scripts
+# (DHCP, in the background), and at the end shutdown (stop every process,
+# leave /data clean, reboot(2)). Services are Debian's init scripts
 # as sysv-rc runs them: runlevel 2 once DHCP is done (/etc/rc2.d, in
 # insserv's order), 0 or 6 at the end; runlevel S (rcS.d, initscripts' early
 # boot) is the kw layer's rc and never runs. /usr/sbin/runlevel reports the
@@ -14,7 +14,7 @@
 # (kwtty login: the user "user", or kw.user= on the kernel command line) and
 # kwtty serve (started once DHCP is done, so that programs the host starts
 # find the network), until poweroff, halt or reboot (/usr/local/sbin) signal
-# it (SIGUSR1, SIGUSR2); then reboot(2) through the base's busybox.
+# it (SIGUSR1, SIGUSR2).
 
 # unkernel: PID 1 of the Debian image.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
@@ -87,9 +87,7 @@ done
 trap '' USR1 USR2
 if [ "$action" = reboot ]; then rc 2 6; else rc 2 0; fi
 exec 3>&2 2>/dev/null   # no "Killed" notices for the children
-kill -TERM -1
-sleep 0.2
-kill -KILL -1
-wait
+# With the action's name it stops every process, then does it.
+echo "$action" > /run/kw-shutdown
 /usr/lib/kw/shutdown 2>&3
 exec /run/kw-lower/bin/busybox "$action" -f 2>&3

@@ -9,7 +9,9 @@
 # left its name in /run/kw-shutdown (Alpine's and the base shell's, in
 # /usr/local/sbin), it stops every process in any case and ends with that
 # reboot(2) itself: busybox init would pause 1 s after its SIGTERM to every
-# process and 1 s more before reboot(2).
+# process and 1 s more before reboot(2). A process gets about 0.2 s to end
+# on SIGTERM; the wait is over once only those that ignore it are left (an
+# interactive shell does; kernel threads too, by their SigIgn).
 
 PATH=/run/kw-lower/bin
 action=$(cat /run/kw-shutdown 2>/dev/null)
@@ -17,8 +19,14 @@ case $action in poweroff|reboot|halt) ;; *) action= ;; esac
 data=
 mountpoint -q /data && data=1
 if [ -n "$data$action" ]; then
+	trap '' TERM   # inherited: what runs here does not count below
 	kill -TERM -1 2>/dev/null
-	sleep 0.2
+	n=0
+	# Bit 14 of SigIgn is SIGTERM's. PID 1 is left out.
+	while [ $n -lt 12 ] && [ -n "$(grep -LE '^State:.Z|^SigIgn:.*[4-7c-f]...$' /proc/[2-9]*/status /proc/1?*/status 2>/dev/null)" ]; do
+		sleep 0.01
+		n=$((n + 1))
+	done
 	kill -KILL -1 2>/dev/null
 fi
 [ -z "$data" ] || /usr/lib/kw/data-stop

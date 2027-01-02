@@ -213,9 +213,11 @@ with one floor: an image from before kwbox does not boot on a base with it
 - `/usr/lib/kw/shutdown`: with `/data` mounted, stop every process, then
   `/usr/lib/kw/data-stop` (../.agents/data-disk.md); then sync. When
   `/run/kw-shutdown` names the action (Alpine's and the base shell's
-  `poweroff`, `reboot` and `halt` in `/usr/local/sbin` write it before they signal busybox init),
-  it stops every process in any case and ends with that reboot(2) itself,
-  skipping busybox init's two 1 s pauses.
+  `poweroff`, `reboot` and `halt` in `/usr/local/sbin` write it before they
+  signal busybox init, Debian's kw-init before it runs this), it stops every
+  process in any case and ends with that reboot(2) itself, skipping busybox
+  init's two 1 s pauses. Processes get about 0.2 s after SIGTERM, less once
+  only those that ignore it are left.
 - `/usr/lib/kw/shim` and `/usr/lib/kw/bin/{fx,claude,opencode,node,npm,npx,bun,bunx}`
   (Shims, below).
 - `/usr/sbin/kw-overlay` (../.agents/data-disk.md), `/etc/profile.d/kw-path.sh`
@@ -426,9 +428,8 @@ layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
   `/usr/local/sbin/kw-init`, a bash PID 1: the layer's rc, welcome and
   net, the console's login shell on hvc0 (`kwtty login`) and `kwtty
   serve` (respawned); `poweroff`/`halt`/`reboot` in `/usr/local/sbin`
-  signal it (through `sudo -n` for the user), and it stops
-  everything, runs the layer's shutdown and calls reboot(2) through the
-  base's busybox. Services are Debian's init scripts under sysv-rc (with
+  signal it (through `sudo -n` for the user), and it runs the
+  layer's shutdown, which stops everything and calls reboot(2). Services are Debian's init scripts under sysv-rc (with
   insserv and startpar, in `DEBIAN_PACKAGES`): kw-init runs runlevel 2
   once DHCP is done (`net wait`) and 0 or 6 before it stops everything, only when that rc
   directory has links to run; runlevel S (rcS.d) never runs, the layer's

@@ -161,8 +161,8 @@ UNKERNEL_TEST_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d pnpm t
    and `/data`; init runs `/usr/lib/kw/rc`, `/usr/lib/kw/welcome` and
    `/usr/lib/kw/net`, keeps `/usr/bin/kwbox tty login` on hvc0 (the console's
    shell, as the image's user) and `/usr/bin/kwbox tty serve` running, and at
-   poweroff stops every process and runs `/usr/lib/kw/shutdown` before
-   reboot(2) (Debian's `kw-init` is a small example; `poweroff` must work
+   poweroff writes its action to `/run/kw-shutdown` and runs
+   `/usr/lib/kw/shutdown`, which stops every process and calls reboot(2) (Debian's `kw-init` is a small example; `poweroff` must work
    for the user, through `sudo -n`). The build gives the image sudo (or a
    `sudo` command) without a password for the user, `install_user` (the
    account, in the distro's audio, video and input groups) and
