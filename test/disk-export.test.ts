@@ -100,5 +100,5 @@ if (!isMainThread && parentPort && workerData?.diskExport) {
 	const r = await vm2.exec("sh", ["-c", "cd /data && cat sums && sha256sum -c sums && ls"]);
 	assert.equal(r.exitCode, 0, r.stdout + r.stderr);
 	assert.ok(r.stdout.startsWith(sums));
-	assert.doesNotMatch(r.stdout, /f7/);
+	assert.doesNotMatch(r.stdout, /^f7$/m);
 });
