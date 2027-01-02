@@ -186,7 +186,10 @@ a patch re-export.
   short of memory needs the 15 MiB more), and a take fails when a page
   of the area cannot move right then (a folio under I/O); the caches
   then stay as they are, and a request a second or more later tries
-  again. kwemu keeps `Grow.due` across `kw_host_reset()`, so a snapshot
+  again, twice as long after each failed take up to 64 s (a page that
+  something holds, as vmsplice() into a pipe does, may never move;
+  `../test/cache-retry.c`).
+  kwemu keeps `Grow.due` across `kw_host_reset()`, so a snapshot
   taken between the take and the growth loses neither.
   Pageblocks are 256 KiB on UP too for this (`kw_defconfig`; kernel/config.md).
   Measured 2026-12-20 at 512 MiB with memory full of page cache and 127

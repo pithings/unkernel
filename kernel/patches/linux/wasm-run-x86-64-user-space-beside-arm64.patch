@@ -6811,7 +6811,7 @@ diff --git a/arch/wasm/mm/sigpage.c b/arch/wasm/mm/sigpage.c
 diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
 --- a/arch/wasm/mm/tlb.c
 +++ b/arch/wasm/mm/tlb.c
-@@ -195,6 +195,10 @@ static int __init kw_cpu_setup(void)
+@@ -205,6 +205,10 @@ static int __init kw_cpu_setup(void)
  		kw_cache_lend();
  	cpu->cache_hold = !!kw_cache_cma[0];
  	kw_isa_init(cpu);
@@ -6822,7 +6822,7 @@ diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
  	cpu->phys_base = 0;
  	cpu->irq_pending = &wasm_host_irqs;
  	kw_set_pgd(cpu, __pa(swapper_pg_dir));
-@@ -212,6 +216,10 @@ void kw_cpu_start(void)
+@@ -222,6 +226,10 @@ void kw_cpu_start(void)
  	kw_cpu_init(cpu, kw_cpu_size);
  	cpu->cache_hold = !!kw_cache_cma[smp_processor_id()];
  	kw_set_isa(cpu, kw_isa_enabled());

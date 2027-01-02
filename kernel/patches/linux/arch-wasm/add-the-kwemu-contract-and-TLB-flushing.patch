@@ -23,13 +23,13 @@ compile (kwemu's jit_busy), which flushes before it next runs user code.
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
  arch/wasm/include/asm/cacheflush.h  |  22 ++
- arch/wasm/include/asm/kw_emu.h      | 290 +++++++++++++++
+ arch/wasm/include/asm/kw_emu.h      | 290 ++++++++++++++
  arch/wasm/include/asm/kwcpu.h       |  34 ++
  arch/wasm/include/asm/mmu_context.h |  33 ++
  arch/wasm/include/asm/tlbflush.h    |  30 ++
  arch/wasm/kernel/kwemu_stub.c       |  52 +++
- arch/wasm/mm/tlb.c                  | 554 ++++++++++++++++++++++++++++
- 7 files changed, 1015 insertions(+)
+ arch/wasm/mm/tlb.c                  | 564 ++++++++++++++++++++++++++++
+ 7 files changed, 1025 insertions(+)
  create mode 100644 arch/wasm/include/asm/cacheflush.h
  create mode 100644 arch/wasm/include/asm/kw_emu.h
  create mode 100644 arch/wasm/include/asm/kwcpu.h
@@ -533,7 +533,7 @@ diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/mm/tlb.c
-@@ -0,0 +1,554 @@
+@@ -0,0 +1,564 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * The kwemu software CPU: one per kernel CPU. Its translation cache plays
@@ -656,13 +656,18 @@ new file mode 100644
 + * clears cache_hold with a release store. If a page cannot move, or the
 + * area is more than an eighth of the memory that is available (as in
 + * kw_cache_default(): the caches only save time), they stay as they are
-+ * and a later request tries again.
++ * and a later request tries again: after a second, and twice as long after
++ * each take that failed, up to about a minute. A page under I/O moves soon,
++ * but one whose owner holds it (vmsplice() into a pipe) may never, and each
++ * take migrates what it can of the area first.
 + */
 +#define KW_CACHE_KEPT	(64 << 10)
 +#define KW_CACHE_RETRY	HZ
++#define KW_CACHE_RETRY_SHIFT_MAX	6
 +
 +static struct cma *kw_cache_cma[NR_CPUS] __ro_after_init;
 +static u64 kw_cache_next_try[NR_CPUS];
++static unsigned int kw_cache_failed[NR_CPUS];	/* takes, in kw_cache_take() */
 +static struct cpumask kw_cache_asked;
 +
 +static void kw_cache_take(struct work_struct *work)
@@ -680,6 +685,8 @@ new file mode 100644
 +			continue;
 +		if (cma_alloc(cma, pages, 0, true))
 +			smp_store_release(&kw_cpu_of(cpu)->cache_hold, 0);
++		else
++			WRITE_ONCE(kw_cache_failed[cpu], kw_cache_failed[cpu] + 1);
 +	}
 +}
 +static DECLARE_WORK(kw_cache_work, kw_cache_take);
@@ -687,11 +694,14 @@ new file mode 100644
 +void kw_cache_ask(struct kw_cpu *cpu)
 +{
 +	int self = smp_processor_id();
++	unsigned int shift = min(READ_ONCE(kw_cache_failed[self]),
++				 KW_CACHE_RETRY_SHIFT_MAX);
 +
 +	cpu->cache_ask = 0;
 +	if (time_before64(get_jiffies_64(), kw_cache_next_try[self]))
 +		return;
-+	kw_cache_next_try[self] = get_jiffies_64() + KW_CACHE_RETRY;
++	kw_cache_next_try[self] = get_jiffies_64() +
++				  ((u64)KW_CACHE_RETRY << shift);
 +	cpumask_set_cpu(self, &kw_cache_asked);
 +	schedule_work(&kw_cache_work);
 +}
