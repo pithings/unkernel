@@ -331,6 +331,20 @@ export function saveVsockConnection(c: VsockConnection): VsockConnSnapshot | str
 	return c instanceof Connection ? c.saveState() : "not a connection of this host";
 }
 
+/** @internal Synchronous read/write path on a VsockConnection (for internal servers like 9p.ts). */
+export interface VsockFastPath {
+	start(): void;
+	send(data: Uint8Array): void;
+	setPaused(paused: boolean): void;
+}
+
+/** @internal Bypass WebStreams for an internal vsock server; returns null if `c` is not a VsockHost connection. */
+export function attachVsockFastPath(c: VsockConnection, onData: (chunk: Uint8Array) => void, onEnd: () => void): VsockFastPath | null {
+	return c instanceof Connection ? c.attachFast(onData, onEnd) : null;
+}
+
+const noop = () => {};
+
 /** Why a vsock operation failed: `code` is the errno name. */
 export class VsockError extends Error {
 	readonly code: string;
@@ -472,6 +486,10 @@ class Connection implements VsockConnection {
 	#resolveClosed!: (how: "closed" | "reset") => void;
 	#host: VsockHost;
 	#encoder: TextEncoder | undefined;
+	/** Optional synchronous data path (attachVsockFastPath). */
+	#fastData: ((chunk: Uint8Array) => void) | undefined;
+	#fastEnd: (() => void) | undefined;
+	#fastPaused = false;
 	/** connect(): settled by RESPONSE or RST. */
 	onEstablished: ((err?: VsockError) => void) | undefined;
 
@@ -550,6 +568,9 @@ class Connection implements VsockConnection {
 		const before = this.#credit();
 		this.#peerBufAlloc = h.bufAlloc;
 		this.#peerFwdCnt = h.fwdCnt;
+		// Check for new credit before dispatching #data(): a synchronous fast-path
+		// reply inside #data() can consume the credit this packet just brought.
+		if (this.#credit() > before) this.#stallDone();
 		switch (h.op) {
 		case VSOCK_OP_RESPONSE:
 			if (this.state === "connecting") {
@@ -592,9 +613,6 @@ class Connection implements VsockConnection {
 			this.#violation(`op ${h.op}`);
 			return;
 		}
-		// Every packet carries the guest's credit. Ask again only once it grew
-		// (an unchanged answer to CREDIT_REQUEST must not start a ping-pong).
-		if (this.#credit() > before) this.#stallDone();
 		this.#flush();
 	}
 
@@ -615,6 +633,26 @@ class Connection implements VsockConnection {
 		this.reset();
 	}
 
+	/** Attach a synchronous data/end callback, bypassing ReadableStream/WritableStream. Call start() after saving the handle. */
+	attachFast(onData: (chunk: Uint8Array) => void, onEnd: () => void): VsockFastPath {
+		this.#fastData = onData;
+		this.#fastEnd = onEnd;
+		this.#fastPaused = true;
+		return {
+			start: () => {
+				this.#fastPaused = false;
+				if (this.#readDone) onEnd();
+				else this.#pumpFast();
+			},
+			send: (data) => this.#writeFast(data),
+			setPaused: (paused) => {
+				if (this.#fastPaused === paused) return;
+				this.#fastPaused = paused;
+				if (!paused) this.#pumpFast();
+			},
+		};
+	}
+
 	#data(bytes: Uint8Array): void {
 		if (this.state !== "established" && this.state !== "closing") return;
 		if (this.#rxBytes + bytes.length > this.#host.bufferSize) {
@@ -627,13 +665,46 @@ class Connection implements VsockConnection {
 			this.#consume(bytes.length);
 			return;
 		}
+		if (this.#fastData && !this.#fastPaused && !this.#rx.length) {
+			this.#fastData(bytes);
+			this.#consume(bytes.length);
+			return;
+		}
 		this.#rx.push(bytes.slice());
 		this.#rxBytes += bytes.length;
 		this.#pump();
 	}
 
+	#pumpFast(): void {
+		if (this.state === "closed") {
+			this.#rx = [];
+			this.#rxBytes = 0;
+			if (!this.#readDone) {
+				this.#readDone = true;
+				this.#fastEnd?.();
+				this.#maybeFinish();
+			}
+			return;
+		}
+		while (!this.#readDone && !this.#fastPaused && this.#rx.length) {
+			const chunk = this.#rx.shift()!;
+			this.#rxBytes -= chunk.length;
+			this.#fastData!(chunk);
+			this.#consume(chunk.length);
+		}
+		if (!this.#readDone && !this.#fastPaused && this.#peerShutSend) {
+			this.#readDone = true;
+			this.#fastEnd?.();
+			this.#maybeFinish();
+		}
+	}
+
 	/** Hand the reader one chunk if it waits; end the stream when the guest sends no more. */
 	#pump(): void {
+		if (this.#fastData) {
+			this.#pumpFast();
+			return;
+		}
 		if (this.#readDone || !this.#wantRead) return;
 		const chunk = this.#rx.shift();
 		if (chunk) {
@@ -663,6 +734,28 @@ class Connection implements VsockConnection {
 		const buf = Math.min(this.#host.bufferSize, this.#peerBufAlloc || this.#host.bufferSize);
 		const peerFree = buf - ((this.#rxCnt - this.#sentFwd) >>> 0);
 		if (peerFree < buf / 2 && this.#fwdCnt !== this.#sentFwd) this.#send(VSOCK_OP_CREDIT_UPDATE);
+	}
+
+	#writeFast(data: Uint8Array): void {
+		if (this.#resetErr || this.#peerShutRcv || this.state === "closed" || this.#shutSent & VSOCK_SHUTDOWN_SEND || this.#closeWanted || !data.length) return;
+		if (!this.#tx.length && this.state === "established") {
+			let at = 0;
+			while (at < data.length) {
+				const credit = this.#credit();
+				if (credit <= 0) break;
+				const n = Math.min(credit, this.#host.maxPayload, data.length - at);
+				this.#send(VSOCK_OP_RW, 0, at === 0 && n === data.length ? data : data.subarray(at, at + n));
+				this.#txCnt = (this.#txCnt + n) >>> 0;
+				this.#host.stats.bytesOut += n;
+				at += n;
+			}
+			if (at === data.length) return;
+			this.#tx.push({ data: data.subarray(at).slice(), at: 0, resolve: noop, reject: noop });
+			this.#flush();
+			return;
+		}
+		this.#tx.push({ data: data.slice(), at: 0, resolve: noop, reject: noop });
+		this.#flush();
 	}
 
 	#write(data: Uint8Array): Promise<void> {
@@ -757,7 +850,8 @@ class Connection implements VsockConnection {
 			this.#consume(this.#rxBytes);
 			this.#rx = [];
 			this.#rxBytes = 0;
-			try { this.#rc.close(); } catch {}
+			if (this.#fastData) this.#fastEnd?.();
+			else try { this.#rc.close(); } catch {}
 		}
 		this.#closeWanted = true;
 		this.#flush();
@@ -802,7 +896,8 @@ class Connection implements VsockConnection {
 			this.#rxBytes = 0;
 			if (!this.#readDone) {
 				this.#readDone = true;
-				try { this.#rc.error(this.#resetErr); } catch {}
+				if (this.#fastData) this.#fastEnd?.();
+				else try { this.#rc.error(this.#resetErr); } catch {}
 			}
 		} else this.#pump();
 		try { this.writable.abort?.(this.#resetErr).catch(() => {}); } catch {}
