@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pooya Parsa <pooya@pi0.io>
+Date: Sat, 2 Jan 2027 01:16:38 +0000
+Subject: [PATCH] vsock/virtio: let a transport leave packets on a socket's
+ backlog
+
+virtio_transport_recv_pkt() waits for the lock of the packet's socket,
+and a transport hands over its packets one after the other. The lock's
+owner may be in sendmsg() or recvmsg(), copying from or to user memory,
+and a page fault there can last. Where the page comes from a 9p server
+behind the same transport (trans=fd over an AF_VSOCK socket) it lasts for
+good: the reply waits behind the packet whose socket the faulting task
+holds. Seen with kwvsock and a send() from a mapping of a file on a host
+file system; every other connection hangs with it.
+
+Add virtio_transport.rx_backlog. With it a packet for a socket in use
+goes on the socket's backlog, as TCP does, and its owner takes it in
+release_sock(), before the packets that come later. Other transports wait
+for the socket as before.
+---
+ include/linux/virtio_vsock.h            |  14 +++
+ net/vmw_vsock/virtio_transport_common.c | 153 ++++++++++++++++--------
+ 2 files changed, 120 insertions(+), 47 deletions(-)
+
+diff --git a/include/linux/virtio_vsock.h b/include/linux/virtio_vsock.h
+--- a/include/linux/virtio_vsock.h
++++ b/include/linux/virtio_vsock.h
+@@ -9,10 +9,17 @@
+ 
+ #define VIRTIO_VSOCK_SKB_HEADROOM (sizeof(struct virtio_vsock_hdr))
+ 
++struct virtio_transport;
++
+ struct virtio_vsock_skb_cb {
+ 	bool reply;
+ 	bool tap_delivered;
+ 	u32 offset;
++	/* On a socket's backlog (virtio_transport.rx_backlog): what
++	 * virtio_transport_recv_pkt() was called with.
++	 */
++	struct virtio_transport *t;
++	struct net *net;
+ };
+ 
+ #define VIRTIO_VSOCK_SKB_CB(skb) ((struct virtio_vsock_skb_cb *)((skb)->cb))
+@@ -196,6 +203,13 @@ struct virtio_transport {
+ 	 * default.
+ 	 */
+ 	bool (*can_msgzerocopy)(int bufs_num);
++
++	/* virtio_transport_recv_pkt() does not wait for a socket that is in
++	 * use: the packet goes on its backlog, for its owner to take when it
++	 * lets go of it. For a transport whose packets a page fault may wait
++	 * for, as the owner copies user memory under the socket's lock.
++	 */
++	bool rx_backlog;
+ };
+ 
+ ssize_t
+diff --git a/net/vmw_vsock/virtio_transport_common.c b/net/vmw_vsock/virtio_transport_common.c
+--- a/net/vmw_vsock/virtio_transport_common.c
++++ b/net/vmw_vsock/virtio_transport_common.c
+@@ -8,6 +8,7 @@
+  */
+ #include <linux/spinlock.h>
+ #include <linux/module.h>
++#include <linux/sched/mm.h>
+ #include <linux/sched/signal.h>
+ #include <linux/ctype.h>
+ #include <linux/list.h>
+@@ -1774,6 +1775,105 @@ static bool virtio_transport_valid_type(u16 type)
+ 	       (type == VIRTIO_VSOCK_TYPE_SEQPACKET);
+ }
+ 
++/* Hand @skb, which is consumed, to @sk, whose lock the caller holds. */
++static void virtio_transport_recv_locked(struct virtio_transport *t,
++					 struct sock *sk, struct sk_buff *skb,
++					 struct net *net)
++{
++	struct virtio_vsock_hdr *hdr = virtio_vsock_hdr(skb);
++	struct vsock_sock *vsk = vsock_sk(sk);
++	struct sockaddr_vm src;
++	bool space_available;
++
++	vsock_addr_init(&src, le64_to_cpu(hdr->src_cid),
++			le32_to_cpu(hdr->src_port));
++
++	/* Check if sk has been closed or assigned to another transport before
++	 * its lock was taken (note: listener sockets are not assigned to any
++	 * transport)
++	 */
++	if (sock_flag(sk, SOCK_DONE) ||
++	    (sk->sk_state != TCP_LISTEN &&
++	     !vsock_check_source(vsk, &t->transport, &src))) {
++		(void)virtio_transport_reset_no_sock(t, skb, net);
++		kfree_skb(skb);
++		return;
++	}
++
++	space_available = virtio_transport_space_update(sk, skb);
++
++	/* Update CID in case it has changed after a transport reset event */
++	if (vsk->local_addr.svm_cid != VMADDR_CID_ANY)
++		vsk->local_addr.svm_cid = le64_to_cpu(hdr->dst_cid);
++
++	if (space_available)
++		sk->sk_write_space(sk);
++
++	switch (sk->sk_state) {
++	case TCP_LISTEN:
++		virtio_transport_recv_listen(sk, skb, t);
++		kfree_skb(skb);
++		break;
++	case TCP_SYN_SENT:
++		virtio_transport_recv_connecting(sk, skb);
++		kfree_skb(skb);
++		break;
++	case TCP_ESTABLISHED:
++		virtio_transport_recv_connected(sk, skb);
++		break;
++	case TCP_CLOSING:
++		virtio_transport_recv_disconnecting(sk, skb);
++		kfree_skb(skb);
++		break;
++	default:
++		(void)virtio_transport_reset_no_sock(t, skb, net);
++		kfree_skb(skb);
++		break;
++	}
++}
++
++/* A packet that waited until the owner of @sk let go of it, which calls this
++ * from release_sock(). As what hands over the others may (kwvsock), do not
++ * wait for memory: reclaim may need a packet that waits behind this one.
++ */
++static int virtio_transport_backlog_rcv(struct sock *sk, struct sk_buff *skb)
++{
++	struct virtio_vsock_skb_cb *cb = VIRTIO_VSOCK_SKB_CB(skb);
++	unsigned int noreclaim = memalloc_noreclaim_save();
++
++	virtio_transport_recv_locked(cb->t, sk, skb, cb->net);
++	memalloc_noreclaim_restore(noreclaim);
++	return 0;
++}
++
++/* lock_sock(), but where the socket has an owner leave it @skb instead and
++ * return false.
++ */
++static bool virtio_transport_lock_or_backlog(struct virtio_transport *t,
++					     struct sock *sk,
++					     struct sk_buff *skb,
++					     struct net *net)
++{
++	might_sleep();
++	spin_lock_bh(&sk->sk_lock.slock);
++	if (sk->sk_lock.owned) {
++		VIRTIO_VSOCK_SKB_CB(skb)->t = t;
++		VIRTIO_VSOCK_SKB_CB(skb)->net = net;
++		sk->sk_backlog_rcv = virtio_transport_backlog_rcv;
++		/* Not sk_add_backlog(): credit bounds the data, and a packet
++		 * from the memory reserves must not be lost either.
++		 */
++		__sk_add_backlog(sk, skb);
++		sk->sk_backlog.len += skb->truesize;
++		spin_unlock_bh(&sk->sk_lock.slock);
++		return false;
++	}
++	sk->sk_lock.owned = 1;
++	spin_unlock_bh(&sk->sk_lock.slock);
++	mutex_acquire(&sk->sk_lock.dep_map, 0, 0, _RET_IP_);
++	return true;
++}
++
+ /* We are under the virtio-vsock's vsock->rx_lock or vhost-vsock's vq->mutex
+  * lock.
+  */
+@@ -1782,9 +1882,7 @@ void virtio_transport_recv_pkt(struct virtio_transport *t,
+ {
+ 	struct virtio_vsock_hdr *hdr = virtio_vsock_hdr(skb);
+ 	struct sockaddr_vm src, dst;
+-	struct vsock_sock *vsk;
+ 	struct sock *sk;
+-	bool space_available;
+ 
+ 	vsock_addr_init(&src, le64_to_cpu(hdr->src_cid),
+ 			le32_to_cpu(hdr->src_port));
+@@ -1828,55 +1926,16 @@ void virtio_transport_recv_pkt(struct virtio_transport *t,
+ 		goto free_pkt;
+ 	}
+ 
+-	vsk = vsock_sk(sk);
+-
+-	lock_sock(sk);
+-
+-	/* Check if sk has been closed or assigned to another transport before
+-	 * lock_sock (note: listener sockets are not assigned to any transport)
+-	 */
+-	if (sock_flag(sk, SOCK_DONE) ||
+-	    (sk->sk_state != TCP_LISTEN &&
+-	     !vsock_check_source(vsk, &t->transport, &src))) {
+-		(void)virtio_transport_reset_no_sock(t, skb, net);
+-		release_sock(sk);
+-		sock_put(sk);
+-		goto free_pkt;
+-	}
+-
+-	space_available = virtio_transport_space_update(sk, skb);
+-
+-	/* Update CID in case it has changed after a transport reset event */
+-	if (vsk->local_addr.svm_cid != VMADDR_CID_ANY)
+-		vsk->local_addr.svm_cid = dst.svm_cid;
++	if (!t->rx_backlog)
++		lock_sock(sk);
++	else if (!virtio_transport_lock_or_backlog(t, sk, skb, net))
++		goto put_sk;	/* its owner takes it */
+ 
+-	if (space_available)
+-		sk->sk_write_space(sk);
+-
+-	switch (sk->sk_state) {
+-	case TCP_LISTEN:
+-		virtio_transport_recv_listen(sk, skb, t);
+-		kfree_skb(skb);
+-		break;
+-	case TCP_SYN_SENT:
+-		virtio_transport_recv_connecting(sk, skb);
+-		kfree_skb(skb);
+-		break;
+-	case TCP_ESTABLISHED:
+-		virtio_transport_recv_connected(sk, skb);
+-		break;
+-	case TCP_CLOSING:
+-		virtio_transport_recv_disconnecting(sk, skb);
+-		kfree_skb(skb);
+-		break;
+-	default:
+-		(void)virtio_transport_reset_no_sock(t, skb, net);
+-		kfree_skb(skb);
+-		break;
+-	}
++	virtio_transport_recv_locked(t, sk, skb, net);
+ 
+ 	release_sock(sk);
+ 
++put_sk:
+ 	/* Release refcnt obtained when we fetched this socket out of the
+ 	 * bound or connected list.
+ 	 */

@@ -14,6 +14,7 @@ mm-add-drop_caches-for-callers-in-the-kernel.patch
 bpf-add-BPF_CGDEV_ONLY-a-bpf-2-for-cgroup-device-fil.patch
 9p-add-metatimeout-a-time-limit-for-cached-dentries-.patch
 9p-do-not-wait-for-the-server-when-memory-reclaim-dr.patch
+vsock-virtio-let-a-transport-leave-packets-on-a-sock.patch
 9p-advance-netfs-zero_point-when-the-server-file-gro.patch
 kthread-add-park-points-for-architectures-that-canno.patch
 signal-let-a-task-in-the-cgroup-freezer-s-trap-leave.patch

@@ -83,6 +83,7 @@
     "test:bluetooth-host": "node --test test/bluetooth-host.test.ts",
     "test:bluetooth": "node --test test/bluetooth-host.test.ts test/bluetooth.test.ts",
     "test:usb-host": "node --test test/usb-host.test.ts",
+    "test:vsock": "node --test test/vsock.test.ts",
     "test:usb": "node --test test/usb-host.test.ts test/usb.test.ts",
     "unkernel": "node js/cli.ts",
     "dev": "pnpm -C web dev",

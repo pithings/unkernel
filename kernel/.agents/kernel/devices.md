@@ -346,10 +346,16 @@ lives in virtio_transport.c, so kwvsock has its own).
   pages (GFP_NOWAIT, or linear skbs only, stall under pressure); a failed
   allocation leaves the packet with the host and retries 10 ms later; the
   small allocations of `virtio_transport_recv_pkt()` run with PF_MEMALLOC.
+- Nor for a socket in use: its owner may be in a page fault on a host file
+  system, in the copy of a `send()` or `recv()`, and the page comes with a
+  later packet. `virtio_transport.rx_backlog` (the patch `vsock/virtio: let
+  a transport leave packets on a socket's backlog`) puts such a packet on
+  the socket's backlog, which the owner takes in `release_sock()`.
+  Check: `pnpm test:vsock` (`../test/vsock.test.ts`).
 - Receiving, and sending what waits in the queue, run as the items of two
   `kthread_worker`s of their own (`kwvsock-rx`, `kwvsock-tx`; on SMP
   `kwvsock-rx/0`, `kwvsock-tx/0`), so that a queued send does not wait
-  while the receive work sleeps (`lock_sock()`); between batches each
+  while the receive work sleeps; between batches each
   yields to the other.
   With more than one CPU they are `SCHED_FIFO` at priority 50
   (`sched_set_fifo()`, as threaded interrupt handlers): they preempt the

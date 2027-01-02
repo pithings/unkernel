@@ -53,7 +53,8 @@ cd ../../../kernel
   from `alloc_contig_pages()` with it, the `folio_ref_add()` skip,
   `drop_caches()` for callers in the kernel), `BPF_CGDEV_ONLY` (a bpf(2)
   for cgroup device filters only), 9p `metatimeout`, the clunks reclaim
-  leaves to a work item and netfs's `zero_point` raised when a file grows
+  leaves to a work item, the packets virtio's vsock leaves on a busy
+  socket's backlog and netfs's `zero_point` raised when a file grows
   on the server, the kthread park
   points, the cgroup freezer's trap left for a park cycle, the random
   vmfork reseed, the sched, cpuset fork, kthread, workqueue and csd hooks
