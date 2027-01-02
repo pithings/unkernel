@@ -472,8 +472,12 @@ lower_kernel() {
 	# (which lowers both); giving both is harmless (identical output) and also
 	# covers releases where they were separate passes. -O2 then optimizes
 	# the lowered module (about 4% smaller and as much faster on shell
-	# commands; -O3 was no faster).
-	"$wasm_opt" "$k/vmlinux" -g --strip-dwarf --memory64-lowering --table64-lowering -O2 -o "$k/vmlinux32.wasm.tmp"
+	# commands; -O3 was no faster). It inlines any function with one caller:
+	# not the x86 run loop (100 KB), which would end up beside the arm64 one
+	# in user_mode_loop(), for the engine to compile in every boot (17 ms of
+	# a 1-CPU boot, 2027-01-02).
+	"$wasm_opt" "$k/vmlinux" -g --strip-dwarf --memory64-lowering --table64-lowering \
+		--no-inline=kw_x64_run -O2 -o "$k/vmlinux32.wasm.tmp"
 	mv "$k/vmlinux32.wasm.tmp" "$k/vmlinux32.wasm"
 	echo "kernel (32-bit memory): $k/vmlinux32.wasm ($("$wasm_opt" --version))"
 }
