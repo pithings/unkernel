@@ -212,10 +212,11 @@ test("profile and snapshots: a snapshot taken while sampling restores without th
 	assert.ok(p.totals.insns > 5000 && p.totals.insns < 40000, `${p.totals.insns} instruction samples (only this boot's)`);
 });
 
-test("symbolizeProfile: a separate debug file (code segment with a truncated p_filesz) names the code by p_memsz", async () => {
+/** An ELF file with one function symbol, "fn" at 0x18000 (file offset 0x8000), of `size` bytes. */
+function oneSymbolElf(size: number): Uint8Array {
 	// ELF header, one PT_LOAD (R | X, offset 0 at 0x10000, p_filesz 0x100 as
 	// objcopy --only-keep-debug leaves it, p_memsz 0x20000), .strtab, .symtab
-	// with fn at 0x18000 (size 0x100), and the section headers.
+	// with fn at 0x18000, and the section headers.
 	const b = new Uint8Array(376);
 	const dv = new DataView(b.buffer);
 	b.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
@@ -238,7 +239,7 @@ test("symbolizeProfile: a separate debug file (code segment with a truncated p_f
 	b[164] = 0x12;
 	dv.setUint16(166, 1, true);
 	dv.setBigUint64(168, 0x18000n, true);
-	dv.setBigUint64(176, 0x100n, true);
+	dv.setBigUint64(176, BigInt(size), true);
 	const sh = (i: number, type: number, off: number, size: number, link: number, entsize: number) => {
 		const h = 184 + 64 * i;
 		dv.setUint32(h + 4, type, true);
@@ -249,6 +250,11 @@ test("symbolizeProfile: a separate debug file (code segment with a truncated p_f
 	};
 	sh(1, 2, 136, 48, 2, 24); // .symtab
 	sh(2, 3, 128, 4, 0, 0); // .strtab
+	return b;
+}
+
+test("symbolizeProfile: a separate debug file (code segment with a truncated p_filesz) names the code by p_memsz", async () => {
+	const b = oneSymbolElf(0x100);
 	const site = { path: "/lib/x.so", off: "0x8010", processes: 1, comm: "x", timeSamples: 0, insnSamples: 3 };
 	const page = { path: "/lib/x.so", page: "0x8000", processes: 1, comm: "x", timeSamples: 0, insnSamples: 3 };
 	const r = { sites: [site], pages: [page] } as unknown as ProfileReport;
@@ -256,4 +262,13 @@ test("symbolizeProfile: a separate debug file (code segment with a truncated p_f
 	assert.equal(r.sites[0]!.symbol, "fn+0x10");
 	assert.equal(r.pages[0]!.symbol, "fn");
 	assert.deepEqual(r.symbols!.map((y) => [y.symbol, y.insnSamples]), [["fn", 3]]);
+});
+
+test("symbolizeProfile: past the start of a symbol without a size the name is a guess, and none beyond 64 KiB", async () => {
+	const b = oneSymbolElf(0);
+	const site = (off: string) => ({ path: "/lib/x.so", off, processes: 1, comm: "x", timeSamples: 0, insnSamples: 1 });
+	const r = { sites: ["0x8000", "0x8008", "0x18000", "0x18004"].map(site), pages: [] } as unknown as ProfileReport;
+	await symbolizeProfile(r, () => b);
+	assert.deepEqual(r.sites.map((x) => x.symbol), ["fn+0x0", "fn+0x8?", "fn+0x10000?", undefined]);
+	assert.deepEqual(r.symbols!.map((y) => [y.symbol, y.insnSamples]), [["fn?", 2], ["fn", 1]]);
 });

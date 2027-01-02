@@ -697,7 +697,11 @@ function readElfSymbols(b: Uint8Array): ElfSyms | undefined {
 	return { loads, addrs: syms.map((x) => x.addr), names: syms.map((x) => x.name), sizes: syms.map((x) => x.size) };
 }
 
-/** The symbol at file offset `off` of an ELF file, as name+0xdelta ("?" beyond a sized symbol's end). */
+/**
+ * The symbol at file offset `off` of an ELF file, as name+0xdelta ("?"
+ * beyond its end; a symbol without a size, an assembly stub's, ends where
+ * it starts).
+ */
 function symbolAt(e: ElfSyms, off: number): string | undefined {
 	const seg = e.loads.find((l) => off >= l.off && off < l.off + l.size);
 	if (!seg) return undefined;
@@ -710,9 +714,9 @@ function symbolAt(e: ElfSyms, off: number): string | undefined {
 	if (at < 0) return undefined;
 	const delta = va - e.addrs[at]!;
 	const size = e.sizes[at]!;
-	// Far past a sized symbol (a stripped file's local code): no name.
-	if (size && delta - size > 0x10000) return undefined;
-	return `${e.names[at]}+0x${delta.toString(16)}${size && delta >= size ? "?" : ""}`;
+	// Far past a symbol (a stripped file's local code): no name.
+	if (delta - size > 0x10000) return undefined;
+	return `${e.names[at]}+0x${delta.toString(16)}${delta && delta >= size ? "?" : ""}`;
 }
 
 /**
@@ -721,8 +725,9 @@ function symbolAt(e: ElfSyms, off: number): string | undefined {
  * every site and page of a file that is an ELF file with symbols (the
  * nearest function symbol at or below the offset: .symtab, else the
  * exported ones in .dynsym; "?" after it when the offset is beyond that
- * symbol's size, which in a stripped file means a local function, and
- * none when it is more than 64 KiB beyond), and
+ * symbol's size, which in a stripped file means a local function, or
+ * anywhere but at the start of a symbol without a size, and none when it
+ * is more than 64 KiB beyond), and
  * `symbols`, the samples per (file, symbol; those past a symbol's end add
  * up as "name?"). Returns the report.
  */
