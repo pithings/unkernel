@@ -119,13 +119,14 @@ check_packed() {
 }
 
 # boot KERNEL PROGRAM TIMEOUT LINE [OPTION...]: PROGRAM of the test initramfs
-# as PID 1 of OUT's KERNEL. It must power off (exit 0) after printing LINE.
+# (with its arguments after --) as PID 1 of OUT's KERNEL, $append before it on
+# the command line. It must power off (exit 0) after printing LINE.
 boot() {
 	local kernel="$1" program="$2" timeout="$3" line="$4"
 	shift 4
-	echo "== $program on $kernel $*"
+	echo "== ${append:-}$program on $kernel $*"
 	node "$root/js/cli.ts" --timeout "$timeout" "$@" --kernel "$out/$kernel" --initrd "$initrd" \
-		--append "console=hvc0 rdinit=/usr/bin/$program" </dev/null | tee "$work/boot.log" ||
+		--append "console=hvc0 ${append:-}rdinit=/usr/bin/$program" </dev/null | tee "$work/boot.log" ||
 		die "$program on $kernel $*: failed"
 	grep -q -- "$line" "$work/boot.log" || die "$program on $kernel $*: no '$line'"
 }
@@ -210,6 +211,15 @@ case "$mode" in
 	boot vmlinux-up.wasm kwtest 600 "$ok"
 	boot vmlinux-up.wasm kwtest 900 "$ok" --no-jit
 	boot vmlinux-smp.wasm kwtest 900 "$ok" --cpus 2
+	# Address-space contexts are off by default: their check with them on.
+	for cpus in 1 2 4; do
+		kernel=vmlinux-smp.wasm
+		[ "$cpus" = 1 ] && kernel=vmlinux-up.wasm
+		append='kw.asid=1 ' boot "$kernel" 'kwtest -- asid' 300 "$ok" --cpus "$cpus"
+		grep -q 'kw.asid: .* contexts per CPU' "$work/boot.log" || die "kwtest asid on $kernel: contexts are off"
+		grep -q "workers on $cpus CPUs" "$work/boot.log" || die "kwtest asid on $kernel: not on $cpus CPUs"
+		if grep -q 'WARNING:' "$work/boot.log"; then die "kwtest asid on $kernel --cpus $cpus: a kernel WARNING"; fi
+	done
 	ok='abitest: 0 failure(s)'
 	boot vmlinux-up.wasm abitest 300 "$ok"
 	boot vmlinux-smp.wasm abitest 300 "$ok" --cpus 2

@@ -69,14 +69,14 @@ Co-developed-by: JeremySu0818 <xinghong.su0818@gmail.com>
  arch/wasm/Makefile                           |   6 +
  arch/wasm/include/asm/Kbuild                 |   5 +
  arch/wasm/include/asm/auxvec.h               |  14 +
- arch/wasm/include/asm/cacheflush.h           |  34 +
+ arch/wasm/include/asm/cacheflush.h           |  30 +-
  arch/wasm/include/asm/compat.h               | 123 ++++
  arch/wasm/include/asm/elf.h                  | 127 +++-
  arch/wasm/include/asm/hwcap.h                |   8 +
- arch/wasm/include/asm/kw_emu.h               | 158 +++-
+ arch/wasm/include/asm/kw_emu.h               | 165 ++++-
  arch/wasm/include/asm/ldt.h                  |  32 +
  arch/wasm/include/asm/mmu.h                  |   4 +
- arch/wasm/include/asm/mmu_context.h          |  18 +
+ arch/wasm/include/asm/mmu_context.h          |   6 +
  arch/wasm/include/asm/pgtable.h              |   8 +-
  arch/wasm/include/asm/processor.h            |  36 +-
  arch/wasm/include/asm/ptrace.h               |  49 ++
@@ -86,7 +86,7 @@ Co-developed-by: JeremySu0818 <xinghong.su0818@gmail.com>
  arch/wasm/include/asm/syscall.h              |  69 +-
  arch/wasm/include/asm/syscall_wrapper.h      |  31 +
  arch/wasm/include/asm/thread_info.h          |   7 +-
- arch/wasm/include/asm/uaccess.h              |  14 +-
+ arch/wasm/include/asm/uaccess.h              |  19 +-
  arch/wasm/include/asm/unistd.h               |  35 +
  arch/wasm/include/asm/user32.h               |  55 ++
  arch/wasm/include/asm/x86.h                  | 357 +++++++++
@@ -103,7 +103,7 @@ Co-developed-by: JeremySu0818 <xinghong.su0818@gmail.com>
  arch/wasm/kernel/syscalls/syscall_32.tbl     | 480 ++++++++++++
  arch/wasm/kernel/syscalls/syscall_x86_64.tbl | 396 ++++++++++
  arch/wasm/kernel/traps.c                     | 395 +++++++++-
- arch/wasm/kernel/x86_cpu.c                   | 302 ++++++++
+ arch/wasm/kernel/x86_cpu.c                   | 285 +++++++
  arch/wasm/kernel/x86_fpu.c                   | 138 ++++
  arch/wasm/kernel/x86_ptrace.c                | 638 ++++++++++++++++
  arch/wasm/kernel/x86_signal.c                | 734 +++++++++++++++++++
@@ -111,8 +111,8 @@ Co-developed-by: JeremySu0818 <xinghong.su0818@gmail.com>
  arch/wasm/kernel/x86_syscall_table.c         |  43 ++
  arch/wasm/mm/fault.c                         |  50 +-
  arch/wasm/mm/sigpage.c                       | 357 ++++++++-
- arch/wasm/mm/tlb.c                           |   8 +
- 47 files changed, 5871 insertions(+), 32 deletions(-)
+ arch/wasm/mm/tlb.c                           |  18 +
+ 47 files changed, 5853 insertions(+), 39 deletions(-)
  create mode 100644 arch/wasm/include/asm/auxvec.h
  create mode 100644 arch/wasm/include/asm/compat.h
  create mode 100644 arch/wasm/include/asm/ldt.h
@@ -142,7 +142,7 @@ diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
  	select LOCK_MM_AND_FIND_VMA
  	select GENERIC_SMP_IDLE_THREAD if SMP
  	select ARCH_USE_QUEUED_RWLOCKS if SMP
-@@ -72,6 +73,29 @@ config SMP
+@@ -74,6 +75,29 @@ config SMP
  	  (KW_PARK) work on SMP too; a snapshot restores only with the
  	  CPU count it was saved with.
  
@@ -172,7 +172,7 @@ diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
  # Parking every task on demand (arch/wasm/kernel/park.c, linux/kw_park.h),
  # and the snapshots built on it (kernel.md, Parking).
  config KW_PARK
-@@ -113,6 +137,12 @@ config ARCH_MMAP_RND_BITS_MIN
+@@ -115,6 +139,12 @@ config ARCH_MMAP_RND_BITS_MIN
  config ARCH_MMAP_RND_BITS_MAX
  	default 24
  
@@ -241,7 +241,7 @@ new file mode 100644
 diff --git a/arch/wasm/include/asm/cacheflush.h b/arch/wasm/include/asm/cacheflush.h
 --- a/arch/wasm/include/asm/cacheflush.h
 +++ b/arch/wasm/include/asm/cacheflush.h
-@@ -3,8 +3,12 @@
+@@ -3,6 +3,9 @@
  #ifndef _ASM_WASM_CACHEFLUSH_H
  #define _ASM_WASM_CACHEFLUSH_H
  
@@ -250,11 +250,8 @@ diff --git a/arch/wasm/include/asm/cacheflush.h b/arch/wasm/include/asm/cacheflu
 +
  struct vm_area_struct;
  struct page;
-+struct folio;
- 
- /*
-  * There are no caches, but kwemu keeps decoded and compiled user code
-@@ -17,6 +21,36 @@ void flush_icache_user_page(struct vm_area_struct *vma, struct page *page,
+ struct folio;
+@@ -18,10 +21,35 @@ void flush_icache_user_page(struct vm_area_struct *vma, struct page *page,
  			    unsigned long addr, int len);
  #define flush_icache_user_page flush_icache_user_page
  
@@ -277,20 +274,20 @@ diff --git a/arch/wasm/include/asm/cacheflush.h b/arch/wasm/include/asm/cacheflu
 +	if (unlikely(READ_ONCE(kw_x86_mms.counter)))
 +		kw_x86_code_written(p, len);
 +}
-+
-+#define ARCH_IMPLEMENTS_FLUSH_DCACHE_PAGE 1
-+void flush_dcache_page(struct page *page);
-+void flush_dcache_folio(struct folio *folio);
-+#define flush_dcache_folio flush_dcache_folio
 +#else
 +static __always_inline void kw_wrote_user(const void *p, unsigned long len)
 +{
 +}
 +#endif
 +
- #include <asm-generic/cacheflush.h>
- 
- #endif /* _ASM_WASM_CACHEFLUSH_H */
+ /*
+  * The kernel wrote a page that user space may map: kwemu shares and
+  * restores trust in decoded code of a page only while its content epoch
+- * stays (mm/tlb.c).
++ * stays (mm/tlb.c), and kw_wrote_user() above.
+  */
+ #define ARCH_IMPLEMENTS_FLUSH_DCACHE_PAGE 1
+ void flush_dcache_page(struct page *page);
 diff --git a/arch/wasm/include/asm/compat.h b/arch/wasm/include/asm/compat.h
 new file mode 100644
 --- /dev/null
@@ -626,16 +623,16 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
   * little-endian, with FP and AdvSIMD. No SVE, pointer authentication or
   * MTE; the PAC and BTI encodings in the hint space run as NOPs. The crypto
   * extensions, LSE atomics, SHA-512, SHA-3, JSCVT, the dot product, the
-@@ -49,6 +55,8 @@
-  *    line by any guest on any CPU (+ ISB), as on hardware with
-  *    CTR_EL0.DIC = IDC = 0. A kernel that rewrites code in place must
-  *    therefore flush the page (it already must when it changes a mapping).
+@@ -54,6 +60,8 @@
+  *    restore keeps the generation while the page's content epoch (below)
+  *    stays, so the kernel's writes are seen through the epoch, and other
+  *    writers' (another CPU, the host) need IC IVAU.
 + *    x86 code needs no flush or invalidation from its guest: see
 + *    kw_x64_code_written() and kw_x64_sync() (x86 user mode, below).
   *  - Several CPUs: IC IVAU on one CPU is seen by every other CPU at its
   *    next decoded-block boundary (at most 64 instructions later) or kw_run
   *    entry, through a code epoch in kwemu's static data; no kernel action
-@@ -121,6 +129,11 @@ enum kw_event_kind {
+@@ -126,6 +134,11 @@ enum kw_event_kind {
  				  base while SP is not 16-byte aligned
  				  (ev.addr = SP); pc at the instruction */
  	KW_EV_INTERRUPT = 6,   /* *cpu->irq_pending became non-zero */
@@ -647,7 +644,21 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
  };
  
  enum kw_access {
-@@ -272,6 +285,149 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
+@@ -256,8 +269,11 @@ void kw_set_pgd(struct kw_cpu *cpu, uint64_t pgd);
+  * trusted across a switch only while kwemu sees every change to it: this
+  * CPU's stores are tracked as before, the kernel's by the epochs, and
+  * other CPUs' need IC IVAU, as on hardware; so do the kernel's writes into
+- * pinned user pages (process_vm_writev(), O_DIRECT reads) and the host's
+- * (kwshm, device buffers), as on arm64 Linux after DMA.
++ * pinned user pages that no flush_dcache_page() follows (O_DIRECT reads)
++ * and the host's (kwshm, device buffers), as on arm64 Linux after DMA. x86
++ * code has no IC IVAU: with several CPUs kwemu keeps no trust in it across
++ * a switch (other CPUs' stores into it are seen only while this CPU's
++ * translations of its page are live, x86 user mode below).
+  */
+ #define KW_CTX_SLOTS 8
+ #define KW_CTX_AREA_SIZE (KW_CTX_SLOTS * 69896 + 4096 * 40)
+@@ -321,6 +337,149 @@ uint64_t kw_set_isa(struct kw_cpu *cpu, uint64_t isa);
   */
  void kw_host_reset(struct kw_cpu *cpu);
  
@@ -837,10 +848,10 @@ new file mode 100644
 diff --git a/arch/wasm/include/asm/mmu.h b/arch/wasm/include/asm/mmu.h
 --- a/arch/wasm/include/asm/mmu.h
 +++ b/arch/wasm/include/asm/mmu.h
-@@ -5,6 +5,10 @@
- 
- typedef struct {
+@@ -7,6 +7,10 @@ typedef struct {
  	unsigned long sigpage;	/* user address of the rt_sigreturn trampoline */
+ 	u64 kw_id;		/* never reused; 0 for init_mm (mm/tlb.c) */
+ 	atomic64_t kw_gen;	/* flushes of this mm so far (mm/tlb.c) */
 +#ifdef CONFIG_WASM_X86
 +	unsigned long vdso;	/* an x86 task's vDSO (asm/x86.h), else 0 */
 +	bool x86_code;		/* counted in kw_x86_mms (asm/cacheflush.h) */
@@ -861,22 +872,7 @@ diff --git a/arch/wasm/include/asm/mmu_context.h b/arch/wasm/include/asm/mmu_con
  #include <asm-generic/mm_hooks.h>
  
  void switch_mm(struct mm_struct *prev, struct mm_struct *next,
-@@ -22,9 +24,25 @@ void enter_lazy_tlb(struct mm_struct *mm, struct task_struct *tsk);
- 
- void kw_mm_release(struct mm_struct *mm);
- 
-+#ifdef CONFIG_WASM_X86
-+/* A fork's copy of an x86 mm is one more (asm/cacheflush.h). */
-+#define init_new_context init_new_context
-+static inline int init_new_context(struct task_struct *tsk,
-+				   struct mm_struct *mm)
-+{
-+	if (mm->context.x86_code)
-+		atomic_inc(&kw_x86_mms);
-+	return 0;
-+}
-+#endif
-+
+@@ -28,6 +30,10 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm);
  #define destroy_context destroy_context
  static inline void destroy_context(struct mm_struct *mm)
  {
@@ -1324,27 +1320,32 @@ diff --git a/arch/wasm/include/asm/uaccess.h b/arch/wasm/include/asm/uaccess.h
  
  unsigned long raw_copy_from_user(void *to, const void __user *from,
  				 unsigned long n);
-@@ -73,18 +74,23 @@ static inline int __put_user_fn(size_t size, void __user *to, void *from)
+@@ -85,22 +86,24 @@ static inline int __put_user_fn(size_t size, void __user *to, void *from)
  		switch (size) {
  		case 1:
  			WRITE_ONCE(*(u8 *)p, *(const u8 *)from);
+-			kw_user_written(p);
 -			return 0;
 +			break;
  		case 2:
  			WRITE_ONCE(*(u16 *)p, *(const u16 *)from);
+-			kw_user_written(p);
 -			return 0;
 +			break;
  		case 4:
  			WRITE_ONCE(*(u32 *)p, *(const u32 *)from);
+-			kw_user_written(p);
 -			return 0;
 +			break;
  		case 8:
  			WRITE_ONCE(*(u64 *)p, *(const u64 *)from);
+-			kw_user_written(p);
 -			return 0;
 +			break;
 +		default:
 +			goto copy;
  		}
++		kw_user_written(p);
 +		kw_wrote_user(p, size);
 +		return 0;
  	}
@@ -1893,7 +1894,7 @@ diff --git a/arch/wasm/kernel/entry.S b/arch/wasm/kernel/entry.S
 diff --git a/arch/wasm/kernel/kwemu_stub.c b/arch/wasm/kernel/kwemu_stub.c
 --- a/arch/wasm/kernel/kwemu_stub.c
 +++ b/arch/wasm/kernel/kwemu_stub.c
-@@ -50,3 +50,35 @@ u32 kw_debug_last_stop(struct kw_cpu *cpu, u64 *block)
+@@ -58,3 +58,35 @@ u32 kw_debug_last_stop(struct kw_cpu *cpu, u64 *block)
  	*block = 0;
  	return 0;
  }
@@ -3756,7 +3757,7 @@ diff --git a/arch/wasm/kernel/x86_cpu.c b/arch/wasm/kernel/x86_cpu.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/x86_cpu.c
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,285 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * x86 tasks (CONFIG_WASM_X86): which x86 features kwemu runs, and what an
@@ -3870,23 +3871,6 @@ new file mode 100644
 +	kw_x64_code_written(wasm_kw_cpu, (unsigned long)p, len);
 +	preempt_enable();
 +}
-+
-+/*
-+ * After a write through the kernel's mapping of a page that user space may
-+ * map (generic_perform_write(), process_vm_writev(), ...). Nothing to
-+ * flush otherwise: Wasm memory has no caches to maintain.
-+ */
-+void flush_dcache_page(struct page *page)
-+{
-+	kw_wrote_user(page_address(page), PAGE_SIZE);
-+}
-+EXPORT_SYMBOL(flush_dcache_page);
-+
-+void flush_dcache_folio(struct folio *folio)
-+{
-+	kw_wrote_user(folio_address(folio), folio_size(folio));
-+}
-+EXPORT_SYMBOL(flush_dcache_folio);
 +
 +/*
 + * RDTSCP's TSC_AUX on each CPU: cpu | node << 12, as x86 Linux sets it
@@ -6398,18 +6382,18 @@ diff --git a/arch/wasm/mm/fault.c b/arch/wasm/mm/fault.c
  	}
  }
  
-@@ -367,6 +403,7 @@ unsigned long raw_copy_to_user(void __user *to, const void *from,
- 		if (!p)
+@@ -368,6 +404,7 @@ unsigned long raw_copy_to_user(void __user *to, const void *from,
  			break;
  		memcpy(p, from, len);
+ 		kw_user_written(p);
 +		kw_wrote_user(p, len);
  		from += len;
  		addr += len;
  		n -= len;
-@@ -386,6 +423,7 @@ unsigned long __clear_user(void __user *to, unsigned long n)
- 		if (!p)
+@@ -388,6 +425,7 @@ unsigned long __clear_user(void __user *to, unsigned long n)
  			break;
  		memset(p, 0, len);
+ 		kw_user_written(p);
 +		kw_wrote_user(p, len);
  		addr += len;
  		n -= len;
@@ -6811,7 +6795,34 @@ diff --git a/arch/wasm/mm/sigpage.c b/arch/wasm/mm/sigpage.c
 diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
 --- a/arch/wasm/mm/tlb.c
 +++ b/arch/wasm/mm/tlb.c
-@@ -205,6 +205,10 @@ static int __init kw_cpu_setup(void)
+@@ -129,9 +129,14 @@ void arch_free_page(struct page *page, int order)
+ 		kw_page_written(page_to_pfn(page), 1UL << order);
+ }
+ 
++/*
++ * After a write through the kernel's mapping of a page that user space may
++ * map (generic_perform_write(), process_vm_writev(), ...).
++ */
+ void flush_dcache_folio(struct folio *folio)
+ {
+ 	kw_page_written(folio_pfn(folio), folio_nr_pages(folio));
++	kw_wrote_user(folio_address(folio), folio_size(folio));
+ }
+ EXPORT_SYMBOL(flush_dcache_folio);
+ 
+@@ -170,6 +175,11 @@ int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
+ 		mm->context.kw_id = atomic64_inc_return(&kw_next_id);
+ 		atomic64_set(&mm->context.kw_gen, 0);
+ 	}
++#ifdef CONFIG_WASM_X86
++	/* A fork's copy of an x86 mm is one more (asm/cacheflush.h). */
++	if (mm->context.x86_code)
++		atomic_inc(&kw_x86_mms);
++#endif
+ 	return 0;
+ }
+ 
+@@ -425,6 +435,10 @@ static int __init kw_cpu_setup(void)
  		kw_cache_lend();
  	cpu->cache_hold = !!kw_cache_cma[0];
  	kw_isa_init(cpu);
@@ -6821,8 +6832,8 @@ diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
 +#endif
  	cpu->phys_base = 0;
  	cpu->irq_pending = &wasm_host_irqs;
- 	kw_set_pgd(cpu, __pa(swapper_pg_dir));
-@@ -222,6 +226,10 @@ void kw_cpu_start(void)
+ 	kw_ctx_alloc();
+@@ -444,6 +458,10 @@ void kw_cpu_start(void)
  	kw_cpu_init(cpu, kw_cpu_size);
  	cpu->cache_hold = !!kw_cache_cma[smp_processor_id()];
  	kw_set_isa(cpu, kw_isa_enabled());
@@ -6832,4 +6843,4 @@ diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
 +#endif
  	cpu->phys_base = 0;
  	cpu->irq_pending = kw_irq_word_of(smp_processor_id());
- 	kw_set_pgd(cpu, __pa(swapper_pg_dir));
+ 	kw_ctx_start(cpu, smp_processor_id());

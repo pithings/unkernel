@@ -85,6 +85,80 @@ fn expectEv(m: *Machine, want: u32, got: u32) !void {
 
 // ---- coherence -------------------------------------------------------------------
 
+test "a64 tier: address-space contexts restore, share and drop trust in decoded code exactly" {
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    const area = try t.allocator.alignedAlloc(u8, .fromByteUnits(8), kwemu.ctx_area_size);
+    defer t.allocator.free(area);
+    const nframes = (mach.pa_base + m.mem.len) >> 12;
+    const epochs = try t.allocator.alloc(u64, nframes);
+    defer t.allocator.free(epochs);
+    @memset(epochs, 0);
+    m.cpu.setCtxArea(@intFromPtr(area.ptr), @intFromPtr(epochs.ptr), nframes);
+    const ret = A.movz(0, 1, 0); // mov x0, #1
+    // Two address spaces with different code at 0x10000 (A: x0 = 1, B: x0 = 2), and C,
+    // which maps A's code page there too and an alias of it read-write at 0x20000.
+    const root_a = m.root;
+    m.code(0x10000, &.{ ret, mach.svc0 });
+    const code_a = m.paOf(0x10000);
+    const root_b = m.frame();
+    m.root = root_b;
+    m.code(0x10000, &.{ A.movz(0, 2, 0), mach.svc0 });
+    const root_c = m.frame();
+    m.root = root_c;
+    m.map(0x10000, code_a, 2 | 8); // R | X
+    m.map(0x20000, code_a, 2 | 4); // R | W
+    // At 0x30000: store movz x0, #4 over A's first instruction through the alias.
+    m.code(0x30000, &.{ 0x52800000 | (0x0080 << 5) | 1, 0x72a00000 | (0xd280 << 5) | 1, 0xd2a00042, 0xb9000041, mach.svc0 });
+    const Step = struct {
+        fn at(mm: *Machine, root: u64, slot: u32, keep: bool, want: u64) !void {
+            mm.cpu.switchCtx(root, slot, keep);
+            mm.regs.pc = 0x10000;
+            try t.expectEqual(@as(u32, mach.EV_SYSCALL), mm.run(100));
+            try t.expectEqual(want, mm.regs.x[0]);
+        }
+    };
+    try Step.at(&m, root_a, 0, false, 1);
+    const stamp_a = m.cpu.priv.as_stamp;
+    const gen_a0 = m.cpu.execGenOf(0x10000);
+    try Step.at(&m, root_b, 1, false, 2);
+    const slow = m.cpu.priv.stats.lookups_slow;
+    try Step.at(&m, root_a, 0, true, 1); // restored: no lookup of the block's page again
+    try t.expectEqual(gen_a0, m.cpu.execGenOf(0x10000));
+    if (kwemu.stats_on) try t.expectEqual(slow, m.cpu.priv.stats.lookups_slow);
+    try t.expectEqual(stamp_a, m.cpu.priv.as_stamp); // A's warm blocks stay A's
+    // The kernel rewrites A's code while A is not loaded and changes the page's epoch:
+    // the restored entry gets a new generation, the block is checked and decoded again.
+    try Step.at(&m, root_b, 1, true, 2);
+    std.mem.writeInt(u32, m.bytes(code_a)[0..4], A.movz(0, 3, 0), .little);
+    epochs[code_a >> 12] += 1;
+    try Step.at(&m, root_a, 0, true, 3);
+    const gen_a = m.cpu.execGenOf(0x10000);
+    // C shares A's generation for the same page at the same address, and runs its code.
+    try Step.at(&m, root_c, 2, false, 3);
+    try t.expectEqual(gen_a, m.cpu.execGenOf(0x10000));
+    try t.expect(m.cpu.priv.as_stamp != stamp_a); // A's warm blocks are not C's
+    // A store by C into the decoded code through the alias is seen by C at once and by
+    // A after the switch back (kwemu changed the page's epoch).
+    m.regs.pc = 0x30000;
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+    m.regs.pc = 0x10000;
+    try t.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100));
+    try t.expectEqual(@as(u64, 4), m.regs.x[0]);
+    try Step.at(&m, root_a, 0, true, 4);
+    // A remapped while not loaded (C is): the kernel passes keep = false, and A runs the
+    // new page.
+    try Step.at(&m, root_b, 1, true, 2);
+    m.cpu.switchCtx(root_c, 2, true);
+    m.root = root_a;
+    m.code(0x10000, &.{ A.movz(0, 5, 0), mach.svc0 });
+    try Step.at(&m, root_a, 0, false, 5);
+    // B's block at 0x10000 stayed beside A's (`pcWays`) and is restored with its slot.
+    const slow_b = m.cpu.priv.stats.lookups_slow;
+    try Step.at(&m, root_b, 1, true, 2);
+    if (kwemu.stats_on) try t.expectEqual(slow_b, m.cpu.priv.stats.lookups_slow);
+}
+
 test "a64 tier: a store later in the same block, and into a cached block, takes effect at the next instruction" {
     var m = try Machine.init(t.allocator);
     defer m.deinit();

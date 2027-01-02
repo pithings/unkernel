@@ -1853,7 +1853,8 @@ test "a64 jit: every forward member retains checked-entry guards and exact state
         m.code(0x10000, &page);
     }
     const source = try ms[0].cpu.lookupIn(tier.Blocks, 0x10000);
-    for (1..jc.max_members) |i| _ = try ms[0].cpu.lookupIn(tier.Blocks, 0x10000 + i * 64);
+    // The targets warm the region (`pageWarm`) as blocks counted in the loaded address space.
+    for (1..jc.max_members) |i| (try ms[0].cpu.lookupIn(tier.Blocks, 0x10000 + i * 64)).as_stamp = ms[0].cpu.priv.as_stamp;
     try t.expect(emit.C.ready(ms[0].cpu, source) == .compiled);
     const members = jc.pool(ms[0].cpu)[jc.slotIndex(source)].members;
     for (members) |member| try t.expect(member != 0);

@@ -536,6 +536,8 @@ test "a64 jit: x86 pageWarm reads the page's block sets as the probe of every by
                 0 => jc.never,
                 else => 1 + rnd.uintLessThan(u32, thr),
             };
+            // Counted in the loaded address space, or in another one.
+            b.as_stamp = if (rnd.uintLessThan(u32, 4) == 0) m.cpu.priv.as_stamp +% 1 else m.cpu.priv.as_stamp;
             idx[n] = @intCast((@intFromPtr(b) - @intFromPtr(m.cpu.blocks().ptr)) / @sizeOf(kwemu.Block));
             n += 1;
         }

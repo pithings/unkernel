@@ -197,6 +197,7 @@ with `KW_RELEASE=1` the build fails if it cannot) and `distros.json`, which
 alpine and debian, erofs), and the guest GL renderer the package carries
 (`graphics/virgl/wasm/build.sh`: emscripten and virglrenderer, pinned). Network is
 needed only for the pinned downloads. Then it runs kwtest with and without the JIT and on 2 CPUs,
+`kwtest asid` with `kw.asid=1` on 1, 2 and 4 CPUs,
 and abitest on the UP kernel and on 2 CPUs (`--initrd base-test`, no
 distro), both again built for x86-64 (kwtest-x86_64, and abitest-x86_64,
 which execs abitest32, the i386 one), `pnpm typecheck` and `pnpm typecheck:web`, `pnpm test:kpatch`,
