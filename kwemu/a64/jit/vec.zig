@@ -381,9 +381,8 @@ fn arith(raw: u32) ?V {
             if (bits(raw, 16, 12) != 0b11011 or bit(raw, 29) or bits(raw, 23, 22) != 3) return null;
             return regs3(raw, .paird);
         }
-        if (raw & 0xdf3e_0c00 == 0x5e20_0800) return scalarMisc(raw);
+        if (raw & 0xdf3e_0c00 == 0x5e20_0800) return scalarMisc(raw) orelse scalarMiscFp(raw);
         if (raw & 0xdf80_0400 == 0x5f00_0400) return shiftImm(raw, true);
-        if (raw & 0xdf3e_0c00 == 0x5e20_0800) return scalarMiscFp(raw);
         if (raw & 0xdf00_0400 == 0x5f00_0000) return scalarByElemFp(raw);
         return null;
     }

@@ -4559,6 +4559,37 @@ fn fpNan(v: u64, dbl: bool) bool {
     return if (dbl) v << 1 > 0xffe0_0000_0000_0000 else v << 33 > 0xff00_0000_0000_0000;
 }
 
+test "a64 jit: scalar FCMEQ, FCMGT, FCMGE, FCMLE and FCMLT with zero match the interpreter, without a call for numbers" {
+    const ops5 = [_]u32{ 0x5ea0_d800, 0x5ea0_c800, 0x7ea0_c800, 0x7ea0_d800, 0x5ea0_e800 }; // eq, gt, ge, le, lt; S
+    const edge64 = [_]u64{ 0, 1 << 63, 0x3ff8 << 48, 0xbff8 << 48, 0x7ff0 << 48, 0xfff0 << 48, 1, 1 << 63 | 1, 0x7ff8 << 48, 0x7ff4 << 48, 0xfff4 << 48 };
+    const edge32 = [_]u32{ 0, 1 << 31, 0x3fc0_0000, 0xbfc0_0000, 0x7f80_0000, 0xff80_0000, 1, 1 << 31 | 1, 0x7fc0_0000, 0x7fa0_0000, 0xffa0_0000 };
+    const numbers = 6; // of the edges: no denormal (FPCR.FZ), no NaN
+    var ms = [2]Machine{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+    defer for (&ms) |*m| m.deinit();
+    for (&ms) |*m| for ([_]u32{ 0, 1 << 22 }, 0..) |dbl, d| {
+        // cmXX v<i>, v8, #0 with Vd = Vn in the last one
+        var prog: [6]u32 = undefined;
+        for (ops5, 0..) |op, i| prog[i] = op | dbl | (8 << 5) | @as(u32, if (i == 4) 8 else @intCast(i));
+        prog[5] = svc;
+        m.code(0x10000 + d * 0x1000, &prog);
+    };
+    for (0..2) |d| for (0..edge64.len) |i| for ([_]u32{ 0, 1 << 24, 1 << 25, 3 << 24 }) |fpcr| for ([_]u32{ 0, c.FPSR_IXC, c.FPSR_CUMULATIVE }) |fpsr| {
+        const calls = opexec.jit_fp_calls;
+        for (&ms) |*m| {
+            m.regs = .{};
+            m.regs.fpcr = fpcr;
+            m.regs.fpsr = fpsr;
+            for (&m.regs.v, 0..) |*v, k| v.* = 0x7ff4_0000_0000_0001_7ff4_0000_0000_0000 + @as(u128, k);
+            // A signalling NaN beside the element: it must not matter.
+            m.regs.v[8] = if (d == 1) @as(u128, 0x7ff4 << 48) << 64 | edge64[i] else @as(u128, 0x7fa0_0000_7fa0_0000_7fa0_0000) << 32 | edge32[i];
+            m.regs.pc = 0x10000 + d * 0x1000;
+        }
+        try t.expectEqual(ms[1].runRef(100), ms[0].run(100));
+        try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+        if (jc.enabled and jc.simd_ok and i < numbers) try t.expectEqual(calls, opexec.jit_fp_calls);
+    };
+}
+
 test "a64 jit: inline FCMP/FCCMP NaN compares match the interpreter and hand back only FZ denormals" {
     // Executed compares with a NaN operand stay inline (NZCV = 0011; IOC for
     // the E forms or a signalling NaN); with FPCR.FZ a denormal operand hands
