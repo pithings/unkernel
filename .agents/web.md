@@ -2391,8 +2391,9 @@ deletes it: the fresh boot changes the disk; autosuspend.ts
     only Suspend by hand replaces it; a record of this machine's own, the
     resumed one or one a given-up save could not delete, does not count),
     and it does not start when `navigator.storage.estimate()` reports less
-    free space than twice a session's usual size (`sessionRoom()`: 80 MiB on
-    one CPU, 192 on 8), where the save would only fail after parking the
+    free space than twice a session's usual size and what the code caches
+    may grow by (`sessionRoom()`, which follows `kw.cache=`: 97 MiB on
+    one CPU, 196 on 4), where the save would only fail after parking the
     machine and writing tens of MiB. The estimate is the browser's own and
     approximate; insecure contexts have none. The checks run at once (a
     hidden page may have seconds), and the snapshot is encoded before its

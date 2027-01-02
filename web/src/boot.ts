@@ -57,7 +57,7 @@ import { attachBluetooth } from "./bluetooth.ts";
 import { attachUsb } from "./usb.ts";
 import { cameraIn, micIn, soundOut } from "./media.ts";
 import {
-	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createKernel,dataDiskInfo, fenceDataDisk, loadKernelModule, openDistroDisk, opfsAvailable, serveWasiPrograms, snapshotDiskMismatch,
+	BootError, CODE_CACHE_MIB, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, codeCacheOf, createKernel,dataDiskInfo, fenceDataDisk, loadKernelModule, openDistroDisk, opfsAvailable, serveWasiPrograms, snapshotDiskMismatch,
 	type BlockDevice, type DataDiskBackend, type DistroDisk, type BootProgress, type DiskSpec, type DiskState, type DownloadProgress, type Kernel, type KernelHandle, type KernelSnapshot, type SnapshotHoldDecision,
 	type CameraColour, type GlStats, type VirglTotals,
 } from "./sdk.ts";
@@ -1264,7 +1264,7 @@ export function start(): void {
 			if (kept && kept.saved !== resumedSaved && kept.saved !== strandedSaved)
 				throw new AutoSuspendSkip(`the session suspended ${agoSince(kept.saved)} is kept, and this would replace it (Suspend by hand to replace it)`);
 			// A save that cannot fit would only fail (the machine runs on), after parking it and writing for nothing.
-			const room = sessionRoom(cfg.cpus);
+			const room = sessionRoom(cfg.cpus, { min: CODE_CACHE_MIB.min, max: codeCacheOf(cfg.cmdline) ?? CODE_CACHE_MIB.max });
 			if (est?.quota && est.usage !== undefined && est.quota - est.usage < room)
 				throw new AutoSuspendSkip(`the browser's storage has ${fmtMiB(est.quota - est.usage)} free, less than the ${fmtMiB(room)} a suspended session may need`);
 			if (document.visibilityState !== "hidden") throw new AutoSuspendSkip("the tab is shown again", true);

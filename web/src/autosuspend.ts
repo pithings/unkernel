@@ -102,12 +102,17 @@ export function autoSuspendLabel(value: string): string {
 
 /**
  * Free storage a suspended session needs before the page tries to suspend a
- * machine by itself: twice its usual size (kernel/.agents/kernel/parking.md: about 28 MiB
- * on one CPU, 35 on 2, 54 on 4, 90 on 8 for a 512 MiB machine; a busy page
- * cache adds to it). A save without room would only fail (the machine runs
- * on), after parking it and writing tens of MiB for nothing.
+ * machine by itself: twice its usual size (2027-01-02, Debian on 512 MiB
+ * after some work: 37 MiB on one CPU, 50 on 2, 72 on 4; a busy page cache
+ * adds to it), and what every CPU's code caches may have grown by. `cache`
+ * is a CPU's, in MiB: what they start with (`min`) and may grow to (`max`).
+ * A save without room would only fail (the machine runs on), after parking
+ * it and writing tens of MiB for nothing.
  */
-export const sessionRoom = (cpus: number): number => 2 * (32 + 8 * Math.max(1, cpus)) * 1048576;
+export function sessionRoom(cpus: number, cache: { min: number; max: number }): number {
+	const n = Math.max(1, cpus);
+	return (2 * (32 + cache.min * n) + (cache.max - cache.min) * n) * 1048576;
+}
 
 /** sessionStorage kw-resume (ui.ts) after the Resume button: the next load resumes. */
 export const RESUME_BY_HAND = "1";

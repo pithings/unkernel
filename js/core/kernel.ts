@@ -52,6 +52,22 @@ import { VsockDevice } from "./vsock.ts";
 import { STACK_DROPPED, WasiHost, dropStack, stackDropped } from "./wasi.ts";
 import { errorText } from "./output.ts";
 
+/**
+ * kwemu's state per CPU, its caches of decoded and compiled code above all,
+ * in MiB: what it starts with, and the most it may grow to, which is the
+ * kernel's default (KW_CPU_SIZE and KW_CPU_SIZE_MAX, kw_emu.h). `kw.cache=`
+ * takes the sizes between.
+ */
+export const CODE_CACHE_MIB: { readonly min: number; readonly max: number } = { min: 9, max: 24 };
+
+/** The `kw.cache=` a kernel command line asks for, in MiB: the last one the kernel takes (undefined: none). */
+export function codeCacheOf(cmdline: string): number | undefined {
+	const args = cmdline.split(/\s+/);
+	if (args.includes("--")) args.length = args.indexOf("--");
+	return args.filter((a) => /^kw\.cache=\d+$/.test(a)).map((a) => Number(a.slice(9)))
+		.filter((mib) => mib >= CODE_CACHE_MIB.min && mib <= CODE_CACHE_MIB.max).at(-1);
+}
+
 const IRQ_CONSOLE = 1;
 const IRQ_NET = 2;
 /**
@@ -1592,10 +1608,7 @@ export class Kernel {
 		// CPU 0's kwemu state (the last kw.cache= the kernel takes; without one
 		// 9 MiB: the kernel's default is more only where far more is free).
 		if (initrd?.length) {
-			const kernelArgs = cmdline.split(/\s+/);
-			if (kernelArgs.includes("--")) kernelArgs.length = kernelArgs.indexOf("--");
-			const caches = kernelArgs.filter((a) => /^kw\.cache=\d+$/.test(a)).map((a) => Number(a.slice(9))).filter((mib) => mib >= 9 && mib <= 24);
-			const spare = (32 + (caches.at(-1) ?? 9)) * 1024 * 1024;
+			const spare = (32 + (codeCacheOf(cmdline) ?? CODE_CACHE_MIB.min)) * 1024 * 1024;
 			const memSize = this.memory.buffer.byteLength;
 			const start = Math.floor((memSize - initrd.length) / 4096) * 4096;
 			// _end (Linux's linker script); a kernel linked without one exports wasm-ld's __heap_base.
