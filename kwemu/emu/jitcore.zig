@@ -1031,17 +1031,20 @@ pub noinline fn enter(cpu: *Cpu, b: *Block, x: [*]u64, jl: u64) u64 {
         if (set[0].pc == key) {
             set[0].info = info;
         } else {
+            // A set that holds an entry was logged when it got its first one.
+            const epc = emptyXferPc(xs);
+            const logged = set[0].pc != epc or set[1].pc != epc;
             set[1] = set[0];
             set[0] = .{ .pc = key, .info = info };
-        }
-        const vpn = b.pc >> 12;
-        st.xfer_pages[@intCast((vpn >> 6) & 15)] |= @as(u64, 1) << @intCast(vpn & 63);
-        const n = st.xfer_log_n;
-        if (n < xfer_log_cap) {
-            st.xfer_log[n] = @intCast(xs);
-            st.xfer_log_n = n + 1;
-        } else {
-            st.xfer_log_n = xfer_log_cap + 1;
+            const vpn = b.pc >> 12;
+            st.xfer_pages[@intCast((vpn >> 6) & 15)] |= @as(u64, 1) << @intCast(vpn & 63);
+            const n = st.xfer_log_n;
+            if (logged) {} else if (n < xfer_log_cap) {
+                st.xfer_log[n] = @intCast(xs);
+                st.xfer_log_n = n + 1;
+            } else {
+                st.xfer_log_n = xfer_log_cap + 1;
+            }
         }
     }
     st.entries += 1;

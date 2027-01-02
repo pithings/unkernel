@@ -1415,6 +1415,27 @@ test "a64 jit: a compiled self-loop retires exactly its budget" {
     }
 }
 
+test "a64 jit: the transfer cache logs a set once, however often its block is entered" {
+    if (!jc.enabled) return error.SkipZigTest;
+    var m = try Machine.init(t.allocator);
+    defer m.deinit();
+    selfLoop(&m);
+    const st = jitStats(&m);
+    const set = &st.xfer[jc.xferSet(0x10000)];
+    for (0..2) |_| {
+        jc.clearXfer(m.cpu);
+        try t.expectEqual(@as(u32, 0), st.xfer_log_n);
+        for (set) |x| try t.expect(x.pc != 0x10000);
+        const entries = st.entries;
+        // More slices than the log has room for, each entered through `run`.
+        for (0..600) |_| try t.expectEqual(@as(u32, mach.EV_BUDGET), m.run(1000));
+        try t.expect(st.entries >= entries + 600);
+        try t.expectEqual(@as(u64, 0x10000), set[0].pc);
+        try t.expect(jc.xferHasPage(m.cpu, 0x10));
+        try t.expect(st.xfer_log_n >= 1 and st.xfer_log_n <= 2);
+    }
+}
+
 test "a64 jit: a compiled self-loop polls *irq_pending at its back edge" {
     if (!jc.enabled) return error.SkipZigTest;
     var m = try Machine.init(t.allocator);
