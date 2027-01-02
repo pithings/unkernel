@@ -1,0 +1,182 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# Distros release, a part of release.yml: build the distro images
+# with no kernel build, on the bundle of a base release and with the guest
+# files of a graphics release, boot each on that bundle, build
+# them a second time to compare (distros/release.sh), and publish them, tagged
+# distros-v<version>. The packed files are the run's artifact
+# "distros-release". The second build is a job of its own beside the first,
+# on another runner; a third compares the two.
+#
+# The releases are the inputs base-tag's and graphics-tag's, else the newest
+# ones. The job lists the guest tree.
+#
+# Cache: the pinned downloads (Alpine's and Debian's root file systems and
+# packages, the sources of erofs-utils, lz4 and zstd, the two releases),
+# under a key of their own; a run without one starts from sdk-release.yml's
+# downloads, which hold nearly all of it; and the built erofs-utils. zig cc's
+# other outputs (apt-lz4, the guest programs) are in setup-zig's cache.
+name: Distros release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version to build, without the tag's prefix
+        type: string
+        required: true
+      release:
+        description: Publish it (else build and test only)
+        type: boolean
+        required: true
+      base-tag:
+        description: The base release to boot the images on (empty = the newest)
+        type: string
+        default: ""
+      graphics-tag:
+        description: The graphics release to take the guest files of (empty = the newest)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BASE_TAG: ${{ inputs.base-tag }}
+      GRAPHICS_TAG: ${{ inputs.graphics-tag }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pass: first, name: "Build, check and test" }
+          - { pass: again, name: Build again }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends e2fsprogs patch xz-utils zstd
+
+      - uses: ./.github/actions/setup-zig-node
+        with:
+          zig-cache-key: ${{ matrix.pass }}
+
+      # Debian's packages follow the list in its build.sh.
+      - name: Restore downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: distros-downloads-${{ hashFiles('tools/env.sh', 'distros/**/pins.sh', 'distros/debian/build.sh') }}
+          restore-keys: |
+            distros-downloads-
+            downloads-
+
+      # mkfs.erofs and its tools, a minute of zig cc: distros/tools/erofs-utils.sh
+      # builds them again unless the stamp in there is current.
+      - name: Restore erofs-utils
+        id: erofs-utils
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/toolchain/erofs-utils/bin
+            vendor/toolchain/erofs-utils/.stamp
+          key: erofs-utils-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('distros/tools/erofs-utils.sh', 'distros/tools/erofs-utils-patches/**', 'distros/tools/pins.sh', 'tools/env.sh') }}
+
+      - name: Fetch the graphics layer's guest tree
+        run: KW_GRAPHICS="$GRAPHICS_TAG" distros/build.sh graphics
+
+      - name: Build and pack the images
+        if: matrix.pass == 'first'
+        env:
+          DISTROS_VERSION: ${{ inputs.version }}
+        run: |
+          distros/release.sh --build out
+          [ "$(jq -r .commit out/build.json)" = "$GITHUB_SHA" ]
+
+      - name: Save downloads
+        if: matrix.pass == 'first' && steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+      - name: Save erofs-utils
+        if: matrix.pass == 'first' && steps.erofs-utils.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            vendor/toolchain/erofs-utils/bin
+            vendor/toolchain/erofs-utils/.stamp
+          key: ${{ steps.erofs-utils.outputs.cache-primary-key }}
+
+      # A few checks in each booted image, on the base release. Not `pnpm
+      # test:distro`: it needs a bundle of this commit (distros/release.sh).
+      - name: Smoke-test the images
+        if: matrix.pass == 'first'
+        run: distros/release.sh --test out
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.pass == 'first'
+        with:
+          name: distros-release
+          path: out/
+          if-no-files-found: error
+
+      # Only the index leaves the job: it has each image's sha256 and id.
+      - name: Build the images a second time
+        if: matrix.pass == 'again'
+        run: distros/release.sh --again again
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.pass == 'again'
+        with:
+          name: distros-again
+          path: again/distros.json
+          if-no-files-found: error
+
+  compare:
+    name: Compare the two builds
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distros-release
+          path: out
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distros-again
+          path: again
+
+      - name: Compare
+        run: distros/release.sh --reproduce out again
+
+  publish:
+    name: Publish
+    needs: [build, compare]
+    if: ${{ !cancelled() && inputs.release && needs.build.result == 'success' && needs.compare.result == 'success' }}
+    permissions:
+      contents: write # the tag and the GitHub release
+    uses: ./.github/workflows/publish-component.yml
+    with:
+      component: distros

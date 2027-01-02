@@ -11,10 +11,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 root=$(cd ../../.. && pwd)
 . ./toolchain.sh
-vk=$root/vendor/build/wine-apps/Vulkan-Headers-1.4.309
-fetch 437925ada160d86ed763d29dcb9318c1bb0d024d7deaf77bc7c170b8eb6b6f10 vulkan-headers-1.4.309.tar.gz \
-    https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.309.tar.gz
-[ -d "$vk" ] || { mkdir -p "${vk%/*}" && tar -xzf "$downloads/vulkan-headers-1.4.309.tar.gz" -C "${vk%/*}"; }
+vk=$root/vendor/build/wine-apps/Vulkan-Headers-1.4.372
+fetch 836b7b577972bbc7b263a0f42471dae3763f73b1c9936c07995abf53daaaa182 vulkan-headers-1.4.372.tar.gz \
+    https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.372.tar.gz
+[ -d "$vk" ] || { mkdir -p "${vk%/*}" && tar -xzf "$downloads/vulkan-headers-1.4.372.tar.gz" -C "${vk%/*}"; }
 dest=$root/vendor/wine-tests
 
 for arch in "${@:-i686 x86_64 aarch64}"; do for arch in $arch; do

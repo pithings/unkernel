@@ -2,15 +2,15 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Zed: the code editor as a window on the page's Wayland desktop, its GPU
 // renderer (wgpu) on guest Vulkan, which here is this browser's WebGPU (the
-// base's ICD, graphics/.agents/vk.md) (Debian).
+// image's ICD, graphics/.agents/vk.md) (Debian).
 //
 // Nothing of Zed is in the page or in Debian. zed.sh installs Zed's own
 // aarch64 Linux build on its first run, the way zed.dev/install.sh does: the
 // tarball (the version and SHA-256 below are this app's pin; the script's
 // cloud.zed.dev URL redirects to the same GitHub release file) unpacked to
-// ~/.local/zed.app (190 MiB), ~/.local/bin/zed linked to its CLI and its
+// ~/.local/zed.app (203 MiB), ~/.local/bin/zed linked to its CLI and its
 // desktop file copied, so a Zed installed with that script is used as it is.
-// The guest downloads it (82 MiB) over the page's network: cloud.zed.dev,
+// The guest downloads it (89 MiB) over the page's network: cloud.zed.dev,
 // github.com and release-assets.githubusercontent.com send no CORS headers
 // (2026-11-25), so the page cannot fetch it (download.ts). The page's mirror
 // is asked first, as llama.cpp's script does (it has no copy of Zed's
@@ -30,10 +30,10 @@
 // probes, xkbcommon's dead_hamza.
 import type { TerminalApp } from "../types.ts";
 
-const VER = "1.29.3";
+const VER = "1.33.0";
 const TARBALL = `https://github.com/zed-industries/zed/releases/download/v${VER}/zed-linux-aarch64.tar.gz`;
 const TARBALL_MIRROR = `http://mirror.unkernel.dev/github/zed-industries/zed/releases/download/v${VER}/zed-linux-aarch64.tar.gz`;
-const TARBALL_SHA256 = "5f1de233ac02d8c9eff68e9ab4207274df3ddbd2cf9fa6f8a80ef5487f03e8ee";
+const TARBALL_SHA256 = "c5070589df922cdad12f247d2da66229a79baf648961171fcf6bd4e5b463158f";
 
 const ZED_SH = String.raw`#!/bin/sh
 # Zed in a window on the page, on guest Vulkan. Written by the unkernel
@@ -51,8 +51,8 @@ die() { printf "$R%s$N\n" "$*" >&2; exit 1; }
 
 if [ ! -x "$APP/bin/zed" ]; then
 	free=$(df -Pk "$HOME" | awk 'NR == 2 { print int($4 / 1024) }')
-	[ "$free" -ge 300 ] || die "Zed needs 300 MiB on the disk, $free MiB free."
-	printf "$B%s$N\n" "Fetching Zed ${VER} (aarch64: 82 MiB, 190 MiB unpacked) from GitHub"
+	[ "$free" -ge 320 ] || die "Zed needs 320 MiB on the disk, $free MiB free."
+	printf "$B%s$N\n" "Fetching Zed ${VER} (aarch64: 89 MiB, 203 MiB unpacked) from GitHub"
 	S=$HOME/.local/zed.app.part
 	rm -rf "$S" && mkdir -p "$S"
 	# The page's mirror first (plain HTTP, answered by the page's fetch()), then GitHub.
@@ -87,7 +87,7 @@ exec "$APP/bin/zed" --foreground "$@"
 export default {
 	id: "zed",
 	title: "Zed",
-	desc: "The Zed code editor in a window on the page, drawn on this browser's WebGPU (guest Vulkan); Zed (82 MiB) is fetched on first run",
+	desc: "The Zed code editor in a window on the page, drawn on this browser's WebGPU (guest Vulkan); Zed (89 MiB) is fetched on first run",
 	// The Zed Industries logo, from Simple Icons (CC0 1.0), slug zedindustries.
 	icon: { svg: '<path d="M2.25 1.5a.75.75 0 0 0-.75.75v16.5H0V2.25A2.25 2.25 0 0 1 2.25 0h20.095c1.002 0 1.504 1.212.795 1.92L10.764 14.298h3.486V12.75h1.5v1.922a1.125 1.125 0 0 1-1.125 1.125H9.264l-2.578 2.578h11.689V9h1.5v9.375a1.5 1.5 0 0 1-1.5 1.5H5.185L2.562 22.5H21.75a.75.75 0 0 0 .75-.75V5.25H24v16.5A2.25 2.25 0 0 1 21.75 24H1.655C.653 24 .151 22.788.86 22.08L13.19 9.75H9.75v1.5h-1.5V9.375A1.125 1.125 0 0 1 9.375 8.25h5.314l2.625-2.625H5.625V15h-1.5V5.625a1.5 1.5 0 0 1 1.5-1.5h13.19L21.438 1.5z"/>' },
 	colors: ["#084ccf", "#172554"],

@@ -150,16 +150,22 @@ programs, which it fetches: below).
      a release). It needs `vendor/build/bundle/unkernel.wasm` (`kernel/build.sh
      base`) and at least one image in `vendor/build/distro/`
      (`kernel/build.sh distro`; both from `kernel/build.sh all`).
-  3. Else the newest non-draft release of `pithings/unkernel`
-     (`.github/workflows/release.yml`; `KW_KERNEL_RELEASE=<tag>` picks
-     one), which must carry `page.json` (`web/scripts/page-assets.ts`, which
-     the workflow runs). A release without it (every one before
-     v0.2.0-261127-3b71fa5) fails the build with what to do: build locally
-     (`kernel/build.sh all`), cut a release, or name a release that has
-     it. So a deploy (Vercel) and CI ship a release, never a local build.
-  1 and 2 show as "local build" in About (Settings), 3 as the release's tag.
+  3. `KW_KERNEL_RELEASE=<tag>`: that SDK release of `pithings/unkernel`
+     (`.github/workflows/sdk-release.yml`), which must carry `page.json`
+     (`web/scripts/page-assets.ts`, which the workflow runs). A release
+     without it (every one before v0.2.0-261127-3b71fa5) fails the build
+     with what to do.
+  4. Else the newest releases of the components the page is made of
+     (`.github/workflows/release.yml`): `base-v*` (the kernels,
+     `base.json`), `distros-v*` (the images, `distros.json`) and
+     `graphics-v*` (the GL renderer and the Vulkan translator,
+     `graphics.json`), each the one published last; `KW_BASE_RELEASE`,
+     `KW_DISTROS_RELEASE` and `KW_GRAPHICS_RELEASE` name another. So a
+     deploy (Vercel) and CI ship releases, never a local build.
+  1 and 2 show as "local build" in About (Settings), 3 as the release's
+  tag, 4 as the base release's.
 - A release: the build (or a dev server, when it starts) downloads only
-  `page.json` and the page loads everything from the release mirror,
+  the index (`page.json`, or the three components') and the page loads everything from the release mirror,
   `https://mirror.unkernel.dev/github/pithings/unkernel/releases/download/<tag>/<file>`
   (`KW_MIRROR=<url>` another base), because GitHub serves release assets
   without CORS and the mirror with: Range, one ETag on 200 and 206,
@@ -168,26 +174,27 @@ programs, which it fetches: below).
   their `.wasm.gz` (the mirror sends files as they are; the SDK gunzips a
   body that starts with gzip's magic, `js/core/load.ts`), the GL renderer
   and the images as they are, and none of them goes into the output;
-  `page.json`'s ABI must be this checkout's. The GitHub API gives the
-  newest release (60 requests an hour per IP without `GITHUB_TOKEN` or
-  `GH_TOKEN`; on any API failure the build follows `github.com`'s
-  `/releases/latest` redirect). `KW_GITHUB_API` and `KW_GITHUB` replace
+  the ABI in `page.json` or `base.json` must be this checkout's. The GitHub API lists the
+  releases (60 requests an hour per IP without `GITHUB_TOKEN` or
+  `GH_TOKEN`; on any API failure the build reads `github.com`'s release
+  feed, which has the last ten releases). `KW_GITHUB_API` and `KW_GITHUB` replace
   `https://api.github.com` and `https://github.com`, for a stand-in
   server. The hashed assets and `/distros/` below are local builds' only.
 - The kernel must match the page: a local base bundle whose kwemu ABI is
   not `KW_ABI_VERSION` only gets a warning, a release is refused (above).
   The page's texts and apps (the Ubuntu app's arm64 tarball, the
   launcher's aarch64 packages) are written for this checkout's guest.
-  Order after an ABI or guest change: merge, cut a release (the workflow),
-  then deploy the page; a page build that takes the newest release before
-  then (CI, Vercel, `KW_LOCAL=0`) fails (or give `KW_KERNEL` and
-  `KW_DISTROS`, `KW_LOCAL=1` or a matching `KW_KERNEL_RELEASE`). A
+  Order after an ABI or guest change: merge, release the components (the
+  workflow Release, `.github/workflows/release.yml`),
+  then deploy the page; a page build that takes the newest releases before
+  then (CI, Vercel, `KW_LOCAL=0`) fails after an ABI change (or give `KW_KERNEL` and
+  `KW_DISTROS`, `KW_LOCAL=1` or a matching `KW_BASE_RELEASE`). A
   release changes a deployed page only once the page is rebuilt.
 - The Wine apps' programs (`virtual:unkernel-kernel`'s `winePrograms`, `{url,
   size, sha256}` or null; Wine itself is the apps' `tree`, below) are made by
   the page's build and by the dev server when it starts, from source and
   with any kernel, a release's too: no release has them. Both run
-  `guest/wine/programs.sh`, which does nothing when its output is of these
+  `web/wine/programs.sh`, which does nothing when its output is of these
   sources (0.05 s), else takes about 15 s, and the first time downloads 87
   MB (llvm-mingw, Dear ImGui, Vulkan headers, all from github.com) into
   `vendor/`, where the toolchain takes 620 MB. It needs an x86-64 Linux with
@@ -310,7 +317,7 @@ programs, which it fetches: below).
   below), optional, picked with the kernel (`withGx()` in
   `web/scripts/kernel.ts`): `KW_GL=<dir>` (`KW_GL=0`: none), else with a
   local kernel `vendor/build/gl-wasm/` (`graphics/virgl/wasm/build.sh`), else the
-  release's on the mirror (`page.json`'s `gl`; none there, and the page
+  release's on the mirror (`page.json`'s `gl`, or `graphics.json`; none there, and the page
   builds without GL). The build log's `GL renderer:` line says which. `virtual:unkernel-kernel`'s
   `glUrl` (null without one; `src/sdk.ts` passes it to `webKernel()`):
   a release's is the mirror's `virgl.mjs`; a local one's, in a build,
@@ -726,7 +733,7 @@ programs, which it fetches: below).
   data]`); worker mode passes the URL. The image is the read-only
   `/dev/wda`, the data disk `/dev/wdb`. The bundle's own command line is
   used unless `?append=` gives one (`?root=` appends `kw.root=`). Once
-  user space runs, boot.ts reads `/run/kw-base` (guest/base/initramfs/init)
+  user space runs, boot.ts reads `/run/kw-base` (base/initramfs/init)
   for the Distro and Root rows, About (the image id) and diagnostics'
   config line (`distro=`, `image=`). Where a feature or text is Alpine's
   (apk, wget), it is gated on `cfg.guest === "alpine"` (Rules,
@@ -751,13 +758,13 @@ programs, which it fetches: below).
   `/var/cache/apk` through `vm.exec()` (as root: `execAsRoot()`, sudo.ts), so apk skips its own index download.
   That covers the enabled repositories and the lazy ones in
   `/etc/kw-apk-lazy` (community), which kw-apk-install reads before it
-  enables one (kernel/guest.md). It fetches them as plain http over its own Wisp connection (the mirrors
+  enables one (kernel/.agents/kernel/guest.md). It fetches them as plain http over its own Wisp connection (the mirrors
   send no CORS headers; apk checks the signature on every load) and keeps
   them in the Cache API (`kw-apk-index-v1`), revalidated after 1 h. The
   pushed file's mtime is the time the mirror last confirmed it. Off with
   `?net=0`.
 - `~/README` (intro notes) comes from the image, not the page
-  (kernel/guest.md); its section on the page names the page's shortcuts
+  (kernel/.agents/kernel/guest.md); its section on the page names the page's shortcuts
   and options: keep them in step with the page.
 - The safe-mode explanation comes from watching the console for
   `kw-overlay: SAFE MODE:` (`boot.ts`, see data-disk.md): the base's check
@@ -1154,7 +1161,7 @@ out, so the guest has the vtest link alone, for comparison.
   option was set, `cfg.glAsked`, information where it is the default,
   as on Alpine).
 - With GL on the page appends `kw.gl=1` to the command line;
-  `/etc/profile.d/kw-gl.sh` (the base's kw layer, kernel/guest.md) then
+  `/etc/profile.d/kw-gl.sh` (in the image, kernel/.agents/kernel/guest.md) then
   exports `GALLIUM_DRIVER=virpipe LIBGL_ALWAYS_SOFTWARE=1` in every login
   and interactive shell (the console, terminal windows, `bash -l`) where
   there is no DRM render node (`?gpu=0`, or a kernel without kwvirtio), so
@@ -1219,12 +1226,12 @@ out, so the guest has the vtest link alone, for comparison.
   3<>/tmp/h; kmscube <&3`, `glmark2-es2-drm --visual-config
   red=8:green=8:blue=8:alpha=0 <&3`); X with glamor on the device: `sudo
   apt-get install xserver-xorg-core xserver-xorg-input-evdev
-  libgl1-mesa-dri libglx-mesa0`, then the kw layer's
-  `/etc/X11/kw-kms.conf` (kernel/guest.md), `sudo
+  libgl1-mesa-dri libglx-mesa0`, then the image's
+  `/etc/X11/kw-kms.conf` (kernel/.agents/kernel/guest.md), `sudo
   Xorg :0 -config kw-kms.conf -nolisten tcp &`, then `DISPLAY=:0
   glxgears`; after the page resized, `xrandr; xrandr --output Virtual-1
   --auto` (x11-xserver-utils; X hears no hotplug without udev; the X +
-  glamor app's start.sh, `apps/xkms.ts`, follows by itself: graphics/.agents/gl.md, Display size). Without the device (`?gpu=0`) X runs on kwfb (kernel/guest.md,
+  glamor app's start.sh, `apps/xkms.ts`, follows by itself: graphics/.agents/gl.md, Display size). Without the device (`?gpu=0`) X runs on kwfb (kernel/.agents/kernel/guest.md,
   X.Org on the framebuffer: `xserver-xorg-video-fbdev`, `sudo Xorg :0
   -nolisten tcp &`) and GL clients on it go through the vtest link,
   reading each frame back; for frame rates without the display,
@@ -1248,7 +1255,7 @@ out, so the guest has the vtest link alone, for comparison.
 
 The Guest Vulkan option (`?vk=`, the `#opt-vk` box in Settings' Display
 and sound, under Guest GL; on by default, saved only as `vk=0`) boots with
-the SDK's `createKernel({ vk: true })` (graphics/.agents/vk.md): the base's ICD
+the SDK's `createKernel({ vk: true })` (graphics/.agents/vk.md): the image's ICD
 (`/usr/lib/kw/libvulkan_kw.so`) talks over vsock port 1018 to a renderer on
 the page thread's WebGPU, in worker mode too. Nothing of it (the
 renderer's chunks and `kwvk-naga.wasm`) is fetched before the guest's
@@ -1270,7 +1277,7 @@ external buffer), else as wl_shm windows (frames read back).
 - The translator is picked like the GL renderer (`withGx()` in
   `web/scripts/kernel.ts`): `KW_VK=<dir>` (`KW_VK=0`: none), else with a
   local kernel `vendor/build/vk/kwvk-naga.wasm` (`graphics/kwvk/naga/build.sh`), else
-  the release's `kwvk-naga.wasm.gz` on the mirror (`page.json`'s `vk`). The dev server answers
+  the release's `kwvk-naga.wasm.gz` on the mirror (`page.json`'s `vk`, or `graphics.json`). The dev server answers
   `/_vk/kwvk-naga.wasm` (`serveFiles()`), a build emits
   `/assets/kwvk-naga-<16 hex digits of its sha256>.wasm`;
   `virtual:unkernel-kernel`'s `vkShaderUrl`, which `src/sdk.ts` passes to
@@ -1334,7 +1341,7 @@ external buffer), else as wl_shm windows (frames read back).
   Hugging Face, which sends CORS headers; `downloads`) into
   `~/.apps/llama/models/`. Its `llama.sh` checks that `vulkaninfo
   --summary` names kwvk, fetches llama.cpp's own release build (Ubuntu,
-  arm64, Vulkan; pinned tag and SHA-256, 29 MiB, 77 MiB unpacked into
+  arm64, Vulkan; pinned tag and SHA-256, 27 MiB, 68 MiB unpacked into
   `~/.local/share/llama.cpp/<tag>`) itself over https on its first run,
   since github.com sends no CORS headers (Debian 13 has no llama.cpp), and
   runs `llama-completion -ngl 99`: stories without end until Ctrl-C (no
@@ -1366,13 +1373,13 @@ external buffer), else as wl_shm windows (frames read back).
   run `ollama.sh` checks kwvk as `llama.sh` does, then fetches over https,
   pinned by tag and SHA-256:
   - Ollama's `bin/ollama` (with its Go code's `GO_LICENSE`), from the first
-    12 MiB of Ollama's linux-arm64 archive by an HTTP range. The archive is
-    1.6 GiB, mostly CUDA, and has no Vulkan backend (Ollama builds that for
+    16 MiB of Ollama's linux-arm64 archive by an HTTP range. The archive is
+    1.7 GiB, mostly CUDA, and has no Vulkan backend (Ollama builds that for
     amd64 only).
   - llama-server, libllama and ggml, from llama.cpp's Ubuntu arm64 Vulkan
-    build of the tag that Ollama pins (b12651).
+    build of the tag that Ollama pins (b13665).
 
-  Both go into `~/.local/share/ollama/<version>` (97 MiB; the Vulkan
+  Both go into `~/.local/share/ollama/<version>` (86 MiB; the Vulkan
   backend in `lib/ollama/vulkan/`). The script then starts `ollama serve`
   in its own session (log in `ollama.log`) with these settings:
   - `OLLAMA_IGPU_ENABLE=1`: Ollama drops integrated GPUs, and kwvk is one.
@@ -1505,7 +1512,7 @@ external buffer), else as wl_shm windows (frames read back).
   voice dictation: its window (Rune on wgpu) and its ggml-vulkan speech
   engine both on kwvk. The installer puts in the Debian package's
   Depends and Recommends but mesa-vulkan-drivers; `hex.sh` fetches the
-  pinned package (47 MiB) over https itself, as Zed's script does, installs
+  pinned package (52 MiB) over https itself, as Zed's script does, installs
   it with apt-get, runs `hex model install` (Parakeet Unified English
   0.6B, 698 MiB) after checking the free space, then starts Hex in its own
   session (log `hex.log`) and becomes a menu: the guest has no desktop
@@ -1531,8 +1538,8 @@ external buffer), else as wl_shm windows (frames read back).
   unpacked), or takes the zip from `~/Downloads` (dropped on the page) and
   says so when the download fails. `ue.sh` runs the game as the user: an
   x86-64 one with amd64 libraries from multiarch, on the kernel's x86 front
-  end (x64.md; a box64 entry of
-  binfmt_misc off while it runs, the kw layer's x86-64 ICD
+  end (kwemu/.agents/x64.md; a box64 entry of
+  binfmt_misc off while it runs, the image's x86-64 ICD
   `/usr/lib/kw/x86_64` named with `VK_DRIVER_FILES`) where both are there,
   else on box64 (`KW_X86=auto|native|box64`); SDL on Wayland, or X through
   `xwl.sh` (`WSI=x11`; Chrono Leap's SDL has no Wayland driver). IslandScene
@@ -1543,9 +1550,8 @@ external buffer), else as wl_shm windows (frames read back).
   the SPIR-V its package lacks, taken from DDNet's x86-64 release (42 MiB,
   the guest's curl) on its first start, on a loopback server as Teeworlds.
   None of the three has been run on the page (2026-12-15).
-- The page needs a base bundle with the ICD (graphics/.agents/vk.md). `graphics/test/kwvk/page-check.mjs`:
-  the dev server on a free port with `KW_KERNEL=$KW_BUILD/vk/base/unkernel.wasm`
-  where it exists (`--kernel FILE`; `--built`: web/.output, whose kernel
+- The page needs a Debian image with the ICD (graphics/.agents/vk.md). `graphics/test/kwvk/page-check.mjs`:
+  the dev server on a free port (`--kernel FILE`: another bundle; `--built`: web/.output, whose kernel
   the build took), the Playwright Chromium with the WebGPU flags (graphics/.agents/vk.md,
   Testing), the prepared disk `$KW_BUILD/vk/debian-vk.img` imported (as the
   `.kwsparse.gz` next to it, made once; `--fresh`: apt instead), the
@@ -1593,7 +1599,7 @@ page boots with `createKernel({ shm: true })` (kwshm; js.md, shm) and
 `kw.wayland=1` on the command line (with kwshm only, as `kw.gl=1` with
 GL; a resume keeps the saved kernel's command line) and, once the kernel
 runs, listens on vsock port 1023 (`WAYLAND_PORT`). Wayland is always
-there in a Debian guest (its image carries the relay, kernel/guest.md;
+there in a Debian guest (its image carries the relay, kernel/.agents/kernel/guest.md;
 Alpine and the base shell have none, so nothing starts and `wland` says
 why; with a relay that has `--link-on-demand`: wland after the pinned
 release, below): with `kw.wayland=1` the kw layer's rc starts the relay
@@ -1604,7 +1610,7 @@ binds `/run/user/UID/wayland-0` and dials the page only when an app
 connects, and every login and interactive shell has the variables that
 make toolkits pick Wayland (`WAYLAND_DISPLAY`, `XDG_SESSION_TYPE=wayland`
 and the rest; Debian's chromium gets `--ozone-platform=wayland`), so
-`foot` started plainly maps a window (kernel/guest.md, the kw layer).
+`foot` started plainly maps a window (kernel/.agents/kernel/guest.md, the kw layer).
 `wland CMD` (`/usr/lib/kw/bin/wland`) still works: it starts a relay
 where none runs (killed, or a relay without `--link-on-demand`, which
 the boot leaves out: it would dial at once and load wland at every page
@@ -1854,7 +1860,7 @@ answered at the kernel's next yield.
   `GSK_RENDERER=vulkan` uses guest Vulkan, graphics/.agents/vk.md), which needed renderer
   patch 14 (graphics/.agents/gl.md, Patches).
 - One wland release on both sides: the npm version in `web/package.json`
-  and the relay's `WLANDR_VERSION` (guest/distro/debian/pins.sh) change
+  and the relay's `WLANDR_VERSION` (distros/debian/pins.sh) change
   together (the link protocol is theirs). The relay comes with the Debian
   image, so it matches the page only where the image is the same
   release's (the page's own images are); nothing checks the link's
@@ -1874,7 +1880,7 @@ answered at the kernel's next yield.
   (and the lockfile), then `kernel/build.sh distro debian`
   without `KW_WLANDR`. To try a local wland build:
   `KW_WLANDR=<wland>/zig-out/release/wlandr-link-linux-arm64 kernel/build.sh
-  distro debian` (guest/distro/debian/build.sh; refused with
+  distro debian` (distros/debian/build.sh; refused with
   `KW_RELEASE=1`), and for the
   page a build against that checkout's package: copy its `package.json`,
   `LICENSE`, `README.md` and `dist/` to a directory of their own, then
@@ -2109,7 +2115,7 @@ answered at the kernel's next yield.
 ## Several CPUs
 
 The CPUs option (Settings, Machine, the `#opt-cpus` slider; `?cpus=N`,
-config.ts) boots the SMP kernel on N CPUs (kernel/smp.md; js.md, CPU
+config.ts) boots the SMP kernel on N CPUs (kernel/.agents/kernel/smp.md; js.md, CPU
 threads). Default in worker mode where the page can boot the SMP
 kernel: the suggested count (`cfg.cpuDefault`); else 1, the UP kernel.
 `?cpus=1` is the UP kernel (the same files and code paths as before
@@ -2119,10 +2125,10 @@ other options.
 
 - Choices: 1, 2, 4, 8 and 16 up to `navigator.hardwareConcurrency`, and
   that count itself (the kernel's limit is 16, `NR_CPUS`), plus the suggested count,
-  hardwareConcurrency / 2 up to `SUGGESTED_CPUS` (4 on desktops, 2 in
-  Firefox and on phones; config.ts, with the
+  hardwareConcurrency / 2 up to `SUGGESTED_CPUS` (4 on desktops, 2 on
+  phones; config.ts, with the
   /profile.html numbers behind it), marked
-  "(suggested)" (none below 4 threads; desktop Safari as Chrome: testing.md, Profiling CPUs and worker mode).
+  "(suggested)" (none below 4 threads; desktop Safari and Firefox as Chrome: testing.md, Profiling CPUs and worker mode).
   A count past the suggestion (past one where there is none) is there to
   try: selected, the slider, its value and its note turn red (`Stop.warn`).
   Half the host's threads stay free for the page, the browser and other
@@ -2385,8 +2391,9 @@ deletes it: the fresh boot changes the disk; autosuspend.ts
     only Suspend by hand replaces it; a record of this machine's own, the
     resumed one or one a given-up save could not delete, does not count),
     and it does not start when `navigator.storage.estimate()` reports less
-    free space than twice a session's usual size (`sessionRoom()`: 80 MiB on
-    one CPU, 192 on 8), where the save would only fail after parking the
+    free space than twice a session's usual size and what the code caches
+    may grow by (`sessionRoom()`, which follows `kw.cache=`: 97 MiB on
+    one CPU, 196 on 4), where the save would only fail after parking the
     machine and writing tens of MiB. The estimate is the browser's own and
     approximate; insecure contexts have none. The checks run at once (a
     hidden page may have seconds), and the snapshot is encoded before its
@@ -2451,7 +2458,7 @@ deletes it: the fresh boot changes the disk; autosuspend.ts
   the memory copied and encoded (about 150 ms with the CLI, 2026-11-15)
   and about 30 MiB committed to IndexedDB, and a closing page has no
   guarantee that a transaction it starts commits (with several CPUs
-  more: 35 MiB on 2, 54 on 4, 90 on 8; kernel/parking.md, SMP). A
+  more: 35 MiB on 2, 54 on 4, 90 on 8; kernel/.agents/kernel/parking.md, SMP). A
   suspend started by the `visibilitychange` of a closing tab does not
   finish; on a phone the tab is usually hidden (the tab switcher) before
   it is closed, and that suspend has finished by then. A snapshot without
@@ -2774,15 +2781,15 @@ The REPL and toolchain apps (Claude Code, fx, Bun, Node.js, Python, Go,
 Rust), Doom (Debian's dsda-doom, a Wayland window) and the Browsers,
 Desktop and Games groups came after that run and have not been through it.
 Docker (Debian only: `docker run --rm hello-world` through the image's
-docker shim, kernel/guest.md) came later too: with Docker installed, its
+docker shim, kernel/.agents/kernel/guest.md) came later too: with Docker installed, its
 command pulled and ran hello-world in 6 s (Node SDK, 1 GiB, data disk, the
 host's network, 2026-11-19); the first run adds the shim's install
 (about 1 min).
 
 Kubernetes (`apps/linux/k3s.ts`, described at its top; Debian, `needs.cpus`
 2: k3s refuses to start without the cpuset controller, which only the SMP
-kernel has, kernel/config.md) is k3s's arm64 binary, which the page
-fetches from its mirror (71 MiB), and `k8s.sh`, a menu: Run a node (`k3s
+kernel has, kernel/.agents/kernel/config.md) is k3s's arm64 binary, which the page
+fetches from its mirror (70 MiB), and `k8s.sh`, a menu: Run a node (`k3s
 server` with traefik, servicelb, metrics-server, local-storage and the
 Gateway API CRDs left out; the node and pods, then a sample nginx
 Deployment with a NodePort Service on 30080, opened in the Browser with
@@ -2836,8 +2843,8 @@ installs come from the data disk on later tours. `KW.showcase` has
 - On Vercel, Nitro detects the platform and writes `web/.vercel/output`.
   Elsewhere, `NITRO_PRESET=vercel pnpm build:web` produces the same for
   `vercel deploy --prebuilt`. Vercel's build sets `VERCEL`, so it takes
-  the newest release: deploy only after a release with this layout
-  (unkernel.wasm, distros.json, the images) exists. It also builds the Wine
+  the newest releases: deploy only after base, distros and graphics
+  releases of this ABI exist. It also builds the Wine
   apps' programs, about 20 s the first time (above). The images are about
   77 MB of static files (alpine 4.0, debian 72.6 MB).
 - A LAN `http://` page is not a secure context: no clipboard API, no
@@ -2869,9 +2876,10 @@ web/test/autosuspend.test.ts web/test/stats.test.ts`).
 
 - Several CPUs need, besides JSPI in every worker: cross-origin
   isolation, nested dedicated workers (Chrome, Firefox, Safari 15.5+),
-  `Atomics.waitAsync` (Chrome 87+, Safari 16.4+; check Firefox) and
+  `Atomics.waitAsync` (Chrome 87+, Safari 16.4+; Firefox 162 has it) and
   posting a `WebAssembly.Module` and a shared `WebAssembly.Memory` to a
-  worker. Only Chromium has run it (Several CPUs).
+  worker. Chromium, Safari 27.2 and Firefox 162 have run it (testing.md,
+  Profiling CPUs and worker mode).
 - JSPI (`WebAssembly.Suspending`/`promising`) is required: Chrome/Edge
   137+, Firefox 153+, Safari 27+ (every iOS browser uses the system
   WebKit). memory64 is not needed, because the page runs the lowered
@@ -2887,7 +2895,7 @@ web/test/autosuspend.test.ts web/test/stats.test.ts`).
   WebKit has no such policy, so it cannot reproduce this. When Safari or
   an iPhone is slow, check the origin first. The page does not warn about
   it.
-- JavaScriptCore collects freed JIT modules only when prompted (kwemu.md,
+- JavaScriptCore collects freed JIT modules only when prompted (kwemu/.agents/kwemu.md,
   Collecting freed modules). On an iPhone the JIT row of System's Environment
   should show `collected` keeping up with `freed`, uncollected modules in
   the hundreds, and `refused` 0. Not yet measured on a phone.

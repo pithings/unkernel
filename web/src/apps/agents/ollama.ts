@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Ollama: its server and `ollama run` with every layer on the guest's Vulkan,
-// which here is this browser's WebGPU (guest Vulkan: the base's ICD,
+// which here is this browser's WebGPU (guest Vulkan: the image's ICD,
 // graphics/.agents/vk.md). Ollama 0.40 runs models in llama.cpp's llama-server, so
 // the GPU path is ggml's Vulkan backend, as in the llama.cpp app
 // (llama.ts). Debian only (the ICD links glibc).
 //
 // Nothing of Ollama is in the page, and nothing is self-built. Ollama's
 // linux-arm64 release has no Vulkan backend (its Dockerfile builds
-// llama-server-vulkan for amd64 only) and is 1.6 GiB of zstd, almost all
-// CUDA, with the CPU libraries at its end; bin/ollama (the Go binary, 40
-// MiB) is its first member. So ollama.sh fetches the archive's first 12 MiB
-// (an HTTP range: bin/ollama ends 10.9 MiB in) and keeps bin/ollama, checked
+// llama-server-vulkan for amd64 only) and is 1.7 GiB of zstd, almost all
+// CUDA, with the CPU libraries at its end; bin/ollama (the Go binary, 47
+// MiB) is its first member. So ollama.sh fetches the archive's first 16 MiB
+// (an HTTP range: bin/ollama ends 12.8 MiB in) and keeps bin/ollama, checked
 // against the SHA-256 below (taken from the whole archive, whose own SHA-256
 // is noted beside it), and the licenses of its Go code (lib/ollama/GO_LICENSE);
 // llama-server, libllama and ggml (its Vulkan backend in lib/ollama/vulkan/,
 // where Ollama looks for GPU backends) come from llama.cpp's own Vulkan
 // build for Ubuntu on arm64 of the tag this Ollama pins (LLAMA_CPP_VERSION
-// b12651; Ollama's own build of it adds only a model-loading compatibility
+// b13665; Ollama's own build of it adds only a model-loading compatibility
 // layer for its library's GGUFs, which a GGUF made here does not need). Both
 // MIT. The guest's own https over the page's network, since github.com sends
-// no CORS headers (download.ts); 12 + 29 MiB took about 12 s on 2026-11-24,
-// 97 MiB unpacked into ~/.local/share/ollama/<version> (only ggml's armv8.0
+// no CORS headers (download.ts); 0.40.18 (12 + 29 MiB) took about 12 s on 2026-11-24,
+// 86 MiB unpacked into ~/.local/share/ollama/<version> (only ggml's armv8.0
 // CPU variant: the guest's CPU has none of the others' extensions). zstd
 // unpacks it; libgomp1 and libssl3t64 are llama-server's.
 //
@@ -91,11 +91,11 @@
 // WebGPU).
 import type { TerminalApp } from "../types.ts";
 
-const VER = "v0.40.18";
-// bin/ollama of ollama-linux-arm64.tar.zst at VER (sha256 63f01dae3b65641866991e75e2aecb7aed8a4041f4c2c3c7d92862c5a47ebed6).
-const OLLAMA_BIN_SHA256 = "3f64b5190c9c7b58feefdad2846e2f157274586b2ed82b06589bd66d2b256051";
-const LLAMA = "b12651";
-const LLAMA_SHA256 = "138f97d9d448b7a55c4b839366bba6e2ac7fba634f9160c9a4775a2051a1c7cb";
+const VER = "v0.40.26";
+// bin/ollama of ollama-linux-arm64.tar.zst at VER (sha256 9be76f2e6c315b9d60b4a4bdcf6620e91bb742ab238f0daffb71a4c8e110aaaa).
+const OLLAMA_BIN_SHA256 = "1f1107f28cf07681a00098b242a586837507a20be5e7d3a5a998bacba86af34b";
+const LLAMA = "b13665";
+const LLAMA_SHA256 = "891b9b13a6c25fae33ffcfcdaf9db59d5dd46a530b85446e9bfbf71d51bf8eb0";
 const MODELS = "https://huggingface.co/ggml-org/models/resolve/main/tinyllamas";
 const MODEL_SHA256 = "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d";
 const MODEL_SIZE = 1185376;
@@ -190,8 +190,8 @@ smollm2|SmolLM2 135M (100 MiB): the fastest; simple answers
 stories260K|stories260K (1.1 MiB): stories only; the fastest on software WebGPU'
 fi
 
-# Guest Vulkan: the base's ICD, and a device named kwvk.
-[ -e /usr/share/vulkan/icd.d/kw_icd.json ] || die "This guest has no kwvk ICD (/usr/share/vulkan/icd.d/kw_icd.json): the page's kernel bundle has no guest Vulkan."
+# Guest Vulkan: the image's ICD, and a device named kwvk.
+[ -e /usr/share/vulkan/icd.d/kw_icd.json ] || die "This guest has no kwvk ICD (/usr/share/vulkan/icd.d/kw_icd.json): the Debian image was built without it, or is older than the page's kernel bundle."
 # Twice: a program after a lost WebGPU device gets a new one.
 for try in 1 2; do
 	vi=$(vulkaninfo --summary 2>&1) || true
@@ -206,20 +206,20 @@ case $dev in
 	;;
 esac
 
-# Ollama, once: its own linux-arm64 build has no Vulkan backend and is 1.6 GiB
+# Ollama, once: its own linux-arm64 build has no Vulkan backend and is 1.7 GiB
 # (CUDA), so only its first files (bin/ollama and the licenses of its Go
-# code) are taken from the archive's first 12 MiB; llama-server and ggml
+# code) are taken from the archive's first 16 MiB; llama-server and ggml
 # come from llama.cpp's Vulkan build of the tag this Ollama pins ($LLAMA).
 if [ ! -x "$OLLAMA" ] || [ ! -e "$DIR/lib/ollama/vulkan/libggml-vulkan.so" ]; then
 	free=$(df -Pk "$HOME" | awk 'NR == 2 { print int($4 / 1024) }')
 	[ "$free" -ge 150 ] || die "Ollama needs 150 MiB on the disk, $free MiB free."
 	rm -rf "$DIR.part" && mkdir -p "$DIR.part/lib/ollama/vulkan" && cd "$DIR.part"
-	printf "$B%s$N\n" "Fetching Ollama $VER (arm64: the first 12 MiB of its archive, 40 MiB unpacked) from GitHub"
-	dl "$URL" "github/ollama/ollama/releases/download/$VER/ollama-linux-arm64.tar.zst" -fL# -r 0-12582911 -o head.tar.zst || { cd - >/dev/null; rm -rf "$DIR.part"; fail 3 "Download failed: $URL"; }
+	printf "$B%s$N\n" "Fetching Ollama $VER (arm64: the first 16 MiB of its archive, 47 MiB unpacked) from GitHub"
+	dl "$URL" "github/ollama/ollama/releases/download/$VER/ollama-linux-arm64.tar.zst" -fL# -r 0-16777215 -o head.tar.zst || { cd - >/dev/null; rm -rf "$DIR.part"; fail 3 "Download failed: $URL"; }
 	{ zstd -dc head.tar.zst 2>/dev/null | tar x --occurrence=1 bin/ollama lib/ollama/GO_LICENSE; } 2>/dev/null || true
 	echo "$BIN_SHA  bin/ollama" | sha256sum -c --quiet 2>/dev/null || { cd - >/dev/null; rm -rf "$DIR.part"; die "Ollama: no bin/ollama with the right SHA-256 in the download, deleted"; }
 	rm head.tar.zst
-	printf "$B%s$N\n" "Fetching llama.cpp $LLAMA (Vulkan, arm64: 29 MiB, 57 MiB of it kept) from GitHub"
+	printf "$B%s$N\n" "Fetching llama.cpp $LLAMA (Vulkan, arm64: 24 MiB, 39 MiB of it kept) from GitHub"
 	dl "$LURL" "github/ggml-org/llama.cpp/releases/download/$LLAMA/llama-$LLAMA-bin-ubuntu-vulkan-arm64.tar.gz" -fL# -o llama.tar.gz || { cd - >/dev/null; rm -rf "$DIR.part"; fail 3 "Download failed: $LURL"; }
 	echo "$LSHA  llama.tar.gz" | sha256sum -c --quiet || { cd - >/dev/null; rm -rf "$DIR.part"; die "llama.cpp: wrong SHA-256, deleted"; }
 	# llama-server and what it loads; of ggml's CPU variants only armv8.0
@@ -521,7 +521,7 @@ fi
 export default {
 	id: "ollama",
 	title: "Ollama",
-	desc: "Ollama on the GPU: its server and ollama run on llama.cpp's Vulkan backend, on this browser's WebGPU (guest Vulkan); asks which model (Qwen3 0.6B, 498 MiB, first; SmolLM2 135M, 100 MiB, to Qwen3 1.7B, 1296 MiB), fetched with Ollama (12 MiB) and llama.cpp (29 MiB) on first run",
+	desc: "Ollama on the GPU: its server and ollama run on llama.cpp's Vulkan backend, on this browser's WebGPU (guest Vulkan); asks which model (Qwen3 0.6B, 498 MiB, first; SmolLM2 135M, 100 MiB, to Qwen3 1.7B, 1296 MiB), fetched with Ollama (16 MiB) and llama.cpp (24 MiB) on first run",
 	// A speech bubble with three dots (crafted).
 	icon: { svg: '<path d="M5.5 4h13Q20 4 20 5.5v9q0 1.5-1.5 1.5H11l-4.6 3.7q-.4.3-.4-.2V16h-.5Q4 16 4 14.5v-9Q4 4 5.5 4Z"/><circle cx="8.5" cy="10" r="1.2" fill="#0f766e"/><circle cx="12" cy="10" r="1.2" fill="#0f766e"/><circle cx="15.5" cy="10" r="1.2" fill="#0f766e"/>' },
 	colors: ["#0f766e", "#1e1b4b"],

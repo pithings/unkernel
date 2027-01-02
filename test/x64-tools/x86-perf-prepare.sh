@@ -27,7 +27,7 @@ fi
 for mode in x64 i386; do
 	if [ "$mode" = x64 ]; then target=x86_64-linux-musl; cpu=x86_64; else target=x86-linux-musl; cpu=i686; fi
 	"$zig" cc -target "$target" "-mcpu=$cpu" -O2 -fno-vectorize -fno-slp-vectorize -static \
-		"$root/test/guest/kbench.c" -lm -o "$out/assets/bench/kbench-$mode"
+		"$root/kwemu/test/guest/kbench.c" -lm -o "$out/assets/bench/kbench-$mode"
 done
 "$zig" cc -target x86_64-linux-musl -mcpu=x86_64 -O2 -static \
 	-DITERATIONS=3000 -DPERFORMANCE_RUN=1 -DVALIDATION_RUN=0 -DMULTITHREAD=1 \

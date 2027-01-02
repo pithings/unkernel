@@ -17,8 +17,8 @@ built, is at <https://github.com/pithings/unkernel>.
   its tag from kernel.org plus [kernel/patches/linux](kernel/patches/linux),
   whose `arch/wasm` grew from [linux-wasm](https://github.com/joelseverin/linux-wasm)
   by Joel Severin.
-- **BusyBox** 1.37.0, GPL-2.0: Alpine Linux's `busybox-static` package
-  (pinned in [guest/base/pins.sh](guest/base/pins.sh)), in the base
+- **BusyBox** 1.38.0, GPL-2.0: Alpine Linux's `busybox-static` package
+  (pinned in [base/pins.sh](base/pins.sh)), in the base
   initramfs. Its source is at <https://busybox.net> and in Alpine's
   [aports](https://gitlab.alpinelinux.org/alpine/aports/-/tree/master/main/busybox).
 
@@ -26,7 +26,7 @@ built, is at <https://github.com/pithings/unkernel>.
 
 [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) 1.3.0
 with [graphics/virgl/patches/virglrenderer](graphics/virgl/patches/virglrenderer), compiled to wasm
-by [Emscripten](https://emscripten.org/) 6.0.13 with unkernel's glue
+by [Emscripten](https://emscripten.org/) 7.0.5 with unkernel's glue
 ([graphics/virgl/wasm](graphics/virgl/wasm), GPL-2.0-or-later). The module as a whole is
 distributed under GPL-2.0-or-later; the parts below keep their own licenses.
 
@@ -107,14 +107,14 @@ where a crate offers a choice, it is used under MIT.
   wasm32-unknown-unknown -e normal`), MIT OR Apache-2.0 unless noted:
   arrayvec, bit-set, bit-vec, bitflags, cfg-if, equivalent, fixedbitset,
   half, hashbrown, indexmap, log, num-traits, once_cell, petgraph,
-  rustc-hash, thiserror, unicode-width; zerocopy, BSD-2-Clause OR
-  Apache-2.0 OR MIT; libm, MIT; foldhash, Zlib; spirv (Copyright (c) The
+  rustc-hash, thiserror, unicode-width; bytemuck, Zlib OR Apache-2.0 OR
+  MIT; zerocopy, BSD-2-Clause OR Apache-2.0 OR MIT; libm, MIT; foldhash, Zlib; spirv (Copyright (c) The
   Khronos Group Inc. and the gfx-rs developers) and codespan-reporting,
   Apache-2.0 only (its text: <https://www.apache.org/licenses/LICENSE-2.0>).
   The proc-macro crates (proc-macro2, quote, syn, thiserror-impl,
-  zerocopy-derive, unicode-ident) run only at build time.
+  bytemuck_derive, zerocopy-derive, unicode-ident) run only at build time.
 
-The guest's Vulkan ICD (`libvulkan_kw.so`, in the kernel bundle's base) is
+The guest's Vulkan ICD (`libvulkan_kw.so`, in the Debian image) is
 unkernel's own ([graphics/kwvk/icd](graphics/kwvk/icd), GPL-2.0-or-later), built against the
 Khronos Vulkan headers (Apache-2.0 OR MIT). It speaks wland's
 `wland_external_buffer_manager_v1` from an interface description written
@@ -140,7 +140,7 @@ source in that repository and its npm package),
 (SIL Open Font License 1.1).
 
 It also has unkernel's Windows test programs (`wine-programs.bin`,
-made by [guest/wine/programs.sh](guest/wine/programs.sh); sources in [test/wine/apps](test/wine/apps)), built with llvm-mingw, whose
+made by [web/wine/programs.sh](web/wine/programs.sh); sources in [test/wine/apps](test/wine/apps)), built with llvm-mingw, whose
 mingw-w64 and LLVM runtimes are linked in, and with them an example of
 [Dear ImGui](https://github.com/ocornut/imgui) 1.93.1 (MIT, Copyright (c)
 2014-2026 Omar Cornut; its license text is in that archive as

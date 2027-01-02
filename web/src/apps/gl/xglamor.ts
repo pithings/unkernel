@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // X.Org on the guest's DRM device: the modesetting driver with glamor
-// (the kw layer's /etc/X11/kw-kms.conf), then glxgears as a GLX client;
+// (the image's /etc/X11/kw-kms.conf), then glxgears as a GLX client;
 // both render through Mesa's virgl driver and the page's WebGL2 (Debian).
 // The script that starts X and follows the page's display size is xkms.ts's.
 import type { TerminalApp } from "../types.ts";

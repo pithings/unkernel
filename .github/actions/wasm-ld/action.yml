@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# The patched wasm-ld (kernel/build.sh toolchain, ~1 h on a 2-core runner) in
+# vendor/toolchain/bin: from its cache, else built and saved there. Needs
+# clang on PATH (setup-clang), and cmake and ninja to build.
+#
+# With vendor/toolchain/bin/wasm-ld present and its stamp (.llvm-patches)
+# matching kernel/patches/llvm, build.sh skips the toolchain step; lld is
+# linked statically against LLVM. The key leaves out the clang version:
+# apt.llvm.org rebuilds change it often, and which clang compiled the linker
+# does not matter.
+name: Patched wasm-ld
+description: Restore the patched wasm-ld from its cache, or build and save it
+runs:
+  using: composite
+  steps:
+    - name: Cache key
+      id: keys
+      shell: bash
+      run: echo "llvm=$(sed -n 's/^LLVM_COMMIT=//p' kernel/build.sh)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore toolchain
+      id: toolchain
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          vendor/build/lld22/bin/lld
+          vendor/toolchain/bin
+        key: toolchain-${{ runner.os }}-${{ steps.keys.outputs.llvm }}-${{ hashFiles('kernel/patches/llvm/**') }}
+
+    - name: Build the patched wasm-ld
+      shell: bash
+      run: |
+        if [ -x vendor/toolchain/bin/wasm-ld ]; then
+          echo "restored from the cache"
+        else
+          kernel/build.sh toolchain
+        fi
+
+    - name: Save toolchain
+      if: steps.toolchain.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          vendor/build/lld22/bin/lld
+          vendor/toolchain/bin
+        key: ${{ steps.toolchain.outputs.cache-primary-key }}

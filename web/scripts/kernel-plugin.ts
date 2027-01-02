@@ -152,7 +152,7 @@ export function kernelPlugin(options: KernelPluginOptions = {}): Plugin {
  * rewrites them in place, so revalidated: no-cache), with the isolation
  * headers. 404 without a GL renderer. Likewise /_vk/kwvk-naga.wasm, the
  * Vulkan renderer's translator (graphics/kwvk/naga/build.sh), and
- * /_wine/wine-programs.bin, the Wine apps' programs (guest/wine/programs.sh).
+ * /_wine/wine-programs.bin, the Wine apps' programs (web/wine/programs.sh).
  */
 function serveFiles(req: IncomingMessage, res: ServerResponse, next: () => void): void {
 	const url = (req.url ?? "").split("?")[0]!;

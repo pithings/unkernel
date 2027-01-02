@@ -1043,7 +1043,7 @@ new file mode 100644
 + * of the mmap area then never share an entry. The gap only grows, so the
 + * stack keeps its room. With randomisation, or in the legacy bottom-up
 + * layout, the generic choice stands. Keep KW_DTLB_SPAN at kwemu's data-TLB
-+ * entries times PAGE_SIZE (src/emu/kwemu.zig, dtlb_n).
++ * entries times PAGE_SIZE (kwemu/emu/kwemu.zig, dtlb_n).
 + */
 +#define KW_DTLB_SPAN	SZ_64M
 +

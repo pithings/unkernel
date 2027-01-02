@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# Sourced by setup.sh and the kernel/, guest/ (through guest/lib/env.sh) and
-# graphics/ build scripts (bash). Sets:
+# Sourced by setup.sh and the kernel/, base/, distros/ (through
+# distros/lib/env.sh), graphics/, kwemu/ and
+# web/wine/ build scripts (bash). Sets:
 #   root, vendor        repository root and its vendor/ directory
 #   build               where the build outputs go: $KW_BUILD (an absolute
 #                       path), default vendor/build; sources, downloads and
@@ -14,10 +15,16 @@
 #                       build directory in the output
 #   cc_guest_x86        the same for x86-64 programs (x86-64-v3, what kwemu's
 #                       x86 front end runs): the kernel tests' x86 builds
-# and provides real_bin, use_real_host_tools, fetch_verified and need_zig.
+#   releases_url        where this repository's GitHub releases are
+#                       downloaded from ($GH_REPO, default pithings/unkernel),
+#                       before /<tag>/<file>
+# and provides real_bin, use_real_host_tools, fetch_verified, release_version,
+# github_api, use_release, release_sum, release_file and need_zig.
 #
-# The guest's pins are next to their builders (guest/*/pins.sh,
-# guest/tools/pins.sh), the kernel's and the toolchain's in kernel/build.sh.
+# The guest's pins are next to their builders (base/pins.sh,
+# distros/*/pins.sh), the kernel's and the toolchain's in kernel/build.sh.
+# A component's release (kwemu, kernel, base, graphics) that another one is
+# built with is not pinned: use_release takes the newest, or the one named.
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 vendor="$root/vendor"
@@ -74,6 +81,66 @@ fetch_verified() {
 		return 1
 	fi
 	mv "$file.part" "$file"
+}
+
+# release_version COMMIT: the version a component's release of COMMIT gets,
+# <YYMMDD>-<commit> (the commit's UTC date and short hash), the scheme of
+# .github/workflows/release.yml. The SDK's has package.json's version before
+# it (tools/release-plan.sh).
+release_version() {
+	local date
+	date="$(TZ=UTC git -C "$root" show -s --date=format-local:%y%m%d --format=%cd "$1")" || return 1
+	echo "$date-${1::7}"
+}
+
+releases_url="https://github.com/${GH_REPO:-pithings/unkernel}/releases/download"
+
+# github_api PATH: GET it from GitHub's REST API, with gh, else (no gh, or it
+# fails: not signed in) curl, with $GH_TOKEN or $GITHUB_TOKEN if set.
+github_api() {
+	local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}" out
+	if command -v gh >/dev/null && out="$(gh api "$1" 2>/dev/null)"; then
+		printf '%s\n' "$out"
+		return
+	fi
+	# The header in a file: not in the process list.
+	curl -fsSL --retry 3 -H "Accept: application/vnd.github+json" \
+		-H @<([ -z "$token" ] || printf 'Authorization: Bearer %s\n' "$token") "https://api.github.com/$1"
+}
+
+# use_release COMPONENT [TAG]: the release TAG of COMPONENT (kwemu, kernel,
+# base or graphics), else its newest one. Sets release_tag and release_index,
+# its COMPONENT.json. These releases are not marked latest (that is the
+# SDK's), so the newest is found in the list. Needs curl and python3.
+use_release() {
+	local c="$1" repo="${releases_url#https://github.com/}" list='' page n
+	repo="${repo%/releases/download}"
+	release_tag="${2:-}"
+	if [ -z "$release_tag" ]; then
+		for ((n = 1; ; n++)); do
+			page="$(github_api "repos/$repo/releases?per_page=100&page=$n")" ||
+				{ echo "cannot list the releases of $repo (for the newest $c release)" >&2; return 1; }
+			# An empty page: gh prints it compact, the API with line breaks.
+			[[ ! $page =~ ^\[[[:space:]]*\]$ ]] || break
+			list+="$page"$'\n'
+		done
+		release_tag="$(python3 -I "$root/tools/release-index.py" newest "$c" <<< "$list")" || return 1
+	fi
+	# Retried: a release just published may not be served yet.
+	release_index="$(curl -fsSL --retry 5 --retry-all-errors "$releases_url/$release_tag/$c.json")" ||
+		{ echo "no $c.json in the release $release_tag" >&2; return 1; }
+	python3 -I "$root/tools/release-index.py" check "$c" "$release_tag" <<< "$release_index"
+}
+
+# release_sum FILE: the sha256 that use_release's index gives FILE.
+release_sum() { python3 -I "$root/tools/release-index.py" sum "$1" <<< "$release_index"; }
+
+# release_file FILE: FILE of use_release's release into
+# vendor/downloads/<tag>/, checked against its index.
+release_file() {
+	local sum
+	sum="$(release_sum "$1")" || return 1
+	fetch_verified "$releases_url/$release_tag/$1" "$vendor/downloads/$release_tag/$1" "$sum"
 }
 
 # Zig: the version the build needs, and the release fetched into

@@ -43,7 +43,8 @@ import { createSoundRing } from "./sound-ring.ts";
 import { createSoundInRing } from "./sound-in-ring.ts";
 import { ConsoleOutput, errorText } from "./output.ts";
 import { SHARED_SNAPSHOT_BYTES, SnapshotCommitError, newSnapshotMemory, receivedSnapshot, restoreSnapshotMemory, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
-import type { FromWorker, ToWorker, WorkerBootSpec, WorkerEndpoint, WorkerExit, WorkerSource } from "./worker-protocol.ts";
+import { exportParts, type DiskExport } from "./disk-export.ts";
+import type { DiskOp, FromWorker, ToWorker, WorkerBootSpec, WorkerEndpoint, WorkerExit, WorkerSource } from "./worker-protocol.ts";
 
 /** How long stop() waits for the worker to confirm (it first lets saves in flight commit, up to 10 s) before it ends the worker anyway. */
 const STOP_GRACE_MS = 12000;
@@ -1139,7 +1140,7 @@ export class WorkerKernel extends GxHandle implements KernelHandle {
 		return this.#skipped;
 	}
 
-	#diskOp(index: number, op: "detach" | "export"): Promise<unknown> {
+	#diskOp(index: number, op: DiskOp): Promise<unknown> {
 		if (this.#result) return Promise.reject(new Error(`the kernel has exited (${this.#result.reason})`));
 		const id = this.#nextSync++;
 		return new Promise((resolve, reject) => {
@@ -1159,9 +1160,34 @@ export class WorkerKernel extends GxHandle implements KernelHandle {
 		await this.#diskOp(index, "detach");
 	}
 
-	/** Disk `index`'s current content as a kwsparse image in parts (CowDisk or OpfsDisk exportParts(); gzipBlob() compresses them). */
-	exportDisk(index: number): Promise<{ size: number; blocks: number; parts: BlobPart[] }> {
-		return this.#diskOp(index, "export") as Promise<{ size: number; blocks: number; parts: BlobPart[] }>;
+	/**
+	 * Read disk `index`'s content, as it is now, as a kwsparse image piece by
+	 * piece (CowDisk or OpfsDisk openExport() in the worker): the worker
+	 * reads the disk only as fast as read() is called. Rejects if the kernel
+	 * has exited; one export of a disk at a time.
+	 */
+	async openDiskExport(index: number): Promise<DiskExport> {
+		const info = await this.#diskOp(index, "export") as { size: number; blocks: number };
+		let ended = false;
+		return {
+			...info,
+			read: async () => {
+				if (ended) return undefined;
+				const chunk = await this.#diskOp(index, "export-read") as Uint8Array<ArrayBuffer> | undefined;
+				if (!chunk) ended = true;
+				return chunk;
+			},
+			cancel: () => {
+				if (ended) return;
+				ended = true;
+				this.#diskOp(index, "export-cancel").catch(() => {}); // failed or exited: nothing to stop
+			},
+		};
+	}
+
+	/** openDiskExport(), read to its end: the image in parts (gzipBlob() compresses them), all of it held at once. */
+	async exportDisk(index: number): Promise<{ size: number; blocks: number; parts: BlobPart[] }> {
+		return exportParts(await this.openDiskExport(index));
 	}
 
 	/** With the profile option: the samples so far (a round trip), or after the exit the worker's last report. */

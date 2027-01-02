@@ -120,7 +120,8 @@ fn map_expr(e: &Expression, f: &mut dyn FnMut(H) -> Option<H>) -> Option<Express
 		Expression::Select { condition, accept, reject } => Expression::Select { condition: f(*condition)?, accept: f(*accept)?, reject: f(*reject)? },
 		Expression::Relational { fun, argument } => Expression::Relational { fun: *fun, argument: f(*argument)? },
 		Expression::Math { fun, arg, arg1, arg2, arg3 } => Expression::Math { fun: *fun, arg: f(*arg)?, arg1: o(arg1, f)?, arg2: o(arg2, f)?, arg3: o(arg3, f)? },
-		Expression::As { expr, kind, convert } => Expression::As { expr: f(*expr)?, kind: *kind, convert: *convert },
+		Expression::As { expr, target } => Expression::As { expr: f(*expr)?, target: *target },
+		Expression::Bitcast { expr, ty } => Expression::Bitcast { expr: f(*expr)?, ty: *ty },
 		Expression::ArrayLength(x) => Expression::ArrayLength(f(*x)?),
 		_ => return None,
 	})
@@ -675,7 +676,8 @@ impl<'a> Uniformity<'a> {
 			| Expression::Select { .. }
 			| Expression::Relational { .. }
 			| Expression::Math { .. }
-			| Expression::As { .. } => expr_operands(&self.f.expressions[h]).is_some_and(|ops| ops.iter().all(|&o| self.value_d(o, d + 1))),
+			| Expression::As { .. }
+			| Expression::Bitcast { .. } => expr_operands(&self.f.expressions[h]).is_some_and(|ops| ops.iter().all(|&o| self.value_d(o, d + 1))),
 			_ => false,
 		}
 	}

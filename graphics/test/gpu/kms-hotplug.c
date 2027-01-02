@@ -10,7 +10,7 @@
  * It listens for uevents (NETLINK_KOBJECT_UEVENT, the kernel's group),
  * takes the first connected connector's preferred mode (virtio_gpu's EDID
  * mode, the host's display size), puts a dumb buffer with glimmer's test
- * pattern (guest/src/glimmer.c test_pixel(), as kms-dumb.c) on the CRTC
+ * pattern (distros/src/glimmer.c test_pixel(), as kms-dumb.c) on the CRTC
  * and prints "kms-hotplug: ready WxH". Then, for each letter of STEPS, it
  * waits for a drm uevent with HOTPLUG=1 (what virtio_gpu sends after the
  * host's display event), probes the connector again (GETCONNECTOR with no

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# /etc/profile.d/kw-gl.sh (the kw layer, every distro): with guest GL on
+# /etc/profile.d/kw-gl.sh (every distro image): with guest GL on
 # (kw.gl=1 on the kernel command line, which the page adds with its GL
 # option; graphics/.agents/gl.md), Mesa renders through the host's WebGL2. With a
 # DRM render node (the host's virtio-gpu device, createKernel({ gpu })),

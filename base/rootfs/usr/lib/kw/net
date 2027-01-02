@@ -1,0 +1,51 @@
+#!/run/kw-lower/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+# /usr/lib/kw/net (the kw layer): the network, with the base's busybox: lo,
+# and eth0 by DHCP when the host provides kwnet (js/core/net.ts); the lease
+# is applied by /usr/lib/kw/udhcpc.
+# "net background" (Debian's kw-init) brings the links up and leaves DHCP to
+# a job that holds /run/kw-net.lock until it ends, so the boot goes on
+# meanwhile; that job's failure goes to /run/kw-net.msg, not to the console,
+# where the prompt may be by then.
+# "net later" (the base shell's sysinit) leaves DHCP to the first "net wait"
+# instead (/run/kw-net.todo), which inittab runs beside the console's shell.
+# A job would end as a child of busybox init, which sleeps 1 s after each
+# child that ends and hears no poweroff meanwhile.
+# "net wait" returns once DHCP has ended (at once without any), and with its
+# failure prints the message and exits 1.
+
+PATH=/run/kw-lower/bin
+lock=/run/kw-net.lock msg=/run/kw-net.msg todo=/run/kw-net.todo
+dhcp() { udhcpc -i eth0 -s /usr/lib/kw/udhcpc -q -n -t 3 -T 1 >/dev/null 2>&1; }
+fail="kw-net: no DHCP lease on eth0"
+if [ "$1" = wait ]; then
+	if [ -e $todo ]; then
+		exec 9> $lock
+		flock 9
+		# Another "net wait" may have done it. Kept until DHCP has ended: this one may be killed.
+		[ ! -e $todo ] || { dhcp || echo "$fail" > $msg; rm -f $todo; } < /dev/null
+		exec 9>&-
+	elif [ -e $lock ]; then
+		flock -s $lock true
+	fi
+	[ -s $msg ] || exit 0
+	cat $msg >&2
+	exit 1
+fi
+ip link set lo up
+[ -e /sys/class/net/eth0 ] || exit 0
+ip link set eth0 up
+if [ "$1" = later ]; then
+	: > $todo
+	exit 0
+fi
+if [ "$1" = background ]; then
+	# Locked before this returns; the job inherits the lock with fd 9.
+	exec 9> $lock
+	flock 9
+	{ dhcp || echo "$fail" > $msg; } < /dev/null > /dev/null 2>&1 &
+	exit 0
+fi
+dhcp || echo "$fail"
+exit 0

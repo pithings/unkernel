@@ -41,7 +41,7 @@ fn main() {
 	for f in &files {
 		let src = std::fs::read_to_string(f).unwrap_or_default();
 		if src.contains("enable subgroups;") {
-			// naga 30's WGSL front end refuses the extension; kwvk offers
+			// naga 31's WGSL front end refuses the extension; kwvk offers
 			// no subgroup operations, so no app picks such a variant.
 			skipped += 1;
 			continue;

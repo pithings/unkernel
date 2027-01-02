@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // A directory tree in the guest made of parts of big .tar.gz files that
-// others publish, by a recipe (guest/wine/upstream.py writes it and says how;
+// others publish, by a recipe (web/wine/upstream.py writes it and says how;
 // apps/wine.ts uses it for Wine), so that nothing has to be hosted for it and
 // only what is needed is downloaded.
 //

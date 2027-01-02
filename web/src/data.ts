@@ -8,7 +8,7 @@
 // reset, and the jobs on the OPFS disk that need a worker of their own
 // (runDataJob(): data-worker.ts). boot.ts calls attachDataDisk() inline and
 // wires the rest to KW.*.
-import { DATA_DISK_NAME, dataDiskInfo, gzipBlob, importDataDisk, openDataDisk, resetDataDisk, type CowDisk, type DataDiskBackend, type DataDiskInfo } from "./sdk.ts";
+import { DATA_DISK_NAME, dataDiskInfo, exportStream, gzipBlob, importDataDisk, openDataDisk, resetDataDisk, type CowDisk, type DataDiskBackend, type DataDiskInfo, type DiskExport } from "./sdk.ts";
 import type { DataJob, DataJobMessage } from "./data-worker.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -195,15 +195,13 @@ export function runDataJob<T>(job: DataJob, { onProgress, log }: { onProgress?: 
 /** Remove the OPFS data disk (its directory; DiskInUseError while a worker has it open). */
 export const resetOpfsDataDisk = (): Promise<void> => resetDataDisk({ backend: "opfs" });
 
-/** Download the disk's current content as a .kwsparse.gz file. */
-export async function exportDataDisk(disk: CowDisk): Promise<{ name: string; blocks: number; bytes: number }> {
-	const { parts, blocks } = await disk.exportParts();
-	return downloadKwsparse(parts, blocks);
-}
-
-/** Download kwsparse parts (CowDisk.exportParts(), here or from the kernel worker) as a .kwsparse.gz file. */
-export async function downloadKwsparse(parts: BlobPart[], blocks: number): Promise<{ name: string; blocks: number; bytes: number }> {
-	const blob = await gzipBlob(parts);
+/**
+ * Download a disk's content (CowDisk.openExport(), or the kernel worker's
+ * openDiskExport()) as a .kwsparse.gz file. The disk is read as fast as it
+ * is compressed; only the compressed file is held, as a Blob.
+ */
+export async function downloadExport(e: DiskExport): Promise<{ name: string; blocks: number; bytes: number }> {
+	const blob = await gzipBlob(exportStream(e));
 	const name = `kwdata-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.kwsparse.gz`;
 	const a = document.createElement("a");
 	a.href = URL.createObjectURL(blob);
@@ -212,7 +210,7 @@ export async function downloadKwsparse(parts: BlobPart[], blocks: number): Promi
 	a.click();
 	a.remove();
 	setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-	return { name, blocks, bytes: blob.size };
+	return { name, blocks: e.blocks, bytes: blob.size };
 }
 
 /** Stop a running disk's saves (and wait for one in flight) before its store is replaced. */

@@ -22,7 +22,7 @@ import { fetchOver } from "./http.ts";
 import { CommandTable, parseCommands, type CommandsOption, type HostCommand } from "./commands.ts";
 import { MountTable, parseMounts, snapshotMountMismatch, type FsSource, type Mount, type MountOptions, type MountsOption } from "./mounts.ts";
 import { GxHandle, type Gx, type GxAssets, type GxDeviceStats, type GxHosts, type GxOptions } from "./gx.ts";
-import { Kernel, bundledBoot, moduleIsMemory64, type ExitResult, type KernelStats, type MemoryStage, type NetDevice } from "./kernel.ts";
+import { CODE_CACHE_MIB, Kernel, bundledBoot, moduleIsMemory64, type ExitResult, type KernelStats, type MemoryStage, type NetDevice } from "./kernel.ts";
 import { BootError, kernelFetchOf, loadBytes, loadKernelModule, type BytesSource, type DownloadProgress, type FetchInit, type KernelSource } from "./load.ts";
 import { NetStack, type NetBackend, type NetStats, type NetTunnel } from "./net.ts";
 import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
@@ -208,7 +208,7 @@ export interface CreateKernelOptions extends GxOptions {
 	 */
 	codeCacheMiB?: number;
 	/**
-	 * CPUs to give an SMP kernel (a kernel built with CONFIG_SMP; kernel.md,
+	 * CPUs to give an SMP kernel (a kernel built with CONFIG_SMP; kernel/.agents/kernel.md,
 	 * SMP): each runs in its own thread on a shared memory, so it needs a
 	 * platform that starts CPU threads (Platform.spawnCpu: Node, and browsers
 	 * where the kernel runs in a worker of a cross-origin isolated page, as
@@ -696,9 +696,6 @@ function swapArgs(opts: Pick<CreateKernelOptions, "zram" | "zswap">): string {
 	if (zram && zswap) throw new BootError("boot", "zram and zswap: choose one (zswap would compress what zram compresses again)");
 	return zram ? ` kw.zram=${zram}` : zswap ? ` zswap.enabled=1 kw.swapfile=${zswap}` : "";
 }
-
-/** The sizes `kw.cache=` takes (the kernel's KW_CPU_SIZE and KW_CPU_SIZE_MAX, in MiB). */
-const CODE_CACHE_MIB = { min: 9, max: 24 };
 
 /** The command line's argument for CreateKernelOptions.codeCacheMiB, or "" for the kernel's default. */
 function codeCacheArg(mib: number | undefined): string {

@@ -3,31 +3,32 @@
 unkernel runs Linux 7.4, compiled to a single wasm module (`arch/wasm` with an
 MMU), in Node 24 or a browser with JSPI. User space is unmodified aarch64
 Linux ELF (ARMv8.0-A with FP, AdvSIMD and the crypto, CRC32, LSE, JSCVT,
-dot product, RCpc and FlagM extensions; a64/isa.md), run by kwemu, a software CPU in Zig
-linked into the kernel: the AArch64 front end (src/a64: a reference interpreter, a
+dot product, RCpc and FlagM extensions; kwemu/.agents/a64/isa.md), run by kwemu (`kwemu/`), a software CPU in Zig
+linked into the kernel: the AArch64 front end (kwemu/a64: a reference interpreter, a
 decoded-op tier and a wasm JIT) on an ISA-neutral MMU, block cache and JIT
-core (src/emu). The same kernel also runs x86-64 ELF programs as their own
-tasks, on kwemu's x86 front end (src/x64; x64.md). Its contract with the
-kernel is `include/kw_emu.h` (ABI 11).
+core (kwemu/emu). The same kernel also runs x86-64 ELF programs as their own
+tasks, on kwemu's x86 front end (kwemu/x64; kwemu/.agents/x64.md). Its contract with the
+kernel is `kwemu/include/kw_emu.h` (ABI 11).
 The kernel bundle (`unkernel.wasm`) carries a small base initramfs that
 boots a distro image (Alpine or Debian, read-only erofs, attached as a disk)
 under an overlay root, or the base shell without one. README.md is the overview,
-kernel/README.md maps the kernel directory and its build steps, and
-guest/README.md the guest side (base initramfs, distro images, guest
-programs). Guest graphics (GL, Vulkan, VA-API, virtio-gpu) is in `graphics/`:
+kernel/README.md maps the kernel directory and its build steps,
+base/README.md what the bundle carries (base initramfs, guest programs) and
+distros/README.md the distro images. Guest graphics (GL, Vulkan, VA-API, virtio-gpu) is in `graphics/`:
 `virgl/`, `kwvk/` and `kwva/` per API, `js/` the host side in the SDK, `guest/` what
-the base carries of it, `test/`, and `artifacts.ts`, the files its builds give
+the base and the images carry of it, `test/`, and `artifacts.ts`, the files its builds give
 the package and the page. `tools/` has the build scripts' shared helpers.
 
-`.agents/` has one file per area (the graphics layer's are in
-`graphics/.agents/`, where paths are relative to `graphics/`;
-graphics/AGENTS.md). Read the one for the area you change:
+`.agents/` has one file per area (the kernel's are in `kernel/.agents/`,
+kwemu's in `kwemu/.agents/` and the graphics layer's in `graphics/.agents/`,
+where paths are relative to `kernel/`, `kwemu/` and `graphics/`;
+kernel/AGENTS.md, kwemu/AGENTS.md, graphics/AGENTS.md). Read the one for the area you change:
 
 | File | Covers |
 | --- | --- |
-| [.agents/kernel.md](.agents/kernel.md) | kernel tree and patch workflow, `kw_emu.h` contract, memory model, JSPI, host imports, IRQs, arm64 user ABI, the two builds and two kernels; `.agents/kernel/` holds SMP, parking and snapshots, devices, config, kernel tests, guest images |
-| [.agents/a64.md](.agents/a64.md) | the AArch64 CPU (src/a64): layout, group-file conventions, adding instructions, tests; `.agents/a64/` holds instruction semantics and the coverage tool (`isa.md`), the decoded-op tier (`tier.md`), the JIT (`jit.md`), numbers, rejected designs and levers (`performance.md`) |
-| [.agents/kwemu.md](.agents/kwemu.md) | the ISA-neutral core: MMU and TLBs, block cache, JIT core (regions, invariants, SMP, compile window, host contract), softfloat, measuring, rejected designs |
+| [kernel/.agents/kernel.md](kernel/.agents/kernel.md) | kernel tree and patch workflow, `kw_emu.h` contract, memory model, JSPI, host imports, IRQs, arm64 user ABI, the two builds and two kernels; `kernel/.agents/kernel/` holds SMP, parking and snapshots, devices, config, kernel tests, guest images |
+| [kwemu/.agents/a64.md](kwemu/.agents/a64.md) | the AArch64 CPU (`kwemu/a64`): layout, group-file conventions, adding instructions, tests; `kwemu/.agents/a64/` holds instruction semantics and the coverage tool (`isa.md`), the decoded-op tier (`tier.md`), the JIT (`jit.md`), numbers, rejected designs and levers (`performance.md`) |
+| [kwemu/.agents/kwemu.md](kwemu/.agents/kwemu.md) | the ISA-neutral core: MMU and TLBs, block cache, JIT core (regions, invariants, SMP, compile window, host contract), softfloat, measuring, rejected designs |
 | [.agents/js.md](.agents/js.md) | the SDK (`js/`): rules, build checks, disks, network stack and Wisp |
 | [.agents/web.md](.agents/web.md) | the browser page, releasing its kernel, engine quirks |
 | [.agents/data-disk.md](.agents/data-disk.md) | the persistent data disk, overlay root, safe mode, image updates |
@@ -36,18 +37,18 @@ graphics/AGENTS.md). Read the one for the area you change:
 | [graphics/.agents/gl.md](graphics/.agents/gl.md) | guest GL through virgl on WebGL2 (`graphics/virgl`; branch `webgl`): plan, measurements, headless tests |
 | [graphics/.agents/vk.md](graphics/.agents/vk.md) | guest Vulkan on WebGPU (kwvk, `graphics/kwvk`): the ICD, the host renderer, the SPIR-V translator, the relay and headless tests |
 | [graphics/.agents/va.md](graphics/.agents/va.md) | guest VA-API on WebCodecs (kwva, `graphics/kwva`): the libva driver, the host decoder and its codecs (VP9, H.264, AV1, HEVC), decoders other than the modelled one, zero-copy output (dmabuf export into virtio-gpu resources), the relay and headless tests |
-| [.agents/x64.md](.agents/x64.md) | x86-64 and i386 guest binaries: the native x86 front end (src/x64) and the kernel's x86-64 and i386 tasks, the images' x86 libraries on first use, what runs, measurements, references |
+| [kwemu/.agents/x64.md](kwemu/.agents/x64.md) | x86-64 and i386 guest binaries: the native x86 front end (`kwemu/x64`) and the kernel's x86-64 and i386 tasks, the images' x86 libraries on first use, what runs, measurements, references |
 | [.agents/wine.md](.agents/wine.md) | Wine and Proton in the Debian guest: flavours and setup, Direct3D through wined3d, DXVK and vkd3d, headless tests, what works per flavour, the numbered gaps |
 | [.agents/status.md](.agents/status.md) | roadmap and open issues; read only for planning, or when asked |
 
 ## Building and testing
 
 ```sh
-./setup.sh                  # check prerequisites, then zig build + kernel/build.sh all
-zig build test              # A64 unit tests and guests against qemu-aarch64
-zig build test-x64          # x86 unit tests and guests against this x86 machine's CPU
-kernel/build.sh kernel      # the UP kernel, refreshes the bundle (smp: the SMP kernel)
-node js/cli.ts              # boot Alpine (vendor/build/distro) on the bundle; --help lists options
+./setup.sh                        # check prerequisites, then zig build in kwemu/ + kernel/build.sh all
+(cd kwemu && zig build test)      # A64 unit tests and guests against qemu-aarch64
+(cd kwemu && zig build test-x64)  # x86 unit tests and guests against this x86 machine's CPU
+kernel/build.sh kernel            # the UP kernel, refreshes the bundle (smp: the SMP kernel)
+node js/cli.ts                    # boot Alpine (vendor/build/distro) on the bundle; --help lists options
 ```
 
 Run the quick check for what you changed (testing.md, Quick checks); the
@@ -63,7 +64,7 @@ outputs; `kernel/patches/` is the only durable record of those branches.
 These cut across areas; each area file lists its own invariants.
 
 - Bump `KW_ABI_VERSION` on any layout or semantic change to
-  `include/kw_emu.h` (kernel.md).
+  `kwemu/include/kw_emu.h` (kernel/.agents/kernel.md).
 - `kw_defconfig` is maintained by hand and Kconfig drops options silently:
   check `$KOUT/.config` after changing it.
 - Never use `switch_root` in the guest's init: it empties rootfs, the
@@ -77,22 +78,22 @@ These cut across areas; each area file lists its own invariants.
 
 - **Kernel**: commit on `kw-arm64-user` in `vendor/src/linux-wasm-kernel`
   (a fixup of the patch it changes), then `kernel/build.sh patches`
-  (kernel.md).
+  (kernel/.agents/kernel.md).
 - **wasm-ld**: commit in `vendor/src/llvm22`, run `kernel/build.sh
   toolchain`, and re-export (toolchain.md).
 - **Guest image**: `kernel/build.sh base` (the base initramfs and the
-  bundle) or `kernel/build.sh distro [NAME]` (the images and
-  `distros.json`); guest/README.md. The base also takes in `graphics/guest`.
+  bundle; base/README.md) or `kernel/build.sh distro [NAME]` (the images and
+  `distros.json`; distros/README.md). The base also takes in `graphics/guest`.
 - **Page**: kernel and guest changes reach the deployed page with the next
-  release (`.github/workflows/release.yml`, which the maintainer runs
-  by hand; web.md).
+  base, distros or graphics release (`.github/workflows/release.yml`, which
+  the maintainer runs by hand) and a page build after it (web.md).
 
 ## Conventions
 
 - When asked to commit, commit on `main` rather than a new branch, unless
   told otherwise.
 - Commit messages are imperative sentences, optionally prefixed with an
-  area (`web: `); kernel patches use kernel style (kernel.md). No
+  area (`web: `); kernel patches use kernel style (kernel/.agents/kernel.md). No
   `Signed-off-by` lines.
 - New files get an SPDX header and a copyright line: GPL-2.0-or-later,
   except MIT for JavaScript (`js/`, `graphics/js/`, `web/`, SDK tests) and

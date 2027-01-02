@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# clang, lld and the LLVM tools 22 from apt.llvm.org (first on PATH for the
+# steps after it), and other packages from Ubuntu in the same go. For
+# ubuntu-24.04 runners.
+name: Set up clang 22
+description: Install clang 22 and host tools
+inputs:
+  packages:
+    description: More apt packages to install, separated by spaces
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install clang 22 and host tools
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        sudo install -d -m 0755 /etc/apt/keyrings
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
+        echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" |
+          sudo tee /etc/apt/sources.list.d/llvm-22.list >/dev/null
+        sudo apt-get update -q
+        # shellcheck disable=SC2086 # several packages
+        sudo apt-get install -y -q --no-install-recommends clang-22 lld-22 llvm-22 $PACKAGES
+        echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"

@@ -141,7 +141,7 @@
 //                                      without the renderer (glBlocker()).
 //   ?vk=0 | ?vk=1                      guest Vulkan (Debian only; default on where the page's
 //                                      thread has WebGPU, navigator.gpu): the guest's Vulkan
-//                                      loader finds the base's ICD (libvulkan_kw.so), which
+//                                      loader finds the image's ICD (libvulkan_kw.so), which
 //                                      talks over vsock port 1018 to a renderer on this
 //                                      browser's WebGPU (the SDK's createKernel({ vk }),
 //                                      graphics/.agents/vk.md). Nothing of it (the renderer's modules,
@@ -210,9 +210,8 @@
 //                                      suspended on N CPUs resumes on N (a load that boots
 //                                      another count offers to reload on N: CPUS_ONCE_KEY).
 //                                      Default in worker mode: the suggested count (half the
-//                                      threads, at most SUGGESTED_CPUS: 4 on desktops, 2 in
-//                                      Firefox and on phones; one on fewer than 4 threads),
-//                                      else one.
+//                                      threads, at most SUGGESTED_CPUS: 4 on desktops, 2 on
+//                                      phones; one on fewer than 4 threads), else one.
 //                                      ?cpus=1: one CPU, the UP kernel.
 //   ?autosuspend=now|<s>|0             save the machine and pause it by itself once the tab has been
 //                                      hidden that long (now: at once; seconds; 0: never); it goes
@@ -257,7 +256,7 @@ export const DEFAULT_ROUTES: Readonly<Record<string, string>> = Object.freeze({
 	// (llama.cpp's and Ollama's) and /ollama/v2/library/NAME/{manifests/TAG,blobs/sha256:HEX}
 	// (Ollama's registry), which the llama.cpp and Ollama apps' scripts ask first (apps/agents), and
 	// /claude, /nodejs, /opencode, /astral and /github/astral-sh/uv, which the install shim asks
-	// first where the name resolves to a routed address (guest/base/rootfs/usr/lib/kw/shim).
+	// first where the name resolves to a routed address (base/rootfs/usr/lib/kw/shim).
 	// And /ppa/OWNER/PPA/ubuntu and /ports/ubuntu-ports (Launchpad's and ports.ubuntu.com's dists
 	// and pool, arm64 and all), which VLC's script asks first likewise (apps/media/vlc.ts).
 	"mirror.unkernel.dev": "https://mirror.unkernel.dev",
@@ -647,13 +646,19 @@ export function smpBlocker(): string | null {
  * Chrome): 4 CPUs ran 4-wide work 2.5x and 8-wide 3.5x as fast as one; 8
  * CPUs only gained on 8-wide work (4-5x), 14 no more, for 3-7% on
  * single-threaded work, 40 ms more boot per CPU past 4 and 9 MiB each.
- * Firefox is not measured yet: two. Desktop Safari 27.2 (same machine,
- * 2026-11-23, /smp-probe.html): 3.3-3.5x on 4 CPUs and 5.2-5.8x on 8,
- * against Chrome's 3.4-3.6x and 5.4-6.9x. Phones: two (an iPhone 15 Pro,
- * two fast cores, 4 threads reported: 1.3-1.6x on 2 CPUs, 1.8-2.0x on 4,
- * which would leave the browser no thread of its own).
+ * Desktop Safari 27.2 (same machine, 2026-11-23, /smp-probe.html):
+ * 3.3-3.5x on 4 CPUs and 5.2-5.8x on 8, against Chrome's 3.4-3.6x and
+ * 5.4-6.9x. Firefox 162 (2026-12-27, /smp-probe.html, Linux, a Core Ultra
+ * 9 285K limited to its 8 performance cores): 3.2-3.8x on 4 CPUs and
+ * 4.6-6.6x on 8, against Chromium 161's 3.1-3.5x and 3.9-6.5x there, and
+ * a boot of 0.29 s on one CPU and 0.38 s on 8 (Chromium 0.23 and 0.37 s);
+ * /profile.html there: 4 CPUs ran the parallel work 1.7x as fast as 2, at
+ * 8% more time for single-threaded work (Chromium 1.8x and 19%).
+ * Phones: two (an iPhone 15 Pro, two fast cores, 4 threads reported:
+ * 1.3-1.6x on 2 CPUs, 1.8-2.0x on 4, which would leave the browser no
+ * thread of its own).
  */
-export const SUGGESTED_CPUS = { desktop: 4, firefox: 2, mobile: 2 };
+export const SUGGESTED_CPUS = { desktop: 4, mobile: 2 };
 
 /** JavaScriptCore: Safari, and every browser on iOS (CriOS and FxiOS are WebKit too, without "Chrome/"). */
 export function webkitEngine(ua = navigator.userAgent): boolean {
@@ -729,7 +734,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	// deschedules stalls the others when they wait for it (.agents/status.md, SMP).
 	const hc = navigator.hardwareConcurrency || 1;
 	const cpuMax = Math.max(1, Math.min(MAX_CPUS, hc));
-	const cap = mobile ? SUGGESTED_CPUS.mobile : /Firefox\//.test(navigator.userAgent) ? SUGGESTED_CPUS.firefox : SUGGESTED_CPUS.desktop;
+	const cap = mobile ? SUGGESTED_CPUS.mobile : SUGGESTED_CPUS.desktop;
 	const half = Math.min(cap, Math.floor(hc / 2));
 	const cpuSuggested = half >= 2 ? Math.min(half, cpuMax) : 0;
 	const smpBlocked = smpBlocker();

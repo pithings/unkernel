@@ -256,8 +256,7 @@ int main(int argc, char **argv)
 		fprintf(stderr, "va-decode: %s\n", dlerror());
 		return 2;
 	}
-	char name[64];
-	snprintf(name, sizeof name, "__vaDriverInit_%d_%d", VA_MAJOR_VERSION, VA_MINOR_VERSION);
+	const char *name = "__vaDriverInit_1_22"; /* the guest's libva, not the headers' version */
 	VAStatus (*init)(VADriverContextP) = (VAStatus(*)(VADriverContextP))dlsym(so, name);
 	if (!init) {
 		fprintf(stderr, "va-decode: %s has no %s\n", drvpath, name);

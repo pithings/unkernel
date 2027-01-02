@@ -21,7 +21,7 @@ with DXVK 1.10.3, 2.7.1 and 3.2.1 (`dxvk-1` to `dxvk-3`) and vkd3d-proton 3.2.
 
 ```sh
 kernel/build.sh kernel && kernel/build.sh base && kernel/build.sh distro debian
-graphics/kwvk/icd/build.sh x86_64 && graphics/kwvk/icd/build.sh i386  # also done by kernel/build.sh base
+graphics/kwvk/icd/build.sh x86_64 && graphics/kwvk/icd/build.sh i386  # also done by kernel/build.sh distro
 graphics/virgl/wasm/build.sh      # needs meson, ninja and python3-pyyaml
 test/wine/pe/build.sh             # the probes, vendor/build/wine/pe/
 test/wine/opt-disk.sh             # wine-opt.ext4, label kwwine: the Wines and DXVKs
@@ -76,6 +76,19 @@ the disk labelled `kwwine`, or downloads the pins. Then:
     `exit.exe` tests it: it hung every time (32-bit too), and with the repair
     0 of 48 runs did, `ddraw_test` among them.
 
+## Running a .exe
+
+The Debian image registers `MZ` files with binfmt_misc (`kw-init`), so an
+executable `./program.exe` runs with Wine. The handler, `/usr/lib/kw/exe/run`
+(`distros/debian/rootfs`), reads the machine from the PE header and takes
+`KW_WINE=FLAVOUR`, else the page's `proton-arm64` (it mounts its tree when no
+app has yet), else an installed flavour that runs the machine, else installs
+one: `wow64` for x86-64 and i386, `debian-arm64` for arm64. It installs with
+`setup.sh` (`KW_WINE_LEAN=1`: no test tools or DXVK), which the image's build
+copies beside it with `pins.sh` and `kw-wine-env`; a change to them reaches
+the handler with the next image. Cosmopolitan's APE files start with `MZ`
+too and are run by `sh`. Alpine has no handler.
+
 ## Tests
 
 ```sh
@@ -101,7 +114,7 @@ same run: give a plain `d3d11` before the `@` ones, and one layer per run. Logs 
 ## On the page
 
 The launcher's Windows folder (web.md) runs `proton-arm64` in the default
-Debian guest, from a tree that `guest/wine/recipe.sh` defines: GE-Proton11-20
+Debian guest, from a tree that `web/wine/recipe.sh` defines: GE-Proton11-20
 without its x86-64 half (its arm64 DLLs are ARM64X, x86-64 programs load
 them), Gecko, Mono, media and DLLs that nothing kept imports, with DXVK
 1.10.3 and a prefix ready made, against 683 MB for the GE-Proton archive and
@@ -113,7 +126,7 @@ and is copied to `~/.kw-wine/proton-arm64` (6.6 MB, 0.3 s).
   theirs is hosted: by `web/src/apps/wine/recipe.json` the page fetches 196
   byte ranges (133.3 of 691.6 MB) of the archives through the release mirror,
   takes the files out, puts in the FEX fixes of `pins.sh`, and checks every
-  file (`web/src/picked.ts`, web.md). `guest/wine/recipe.sh` makes the recipe
+  file (`web/src/picked.ts`, web.md). `web/wine/recipe.sh` makes the recipe
   and `id.ts`, a lock file for the pins, so both are in git (it needs the 692
   MB of archives): run it after a change to a pin, a fix, `DROP`, `kw-wine`,
   `kw-wine-env` or `kw-dxvk`, or the page keeps the old ones
@@ -121,7 +134,7 @@ and is copied to `~/.kw-wine/proton-arm64` (6.6 MB, 0.3 s).
 - **Our programs** (the sanity programs and cubes for three architectures,
   Dear ImGui's Direct3D 11 example for x86-64) are not in git, a release or
   the recipe: the page's build makes them from source with
-  `guest/wine/programs.sh` (1.4 MB; when, where and what it needs: web.md,
+  `web/wine/programs.sh` (1.4 MB; when, where and what it needs: web.md,
   The page's kernel and distro images) and serves them itself, and the page
   unpacks them into the tree as `/opt/wine/apps`. A page without them has
   Wine and Doom, and the eight other apps are dimmed. The programs come out
@@ -143,7 +156,7 @@ downloads while it unpacks, so on a slower line the download is what counts
 keeps the ranges (128 MiB more of its storage).
 
 ```sh
-graphics/kwvk/build.sh && kernel/build.sh base # the page's Vulkan drivers
+graphics/kwvk/build.sh naga && kernel/build.sh distro debian # the page's translator and Vulkan drivers
 node test/wine/page-check.mjs --gpu --port N --shots DIR   # the real page, every tile
 node test/wine/page-check.mjs --gpu --defaults             # with the CPUs and memory a visitor gets
 node test/wine/page-check.mjs --gpu --defaults --interrupt --again   # and a cancelled install, a second start
@@ -167,9 +180,9 @@ pnpm build:web && node test/wine/page-check.mjs --built --gpu --defaults       #
   then fails on DXVK's dxgi (`D3D12CreateDevice`: 0x80004002).
 - In shells, source `kw-wine-env` from bash: dash gives a sourced file no
   arguments.
-- The page takes its Vulkan driver from the base initramfs, `run-set.mjs` and
+- The page takes its Vulkan driver from the Debian image, `run-set.mjs` and
   `browser-check.mjs` from `vendor/build/vk`: after a change to `graphics/kwvk/icd`
-  rebuild the base, or DXVK on the page has the old one's limits (`Requested
+  rebuild the image, or DXVK on the page has the old one's limits (`Requested
   feature level not supported`, 0x80070057, a black window).
 
 `page-check.mjs` clicks each app of the folder, compares the window's pixels
@@ -339,7 +352,7 @@ above 4 GiB it refuses with `VK_ERROR_OUT_OF_HOST_MEMORY`.
    (ERROR_NOACCESS). A JIT region could then mix 32-bit and 64-bit code,
    which truncated RIP and crashed wineserver on `amd64`; the new WoW64 runs
    both modes in one process, so this was probably the same bug (inferred).
-   With it fixed (kwemu.md, ISA identity), 52 of 52 fresh `wow64` prefixes
+   With it fixed (kwemu/.agents/kwemu.md, ISA identity), 52 of 52 fresh `wow64` prefixes
    worked on 2026-12-30.
 4. **D3D features wined3d cannot get from WebGL2.** `probe9.exe` and
    `probe11.exe` (`test/wine/apps`) on `proton-arm64`, real GPU, 2026-12-30:
@@ -462,7 +475,7 @@ first run, not recorded for the others):
   way on `gl` and `vk`.
 - wined3d beats DXVK for Doom's Direct3D 9 on the page, so the tile keeps it.
 - FEX moves x86's carry through NZCV. `MSR NZCV` in the JIT and FEAT_FlagM
-  (a64/performance.md) took Doom on DXVK under Xvfb, one CPU, from 25 to
+  (kwemu/.agents/a64/performance.md) took Doom on DXVK under Xvfb, one CPU, from 25 to
   41 frames/s with sound (medians of 5, load average 5 to 10) and from 67.5 to 75
   without (medians of 6, load average 7 to 23). On four CPUs they made no
   difference that shows (63 to 68 before, 64 to 69 after; the page 186 to 197
@@ -484,7 +497,7 @@ counters.
 Not done, with what is known:
 
 - **A TLB per address space.** Each switch of address space flushes the TLB
-  (kwemu.md). Doom on `gl` under Xvfb, one CPU, `csmt=0`: 11,000 flushes, a
+  (kwemu/.agents/kwemu.md). Doom on `gl` under Xvfb, one CPU, `csmt=0`: 11,000 flushes, a
   million page walks and 1.4 million block revalidations a second, but
   `flushAll` and `translate` themselves are under 2% of the time; what the
   walks and revalidations cost inside the run loop is not known. 23% of the

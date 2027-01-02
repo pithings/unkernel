@@ -226,7 +226,7 @@ class MountHandle implements Mount {
 	}
 }
 
-/** @internal The guest's tools as one program (guest/src/kwbox.c): `kwbox TOOL ARGS`, in the base's kw layer. */
+/** @internal The guest's tools as one program (base/src/kwbox.c): `kwbox TOOL ARGS`, in the base's kw layer. */
 export const KWBOX = "/usr/bin/kwbox";
 
 /** @internal A guest without KWBOX: a base from before it (kwtty refused the exec). */

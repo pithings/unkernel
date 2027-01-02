@@ -21,7 +21,7 @@
 // still held to the ETag it first had (HttpBase strict; by its size only
 // with ignoreValidator).
 //
-// The distro header: guest/lib/image.sh writes one into the first 1024
+// The distro header: distros/lib/image.sh writes one into the first 1024
 // bytes of an erofs image, which erofs (and ext4) leave unused (the
 // superblock is at 1024, and its checksum starts there), so the image
 // tells how to fetch it with no manifest. 128 or 136 bytes, little-endian:
@@ -38,7 +38,7 @@
 //                      commands after the boot read, [prefetch, background),
 //                      worth fetching once the guest reads in it; not past
 //                      prefetch: none
-// The image id is a hash of the tree (guest/tools/mktree.py), so writing
+// The image id is a hash of the tree (distros/tools/mktree.py), so writing
 // the header does not change it. HttpBase (an image over HTTP) honours
 // `prefetch` and `background` (HttpBaseOptions); a file ignores them. An image
 // without a header is read lazily, as before. The header is part of the
@@ -49,15 +49,11 @@ import { DEVICE_SPEC_VERSION, buildDisks, closeDisk, isDiskSpec, type DeviceCont
 import { BootError } from "./load.ts";
 
 /**
- * distros.json: the index of the distro images that go with a base bundle
- * (unkernel.wasm), next to them in a release and in a build's
- * vendor/build/distro/ (guest/tools/distros-json.mjs writes it).
+ * distros.json: the index of distro images, next to them in a release and in
+ * a build's vendor/build/distro/ (distros/tools/distros-json.mjs writes it).
+ * An older release's has more fields, which nothing reads.
  */
 export interface DistroIndex {
-	/** KW_ABI_VERSION of the bundle's kwemu (null if unknown). */
-	abi: number | null;
-	/** The base id of the bundle's initramfs (`base-<hash>`, /kw/layer/usr/lib/kw-base; null if unknown). */
-	base: string | null;
 	/** Alpine first, then by name. */
 	distros: DistroIndexEntry[];
 }

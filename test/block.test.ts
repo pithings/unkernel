@@ -18,7 +18,8 @@ import { gzipSync } from "node:zlib";
 import { BaseDisk, CowDisk, DirectBlocks, HttpBase, HttpPartsBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
 import { webDevices } from "../js/web/devices.ts";
 import { decodeSnapshot, encodeSnapshot, restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
-import { decodeKwsparse, encodeKwsparse, isZeroBlock, readKwsparse } from "../js/core/kwsparse.ts";
+import { decodeKwsparse, encodeKwsparse, gzipBlob, isZeroBlock, readKwsparse, type KwsparseImage } from "../js/core/kwsparse.ts";
+import { exportStream, type DiskExport } from "../js/core/disk-export.ts";
 import { createKernel } from "../js/node.ts";
 import { IRQ_SYNC, Kernel } from "../js/core/kernel.ts";
 import { isZeroBytes } from "../js/core/zero-scan.ts";
@@ -304,6 +305,123 @@ test("flushes are chained: an empty flush waits for the save in flight", async (
 	assert.ok(f1done && f2done);
 });
 
+test("flush waits for in-flight async writes (steady generation, new generation, chaining)", async () => {
+	// Steady generation (gen === storedGen): partial write to stored block + flush.
+	{
+		const { d, store } = await openDisk({ 5: fill(0xaa) });
+		await wr(d, 0, fill(0x11));
+		await d.flush();
+		assert.equal(d.gen, d.storedGen);
+		store.holdReads = true;
+		const w = wr(d, 5 * B, fill(0x55, 512));
+		assert.ok(w instanceof Promise);
+		const mark = d.flushSeq;
+		let synced = false;
+		void d.whenFlushed(mark).then(() => { synced = true; });
+		const f = d.flush();
+		assert.ok(f instanceof Promise, "flush waits for the in-flight RMW");
+		await tick();
+		assert.equal(synced, false, "whenFlushed does not fire before the RMW finishes");
+		store.releaseRead();
+		await Promise.all([w, f]);
+		await tick();
+		assert.equal(synced, true);
+		const want = fill(0xaa);
+		want.fill(0x55, 0, 512);
+		assert.deepEqual(store.blocks.get(5), want);
+		assert.equal(d.dirty.has(5), false);
+	}
+
+	// First write of a new generation: one save carries both the block and meta.gen = 1.
+	{
+		const { d, store } = await openDisk({ 5: fill(0xaa) });
+		store.holdReads = true;
+		const w = wr(d, 5 * B, fill(0x77, 512));
+		const f = d.flush();
+		assert.ok(f instanceof Promise);
+		await tick();
+		assert.equal(store.log.filter(([op]) => op === "save").length, 0, "no empty save before RMW finishes");
+		store.releaseRead();
+		await Promise.all([w, f]);
+		assert.deepEqual(store.log.filter(([op]) => op === "save"), [["save", [5], []]]);
+		assert.equal(store.gen, 1);
+		const want = fill(0xaa);
+		want.fill(0x77, 0, 512);
+		assert.deepEqual(store.blocks.get(5), want);
+		assert.equal(d.dirty.has(5), false);
+	}
+
+	// A second flush issued while the first waits on busy still completes after the first.
+	{
+		const { d, store } = await openDisk({ 5: fill(0xaa) });
+		store.holdReads = true;
+		const w = wr(d, 5 * B, fill(0x33, 512));
+		const order: number[] = [];
+		const f1 = (d.flush() as Promise<unknown>).then(() => { order.push(1); });
+		const f2 = d.flush();
+		assert.ok(f2 instanceof Promise);
+		const f2p = f2.then(() => { order.push(2); });
+		await tick();
+		assert.deepEqual(order, []);
+		store.releaseRead();
+		await Promise.all([w, f1, f2p]);
+		assert.deepEqual(order, [1, 2]);
+	}
+});
+
+test("flush waits for in-flight partial writeZeroes/discard and recovers after RMW read failure", async () => {
+	// Partial writeZeroes and discard triggering async RMW.
+	{
+		const { d, store } = await openDisk({ 2: fill(0xaa), 3: fill(0xbb) });
+		await wr(d, 0, fill(1));
+		await d.flush();
+		store.holdReads = true;
+		const z = d.writeZeroes(2 * B + 512, 512);
+		const disc = d.discard(3 * B, 512);
+		assert.ok(z instanceof Promise && disc instanceof Promise);
+		const f = d.flush();
+		assert.ok(f instanceof Promise);
+		await tick();
+		assert.equal(store.blocks.get(2)![512], 0xaa);
+		store.releaseRead();
+		store.releaseRead();
+		await Promise.all([z, disc, f]);
+		const want2 = fill(0xaa);
+		want2.fill(0, 512, 1024);
+		const want3 = fill(0xbb);
+		want3.fill(0, 0, 512);
+		assert.deepEqual(store.blocks.get(2), want2);
+		assert.deepEqual(store.blocks.get(3), want3);
+		assert.equal(d.dirty.size, 0);
+	}
+
+	// Failed RMW read: flush does not hang, and later writes/flushes work normally.
+	{
+		const { d, store } = await openDisk({ 5: fill(0xaa) });
+		await wr(d, 0, fill(1));
+		await d.flush();
+		const origGet = store.getBlocks.bind(store);
+		const failRead = deferred<Map<number, Uint8Array>>();
+		store.getBlocks = () => {
+			store.getBlocks = origGet;
+			return failRead.promise;
+		};
+		const w = wr(d, 5 * B, fill(0x44, 512));
+		const f = d.flush();
+		assert.ok(w instanceof Promise && f instanceof Promise);
+		failRead.reject(new Error("read failed"));
+		await assert.rejects(w, /read failed/);
+		await f;
+		assert.deepEqual(store.blocks.get(5), fill(0xaa));
+		await wr(d, 5 * B, fill(0x66, 512));
+		await d.flush();
+		const want = fill(0xaa);
+		want.fill(0x66, 0, 512);
+		assert.deepEqual(store.blocks.get(5), want);
+		assert.equal(d.dirty.has(5), false);
+	}
+});
+
 test("discard survives replacement of a block during its first save", async () => {
 	const { d, store } = await openDisk();
 	await wr(d, 0, fill(1));
@@ -381,6 +499,98 @@ test("export: the disk content as kwsparse", async () => {
 	assert.deepEqual(img.block(0), fill(1));
 	assert.deepEqual(img.block(1), fill(3));
 	assert.equal(store.blocks.size, 2, "export does not save");
+});
+
+/** The rest of an export, as one kwsparse image. */
+async function drain(e: DiskExport, first: Uint8Array[] = []): Promise<KwsparseImage> {
+	const chunks = [...first];
+	for (let c; (c = await e.read());) chunks.push(c);
+	return decodeKwsparse(new Uint8Array(Buffer.concat(chunks)));
+}
+
+test("export: the disk as it was at the start, whatever is written, discarded and saved meanwhile", async () => {
+	const { d, store } = await openDisk({ 1: fill(1), 2: fill(2), 3: new Uint8Array(0), 4: fill(4), 5: fill(5), 6: fill(6) });
+	await wr(d, 7 * B, fill(7)); // in memory only
+	await d.discard(2 * B, B);
+	const e = await d.openExport({ batch: 2 });
+	assert.equal(e.blocks, 5);
+	await assert.rejects(d.openExport(), /exported already/);
+	const chunks = [(await e.read())!, (await e.read())!]; // the header, then blocks 1 and 4
+	// Saved over, deleted from and added to the store before the export reads the rest.
+	await wr(d, 5 * B + 8, new Uint8Array(16).fill(0xee));
+	await d.discard(6 * B, B);
+	await wr(d, 7 * B, fill(9));
+	await wr(d, 8 * B, fill(8));
+	await d.flush();
+	assert.equal(store.blocks.has(6), false);
+	await wr(d, 5 * B, fill(0xdd));
+	await d.flush();
+	const img = await drain(e, chunks);
+	assert.deepEqual(img.indices, [1, 4, 5, 6, 7]);
+	img.indices.forEach((b, i) => assert.deepEqual(img.block(i), fill(b), `block ${b}`));
+	assert.deepEqual(await rd(d, 7 * B, B), fill(9));
+	assert.deepEqual((await drain(await d.openExport())).indices, [1, 4, 5, 7, 8], "and then another one");
+});
+
+test("export: a save waits for the store read the export has in flight, and reads what it replaces first", async () => {
+	const { d, store } = await openDisk({ 1: fill(1), 2: fill(2) });
+	const e = await d.openExport({ batch: 1 });
+	const chunks = [(await e.read())!];
+	store.holdReads = true;
+	const r = e.read(); // block 1
+	await tick();
+	await wr(d, B, fill(11));
+	await wr(d, 2 * B, fill(12));
+	const f = d.flush();
+	await tick();
+	assert.equal(store.log.some(([op]) => op === "save"), false);
+	store.releaseRead();
+	chunks.push((await r)!);
+	await tick();
+	assert.equal(store.log.some(([op]) => op === "save"), false, "block 2 is being read");
+	const r2 = e.read();
+	store.releaseRead();
+	await f;
+	chunks.push((await r2)!);
+	store.holdReads = false;
+	const img = await drain(e, chunks);
+	assert.deepEqual([img.block(0), img.block(1)], [fill(1), fill(2)]);
+	assert.deepEqual(store.blocks.get(2), fill(12));
+});
+
+test("export: cancelled or detached, it ends, and a read that fails ends it, not the save", async () => {
+	const { d, store } = await openDisk({ 1: fill(1), 2: fill(2) });
+	const a = await d.openExport();
+	a.cancel();
+	assert.equal(await a.read(), undefined);
+	const b = await d.openExport();
+	const get = store.getBlocks;
+	store.getBlocks = () => Promise.reject(new Error("simulated read failure"));
+	await wr(d, B, fill(3));
+	await d.flush();
+	assert.deepEqual(store.blocks.get(1), fill(3));
+	store.getBlocks = get;
+	await assert.rejects(b.read(), /simulated read failure/);
+	const c = await d.openExport();
+	d.detach();
+	await assert.rejects(c.read(), /detached/);
+});
+
+test("export: a stream reads the disk only as it is consumed, and gzips to what an import reads", async () => {
+	const n = 4096; // 16 MiB
+	const { d, store } = await openDisk(Object.fromEntries(Array.from({ length: n }, (_, i) => [2 * i, fill(i % 255 + 1)])), new ZeroBase(2 * n * B));
+	const e = await d.openExport();
+	const before = store.log.length;
+	const reader = exportStream(e).getReader();
+	await reader.read(); // the header
+	await reader.read();
+	await tick();
+	assert.equal(store.log.length - before, 1, "one store read for the one chunk taken");
+	await reader.cancel();
+	const gz = await gzipBlob(exportStream(await d.openExport()));
+	const img = await readKwsparse(await gz.arrayBuffer());
+	assert.equal(img.indices.length, n);
+	assert.ok(img.indices.every((b, i) => b === 2 * i && img.block(i)[0] === i % 255 + 1));
 });
 
 test("zero blocks: aligned and unaligned views only examine their own bytes", () => {

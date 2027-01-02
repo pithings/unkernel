@@ -54,7 +54,7 @@ const dpi = Number(opt("dpi") ?? 96);
 const { createKernel, nodeFs } = await import(path.join(root, "js/node.ts"));
 const { fitGpuSize } = await import(path.join(root, "graphics/js/virtio-gpu.ts"));
 
-/** guest/src/glimmer.c test_pixel() (0xRRGGBB). */
+/** distros/src/glimmer.c test_pixel() (0xRRGGBB). */
 function testPixel(x, y, w, h) {
 	const bars = [0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x000000];
 	const div = (a, b) => Math.floor(a / b);

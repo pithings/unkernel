@@ -2,14 +2,14 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Hex: local voice dictation (anomalyco/hex, Rust), its window on the page's
 // Wayland desktop and its speech model on this browser's WebGPU through guest
-// Vulkan (the base's ICD, graphics/.agents/vk.md) or on the guest's CPU (Debian).
+// Vulkan (the image's ICD, graphics/.agents/vk.md) or on the guest's CPU (Debian).
 //
 // Nothing of Hex is in the page or in Debian. hex.sh installs Hex's own arm64
 // Debian package on its first run (the version and SHA-256 below are this
 // app's pin): the launcher's installer first puts in its Depends and the
 // Recommends that help paste (wl-clipboard, wtype, xdg-utils), but not
 // mesa-vulkan-drivers, whose ICDs would compete with kwvk; then the script
-// fetches the package (47 MiB, 115 MiB installed) and installs it with
+// fetches the package (52 MiB, 127 MiB installed) and installs it with
 // apt-get. The guest downloads it over the page's network: github.com and
 // release-assets.githubusercontent.com send no CORS headers, so the page
 // cannot fetch it (download.ts). The page's mirror is asked first, as Zed's
@@ -50,10 +50,10 @@
 // Hex's History (`hex history --since`), where Hex puts it when done.
 import type { TerminalApp } from "../types.ts";
 
-const VER = "3.7.0";
+const VER = "3.9.1";
 const DEB = `https://github.com/anomalyco/hex/releases/download/v${VER}/hex-${VER}-linux-arm64.deb`;
 const DEB_MIRROR = `http://mirror.unkernel.dev/github/anomalyco/hex/releases/download/v${VER}/hex-${VER}-linux-arm64.deb`;
-const DEB_SHA256 = "b9dec115c6f049f0b098bdeb367d3d67b16335e4e8a783b8979360a91859343c";
+const DEB_SHA256 = "45e67e84c66a3ac6edbd8a421025f16b08745d559b974fcf6925d5fea8de7bd2";
 
 const HEX_SH = String.raw`#!/bin/sh
 # Hex, local voice dictation, with its window on the page. Written by the
@@ -76,7 +76,7 @@ running() { hex status >/dev/null 2>&1; }
 if ! command -v hex >/dev/null 2>&1; then
 	free=$(freemib)
 	[ "$free" -ge 950 ] || die "Hex and its model need 950 MiB on the disk, $free MiB free (Settings: Disk size)."
-	printf "$B%s$N\n" "Fetching Hex ${VER} (arm64 Debian package: 47 MiB, 115 MiB installed) from GitHub"
+	printf "$B%s$N\n" "Fetching Hex ${VER} (arm64 Debian package: 52 MiB, 127 MiB installed) from GitHub"
 	deb=$HERE/hex-${VER}-linux-arm64.deb
 	# The page's mirror first (plain HTTP, answered by the page's fetch()), then GitHub.
 	curl -fsL -o "$deb" "$MURL" 2>/dev/null || curl -fL# -o "$deb" "$URL" || { rm -f "$deb"; die "Hex: the download failed"; }
@@ -219,7 +219,7 @@ echo
 export default {
 	id: "hex",
 	title: "Hex",
-	desc: "Hex, local voice dictation, in a window on the page: speech to text on this browser's WebGPU (guest Vulkan) or the CPU, dictated or from audio files; Hex and its model (47 + 698 MiB) are fetched on first run; dictation needs the microphone",
+	desc: "Hex, local voice dictation, in a window on the page: speech to text on this browser's WebGPU (guest Vulkan) or the CPU, dictated or from audio files; Hex and its model (52 + 698 MiB) are fetched on first run; dictation needs the microphone",
 	// Hex's mark: two nested hexagon outlines around a solid hexagonal core
 	// (resources/linux/tray-symbolic.svg in github.com/anomalyco/hex).
 	icon: { viewBox: "0 0 32 32", svg: '<path fill-rule="evenodd" d="M16 0.319L29.58 8.159L29.58 23.841L16 31.681L2.42 23.841L2.42 8.159ZM16 2.282L27.88 9.141L27.88 22.859L16 29.718L4.12 22.859L4.12 9.141Z"/><path fill-rule="evenodd" d="M16 5.619L24.99 10.809L24.99 21.191L16 26.381L7.01 21.191L7.01 10.809ZM16 7.582L23.29 11.791L23.29 20.209L16 24.418L8.71 20.209L8.71 11.791Z"/><path d="M16 11.3L20.07 13.65L20.07 18.35L16 20.7L11.93 18.35L11.93 13.65Z"/>' },

@@ -3463,13 +3463,17 @@ static int hello(struct drv *d)
 	return 0;
 }
 
-#define KW_CAT2(a, b, c) a##b##_##c
-#define KW_CAT(a, b, c) KW_CAT2(a, b, c)
-#define KW_DRIVER_INIT KW_CAT(__vaDriverInit_, VA_MAJOR_VERSION, VA_MINOR_VERSION)
+/*
+ * The VA-API version the driver declares is the guest's, trixie's libva2
+ * (1.22), not the headers' (graphics/kwva/pins.sh): libva tries the init
+ * functions of its own minor version and below, so 1.22 finds no newer one,
+ * and a newer libva finds this one.
+ */
+#define KW_VA_MINOR 22
 
-KWVA_EXPORT VAStatus KW_DRIVER_INIT(VADriverContextP ctx);
+KWVA_EXPORT VAStatus __vaDriverInit_1_22(VADriverContextP ctx);
 
-VAStatus KW_DRIVER_INIT(VADriverContextP ctx)
+VAStatus __vaDriverInit_1_22(VADriverContextP ctx)
 {
 	struct drv *d = calloc(1, sizeof *d);
 	if (!d)
@@ -3517,7 +3521,7 @@ VAStatus KW_DRIVER_INIT(VADriverContextP ctx)
 	}
 	ctx->pDriverData = d;
 	ctx->version_major = VA_MAJOR_VERSION;
-	ctx->version_minor = VA_MINOR_VERSION;
+	ctx->version_minor = KW_VA_MINOR;
 	ctx->max_profiles = 2 * MAX_PROFILES + 1; /* decode, encode only, VAProfileNone */
 	ctx->max_entrypoints = 2;		  /* VLD and EncSlice */
 	ctx->max_attributes = 8;

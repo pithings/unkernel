@@ -8,8 +8,8 @@ need_zig
 out="$build/i386"
 mkdir -p "$out/libs" "$out/glibc" "$out/musl-root" "$out/busybox-root"
 fetch_verified https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u5_i386.deb "$out/libc6.deb" 8b29b5d68814a9dd4cbc37e2ddbae7cef608e54083a369e6545d7fcca76e813b
-fetch_verified https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86/musl-1.2.6-r3.apk "$out/musl.apk" 9e875b4ad655f8314019075560c88f6b4eb05b7f5eb30f4ed038d4fc56f70da3
-fetch_verified https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86/busybox-1.37.0-r32.apk "$out/busybox.apk" 143688b876d604b89c289e852c28e4151a055c99dbfe0edde23f4102d36588b9
+fetch_verified https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86/musl-1.2.6-r9.apk "$out/musl.apk" d5a954acefa8a08890a083228189f16a89003448ac6548f5dc3e55914ba04819
+fetch_verified https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86/busybox-1.38.0-r13.apk "$out/busybox.apk" 0e9e468a821a2edd51c2e594f3f2aed020f9d45aab23fb5fc95a1b25ef7f7d61
 ar p "$out/libc6.deb" data.tar.xz | tar xJ -C "$out/glibc"
 # APK v2 archives have signed concatenated gzip members; GNU tar warns about
 # the APK metadata keys but still extracts the payload successfully.

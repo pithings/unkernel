@@ -54,7 +54,7 @@ const check = (name, ok, detail = "") => {
 
 const MOUNT = "sudo mkdir -p /mnt/kwdata; mountpoint -q /mnt/kwdata || sudo mount LABEL=kwdata /mnt/kwdata";
 const ROOT = "awk '$2 == \"/\" { t = $3 } END { print t }' /proc/mounts";
-/** The upper layer this boot uses (data, tmpfs or none) and why, from the base (guest/base/initramfs/init). */
+/** The upper layer this boot uses (data, tmpfs or none) and why, from the base (base/initramfs/init). */
 const BASE = "sed -n 's/^upper=//p; s/^why=//p' /run/kw-base";
 const diskInfo = (p) => p.evaluate(`JSON.stringify(KW.dataDisk && { persistent: KW.dataDisk.persistent, seeded: !!KW.dataDisk.seeded,
 	stored: KW.dataDisk.stored.size, mem: KW.dataDisk.mem.size, memBytes: KW.dataDisk.memBytes, notice: KW.dataDisk.notice ?? null,

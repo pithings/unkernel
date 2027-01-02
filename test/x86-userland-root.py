@@ -19,7 +19,7 @@ import urllib.request
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("out", type=Path)
-p.add_argument("--repo", default="https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64")
+p.add_argument("--repo", default="https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64")
 a = p.parse_args()
 a.out.mkdir(parents=True, exist_ok=True)
 cache = a.out / ".archives"

@@ -32,8 +32,8 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/irq.c           | 396 +++++++++++++++++++++++++++++++
  arch/wasm/kernel/irqflags.c      |  10 +
  arch/wasm/kernel/sync.c          |  75 ++++++
- arch/wasm/kernel/time.c          | 127 ++++++++++
- 8 files changed, 808 insertions(+)
+ arch/wasm/kernel/time.c          | 141 +++++++++++
+ 8 files changed, 822 insertions(+)
  create mode 100644 arch/wasm/include/asm/irq.h
  create mode 100644 arch/wasm/include/asm/irq_work.h
  create mode 100644 arch/wasm/include/asm/irqflags.h
@@ -763,7 +763,7 @@ diff --git a/arch/wasm/kernel/time.c b/arch/wasm/kernel/time.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/time.c
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,141 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#include <linux/clocksource.h>
@@ -793,13 +793,27 @@ new file mode 100644
 +	return wasm_cpu_clock_get_monotonic();
 +}
 +
++/* Counts nanoseconds: mult / 2^shift is 1. */
 +static struct clocksource wasm_clocksource = {
 +	.name	= "wasm_clock",
 +	.flags	= CLOCK_SOURCE_IS_CONTINUOUS,
 +	.rating	= 300,
 +	.read	= wasm_clocksource_read,
 +	.mask	= CLOCKSOURCE_MASK(64),
++	.mult	= 1 << 23,
++	.shift	= 23,
 +};
++
++/*
++ * The timekeeper's clock from timekeeping_init() on, not jiffies until
++ * fs_initcall: boot gets there before the first tick, so ktime_get() was
++ * still 0 when dma_fence_init_stub() stamped the stub fence, and user space
++ * takes a signaled fence with timestamp 0 for an invalid one.
++ */
++struct clocksource * __init clocksource_default_clock(void)
++{
++	return &wasm_clocksource;
++}
 +
 +static int wasm_clockevent_set_next_event(unsigned long delta,
 +					  struct clock_event_device *dev)
@@ -864,7 +878,7 @@ new file mode 100644
 +void __init time_init(void)
 +{
 +	sched_clock_register(wasm_sched_clock_read, 64, NSEC_PER_SEC);
-+	if (clocksource_register_khz(&wasm_clocksource, 1000000))
++	if (__clocksource_register(&wasm_clocksource))
 +		panic("wasm: cannot register clocksource");
 +
 +	if (request_percpu_irq(WASM_IRQ_TIMER, wasm_timer_interrupt,
@@ -878,7 +892,7 @@ new file mode 100644
 +void __init time_init(void)
 +{
 +	sched_clock_register(wasm_sched_clock_read, 64, NSEC_PER_SEC);
-+	if (clocksource_register_khz(&wasm_clocksource, 1000000))
++	if (__clocksource_register(&wasm_clocksource))
 +		panic("wasm: cannot register clocksource");
 +
 +	if (request_irq(WASM_IRQ_TIMER, wasm_timer_interrupt, IRQF_TIMER,

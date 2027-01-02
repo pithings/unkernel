@@ -16,6 +16,10 @@
 # kwwine (opt-disk.sh) when one is attached, else each is downloaded there
 # (pins.sh beside this file). The libraries they load come from apt, per
 # architecture. Leaves kw-wine, kw-dxvk and kw-wine-env in /usr/local/bin.
+#
+# KW_WINE_LEAN=1 (the Debian image's handler of .exe files, /usr/lib/kw/exe/run,
+# which has this file, pins.sh and kw-wine-env beside it): only what the
+# flavour needs to run, and Xwayland; no test tools, DXVK or kw-* commands.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/pins.sh"
@@ -45,6 +49,7 @@ libs="libc6 libgcc-s1 libstdc++6 libx11-6 libxext6 libxrender1 libxrandr2 libxi6
 	libwayland-client0 libwayland-egl1 libxkbcommon0 libxkbregistry0 libasound2t64 libusb-1.0-0 libunwind8
 	libgl1 libglx-mesa0 libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri libvulkan1"
 want="xvfb xauth x11-utils x11-apps fonts-liberation fonts-dejavu-core vulkan-tools"
+[ -z "${KW_WINE_LEAN:-}" ] || want="xwayland fonts-liberation"
 for a in $archs; do
 	[ "$a" = arm64 ] || dpkg --add-architecture "$a"
 	for l in $libs; do want+=" $l:$a"; done
@@ -69,7 +74,7 @@ mkdir -p /opt/wine
 if ! mountpoint -q /opt/wine && dev=$(blkid -L kwwine 2>/dev/null); then
 	mount -o ro "$dev" /opt/wine
 fi
-if [ -n "$names" ]; then names+=" dxvk-1 dxvk-2 dxvk-3 vkd3d-proton"; fi
+if [ -n "$names" ] && [ -z "${KW_WINE_LEAN:-}" ]; then names+=" dxvk-1 dxvk-2 dxvk-3 vkd3d-proton"; fi
 set -f
 ex=()
 for e in $WINE_EXCLUDES; do ex+=("--exclude=$e"); done
@@ -81,11 +86,12 @@ for n in $names; do
 	f=/opt/wine/$(basename "$url")
 	curl -fsSL -o "$f" "$url"
 	echo "$sum  $f" | sha256sum -c --quiet
+	rm -rf "/opt/wine/$n.part" # an interrupted run's
 	mkdir "/opt/wine/$n.part"
 	tar -xf "$f" -C "/opt/wine/$n.part" --strip-components=1 "${ex[@]}"
 	rm "$f"
 	wine_fix "$n" "/opt/wine/$n.part"
 	mv "/opt/wine/$n.part" "/opt/wine/$n"
 done
-for t in kw-wine kw-wine-env kw-dxvk; do install -m 755 "$here/$t" /usr/local/bin/$t; done
+[ -n "${KW_WINE_LEAN:-}" ] || for t in kw-wine kw-wine-env kw-dxvk; do install -m 755 "$here/$t" /usr/local/bin/$t; done
 say "done"

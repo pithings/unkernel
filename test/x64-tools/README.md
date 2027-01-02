@@ -3,10 +3,12 @@
 
 # x86 measurement and audit tools
 
-Manual tools for the native x86 front end (src/x64; .agents/x64.md). None
-runs in `zig build test-x64` or release CI, except the test of the JIT
-names preload, which `pnpm test:jit` runs. Run them on a physical x86-64
-host; timed runs alone on the machine (a64/performance.md's rules).
+Manual tools for the native x86 front end (kwemu/x64;
+kwemu/.agents/x64.md). None runs in `zig build test-x64` or release CI,
+except the test of the JIT names preload, which `pnpm test:jit` runs.
+`zig build` runs in `kwemu/`, the tools here in the repository root. Run
+them on a physical x86-64 host; timed runs alone on the machine
+(kwemu/.agents/a64/performance.md's rules).
 
 ## Speed
 
@@ -50,11 +52,11 @@ kernel.
   `x64-xed-inventory.c` against a built XED, probes the encoding space
   with the features kwemu advertises, and keeps one representative per
   decoder template (`DIR/encodings.tsv`); `zig build isa-audit --
-  DIR/encodings.tsv` (src/x64_isa_audit.zig) runs them through kwemu's
+  DIR/encodings.tsv` (kwemu/x64_isa_audit.zig) runs them through kwemu's
   decoder.
 - `x64-vex-encoding-audit.py --zig ZIG --out DIR [--runner
-  zig-out/bin/kwemu-x64-isa-audit] [--update-fixture]`: runs
+  kwemu/zig-out/bin/kwemu-x64-isa-audit] [--update-fixture]`: runs
   `x64-vex-encoding-probe.c` on the physical CPU (every vvvv, L, W, B and
   operand form of the VEX encodings it lists, both modes) and compares
-  the #UD masks with `src/x64/jit/vex_encoding_cases.zig`, the fixture of
+  the #UD masks with `kwemu/x64/jit/vex_encoding_cases.zig`, the fixture of
   the JIT unit tests (`--update-fixture` rewrites it).

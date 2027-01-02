@@ -6,10 +6,10 @@
 # unverified: build.sh fetches the release archive emsdk itself installs
 # for this version (the build id is from emsdk's
 # emscripten-releases-tags.json) and checks it against this hash.
-EMSCRIPTEN_VERSION=6.0.13
-EMSCRIPTEN_BUILD=eb132757325583b787fe9414b09afea9442b72ad
+EMSCRIPTEN_VERSION=7.0.5
+EMSCRIPTEN_BUILD=0c579737e35d4ae5609d3984dbda51ac113f7dff
 EMSCRIPTEN_URL="https://storage.googleapis.com/webassembly/emscripten-releases-builds/linux/$EMSCRIPTEN_BUILD/wasm-binaries.tar.xz"
-EMSCRIPTEN_SHA256=cda6801012ff3319a539111826ed02a9abd7eff135c2ef261c8941caf5a3763e
+EMSCRIPTEN_SHA256=7f9040402eddaa48a673ba1d4268a83b3271222fe6534d7d579f8607e715ebd0
 # virglrenderer 1.3.0: the tag and the commit it must resolve to; the
 # series in graphics/virgl/patches/virglrenderer/ goes on top (branch kw-wasm).
 VIRGLRENDERER_REPO=https://gitlab.freedesktop.org/virgl/virglrenderer.git

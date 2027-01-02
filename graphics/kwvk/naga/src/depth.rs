@@ -106,7 +106,7 @@ fn operands(e: &E, mut f: impl FnMut(Handle<E>)) {
 		E::Splat { value, .. } => f(value),
 		E::Swizzle { vector, .. } => f(vector),
 		E::Load { pointer } => f(pointer),
-		E::Unary { expr, .. } | E::Derivative { expr, .. } | E::As { expr, .. } => f(expr),
+		E::Unary { expr, .. } | E::Derivative { expr, .. } | E::As { expr, .. } | E::Bitcast { expr, .. } => f(expr),
 		E::Binary { left, right, .. } => {
 			f(left);
 			f(right);

@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# Base release, a part of release.yml: build the base bundle unkernel.wasm and
+# the page's files of it with the kernels of a kernel release, so with no
+# kernel build, test and pack them (base/release.sh), and publish them, tagged
+# base-v<version>. The packed files are the run's artifact "base-release".
+#
+# The kernel release is the input kernel-tag's, else the newest one.
+#
+# Cache: the pinned downloads (the kernel release, busybox, the VA-API
+# headers), under a key of their own, so sdk-release.yml's downloads cache is
+# never saved without the rest of its files.
+name: Base release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version to build, without the tag's prefix
+        type: string
+        required: true
+      release:
+        description: Publish it (else build and test only)
+        type: boolean
+        required: true
+      kernel-tag:
+        description: The kernel release to bundle (empty = the newest)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build, test and pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # mke2fs, for the data disk template.
+      - name: Install host tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends e2fsprogs
+
+      - uses: ./.github/actions/setup-zig-node
+        with:
+          zig-cache-key: base
+
+      - name: Restore downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: base-downloads-${{ hashFiles('tools/env.sh', 'base/pins.sh', 'graphics/kwva/pins.sh') }}
+          restore-keys: base-downloads-
+
+      - name: Build and pack the bundle
+        env:
+          BASE_VERSION: ${{ inputs.version }}
+          KERNEL_TAG: ${{ inputs.kernel-tag }}
+        run: |
+          base/release.sh --build out
+          [ "$(jq -r .commit out/base.json)" = "$GITHUB_SHA" ]
+
+      # With the SDK's sources, which need no npm packages.
+      - name: Test the bundle
+        run: base/release.sh --test out
+
+      - name: Save downloads
+        if: steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: base-release
+          path: out/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [build]
+    if: ${{ !cancelled() && inputs.release && needs.build.result == 'success' }}
+    permissions:
+      contents: write # the tag and the GitHub release
+    uses: ./.github/workflows/publish-component.yml
+    with:
+      component: base

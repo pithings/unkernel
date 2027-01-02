@@ -7,7 +7,7 @@
 //                           [--runs 2] [--rounds 20] [--only NAME,...]
 //                           [--against DIR] [--json FILE]
 //   --cpus       1 is the UP kernel on this thread, more the SMP kernel in workers
-//   --against    another checkout: its js/ and guest/src/kwwasi.c run too, by
+//   --against    another checkout: its js/ and base/src/kwwasi.c run too, by
 //                turns with this one's in the same process (A B, B A, ...)
 //   --boots      machines booted for each configuration and variant, one after
 //                the other: what one boot measures differs from the next by
@@ -38,7 +38,7 @@ const dir = mkdtempSync(path.join(tmpdir(), "kwbench-"));
 const trees = [{ name: "this", root }, ...(against ? [{ name: "against", root: path.resolve(against) }] : [])];
 execFileSync(zig, ["cc", "-target", "wasm32-wasi", "-O2", "-s", "-o", path.join(dir, "bench.wasm"), path.join(root, "test/wasi/bench.c")]);
 for (const t of trees)
-	execFileSync(zig, ["cc", "-target", "aarch64-linux-musl", "-O2", "-s", "-mcpu=generic", "-static", "-o", path.join(dir, `kwwasi-${t.name}`), path.join(t.root, "guest/src/kwwasi.c")]);
+	execFileSync(zig, ["cc", "-target", "aarch64-linux-musl", "-O2", "-s", "-mcpu=generic", "-static", "-o", path.join(dir, `kwwasi-${t.name}`), path.join(t.root, "base/src/kwwasi.c")]);
 
 const quantile = (v: number[], q: number) => {
 	const s = [...v].sort((a, b) => a - b), at = (s.length - 1) * q, lo = Math.floor(at);

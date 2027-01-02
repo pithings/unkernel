@@ -95,7 +95,7 @@ overlayfs, behaves as it does on a server, because it runs the same code.
 ## 🧰 What you can do with it
 
 - **[Carry a Linux shell anywhere](#-try-it-in-the-browser).** Alpine Linux
-  3.24 runs in Chrome, Edge, Firefox and Safari, including on phones. Install
+  3.25 runs in Chrome, Edge, Firefox and Safari, including on phones. Install
   anything with `apk add` from Alpine's regular mirrors. Type a command that
   isn't installed, such as `htop`, and its package is installed for you. apk
   starts with only the `main` repository, because it is about 4x faster that
@@ -162,7 +162,7 @@ The page takes a few URL parameters:
 | `?jit=0` | Interpreter only |
 | `?data=0` | No persistent disk, a fresh system every time |
 | `?worker=0` | Run the kernel on the page's thread (default: in a Web Worker where the page is cross-origin isolated) |
-| `?cpus=2` | Boot on that many CPUs, each in a Web Worker (default: half the device's threads, up to 4 on desktops and 2 in Firefox and on phones, where the page has the SMP kernel and is cross-origin isolated; `?cpus=1`: one CPU) |
+| `?cpus=2` | Boot on that many CPUs, each in a Web Worker (default: half the device's threads, up to 4 on desktops and 2 on phones, where the page has the SMP kernel and is cross-origin isolated; `?cpus=1`: one CPU) |
 | `?gl=0` | No guest GL (on by default on Debian: the guest's Mesa renders through your browser's WebGL2, see below) |
 
 On Debian the guest gets a GPU (`/dev/dri`, Settings, Guest GL): Mesa's
@@ -270,7 +270,7 @@ wasm speed, under unmodified binaries with a real MMU.
 | Syscall emulators (WebVM / CheerpX) | none: a runtime reimplements the syscalls | unmodified, emulated | the runtime's own |
 | POSIX runtimes for wasm (Wasmer WASIX, WebContainers, BrowserPod) | none: a runtime provides the syscalls | rebuilt for wasm, or JavaScript | none |
 | Linux without an MMU (linux-wasm, tombl/linux, WasmLinux (LKL)) | Linux, native wasm | rebuilt for wasm | none |
-| **unkernel** | **Linux, native wasm** | **unmodified aarch64, emulated** | **real page tables** |
+| **unkernel** | **Linux, native wasm** | **unmodified aarch64 and x86, emulated** | **real page tables** |
 
 The kernel is compiled straight to WebAssembly. User programs run on
 **kwemu**, an aarch64 CPU written in Zig and linked into the kernel. kwemu
@@ -512,7 +512,7 @@ image), plus `/usr/lib/kw-distro` (a name of `[a-z0-9]+`) for its changes
 to be kept on a data disk, and optionally an account `user` with `sudo`
 without a password (programs run as root without it, and the SDK logs a
 warning). The build of the
-released images (`guest/build.sh distro`, [guest/README.md](guest/README.md),
+released images (`distros/build.sh distro`, [distros/README.md](distros/README.md),
 Adding a distro) is the reference; those also carry a header that tells
 the SDK which part of the image a boot reads, to fetch it ahead over HTTP.
 
@@ -923,7 +923,7 @@ await vm.exec("sudo", ["apt-get", "install", "-y", "libvulkan1", "vulkan-tools"]
 const r = await vm.exec("vulkaninfo", ["--summary"]);   // deviceName = kwvk (WebGPU)
 ```
 
-The base carries a Vulkan driver (an ICD the Vulkan loader finds by
+The Debian image carries a Vulkan driver (an ICD the Vulkan loader finds by
 itself) that sends the guest's Vulkan calls to a renderer on the page's
 WebGPU device; SPIR-V shaders become WGSL through `kwvk-naga.wasm`.
 Nothing loads before the guest's first Vulkan program (`vm.vk.status`).
@@ -1091,20 +1091,21 @@ the command that installs it. The first build takes about 12 minutes, most of it
 patched `wasm-ld`, and uses 5 GiB of disk.
 
 ```sh
-./setup.sh              # check, then build everything
-node js/cli.ts          # boot your build (Alpine from vendor/build/distro/)
-pnpm install && pnpm dev   # the web page at http://localhost:8080
-zig build test          # emulator tests
+./setup.sh                     # check, then build everything
+node js/cli.ts                 # boot your build (Alpine from vendor/build/distro/)
+pnpm install && pnpm dev       # the web page at http://localhost:8080
+(cd kwemu && zig build test)   # emulator tests
 ```
 
 The build makes the kernel bundle `vendor/build/bundle/unkernel.wasm` and
 the distro images `vendor/build/distro/{alpine,debian}.erofs` with their
 index `distros.json`; a source checkout uses those and never downloads
-them. [guest/README.md](guest/README.md) describes the base system and how
-to add a distro.
+them. [base/README.md](base/README.md) describes the base system, and
+[distros/README.md](distros/README.md) the images and how to add a distro.
 
 [kernel/README.md](kernel/README.md) maps the kernel directory and its
-build steps. [AGENTS.md](AGENTS.md) and [.agents/](.agents/) hold the
+build steps. [AGENTS.md](AGENTS.md), [.agents/](.agents/) and
+[kernel/.agents/](kernel/.agents/) hold the
 contributor notes: the kernel, its devices and the guest image, invariants,
 workflows, which tests to run, and the [roadmap](.agents/status.md).
 

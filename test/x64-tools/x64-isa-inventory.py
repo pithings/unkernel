@@ -47,7 +47,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     xed, out = args.xed.resolve(), args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    enum = re.search(r"pub const Feature = enum\(u6\) \{(.*?)\n\};", (root / "src/x64/state.zig").read_text(), re.S)
+    enum = re.search(r"pub const Feature = enum\(u6\) \{(.*?)\n\};", (root / "kwemu/x64/state.zig").read_text(), re.S)
     declared = set(re.findall(r"^\s*(\w+)\s*=", enum[1], re.M))
     if declared != set(FEATURES):
         raise RuntimeError(f"feature inventory drift: missing={declared-set(FEATURES)}, stale={set(FEATURES)-declared}")

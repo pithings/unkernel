@@ -72,8 +72,8 @@ app (ffmpeg, mpv) -> libva (Debian libva2 2.22) -> kw_drv_video.so (kwva/driver)
   silently (a line with `KWVA_DEBUG`). Built by `kwva/build.sh` (aarch64
   glibc, `$KW_BUILD/va/kw_drv_video.so`, `va-decode` and `va-encode`) or `kwva/build.sh
   native` (`$KW_BUILD/va/native/`), against the libva headers pinned in
-  `kwva/pins.sh` (2.22.0, trixie's; `kwva/headers.sh` generates
-  `va_version.h`). Neither links libva.
+  `kwva/pins.sh` (2.24.1, newer than trixie's 2.22.0, whose 1.22 the init
+  function keeps; `kwva/headers.sh` generates `va_version.h`). Neither links libva.
 - **In the guest**: the base's kw layer carries
   `/usr/lib/aarch64-linux-gnu/dri/kw_drv_video.so` and the link
   `virtio_gpu_drv_video.so` to it. libva names a DRM device's driver after
@@ -86,8 +86,8 @@ app (ffmpeg, mpv) -> libva (Debian libva2 2.22) -> kw_drv_video.so (kwva/driver)
   installs no recommends, and an installed mesa-va-drivers replaces it in
   the upper layer; removing that package again leaves an overlay whiteout
   over the layer's link (libva then finds no driver: `LIBVA_DRIVER_NAME=kw`,
-  or make the link again). `guest/build.sh`, which the base build runs,
-  runs `kwva/build.sh` (`KW_VA=0` leaves both out). ../.agents/kernel/guest.md, The kw layer. Debian
+  or make the link again). `guest/build.sh --base`, which the base build runs,
+  runs `kwva/build.sh` (`KW_VA=0` leaves both out). ../kernel/.agents/kernel/guest.md, The kw layer. Debian
   only (glibc).
 - **Host** (`js/va.ts`, MIT; the codecs in `va-vp9.ts`, `va-h264.ts`,
   `va-av1.ts`, `va-hevc.ts`; what they share, the `CodecAdapter` interface
@@ -638,7 +638,7 @@ call. Its fds are dup'ed and mapped read-only at the first read; the
 surface is an encode input only (as a decode target, a video processing
 input, and for vaDeriveImage, vaPutImage and vaExportSurfaceHandle it is
 refused; vaGetImage reads the dma-buf). Where the dma-buf is a buffer of
-the guest's camera (kwcam; ../.agents/kernel/devices.md, Frame ids) laid out as its
+the guest's camera (kwcam; ../kernel/.agents/kernel/devices.md, Frame ids) laid out as its
 stream, the pixels need not cross: the host keeps the frames it wrote into
 the camera's buffers, and the driver names the frame instead.
 
@@ -1248,7 +1248,7 @@ encode, also in worker mode then) (2026-11-25).
   (`HW-uploading to vaapi`, `Converting yuv420p -> bgr0`, a `put` a frame)
   4.9 frames/s, 199.9 ms, a picture; the VO configured once either way (the stream's SPS no longer changes when the camera starts, ../.agents/js.md);
   mpv says `No video PTS! Making something up` once, for the v4l2
-  demuxer's second packet (../.agents/kernel/devices.md, Consumers), and plays on.
+  demuxer's second packet (../kernel/.agents/kernel/devices.md, Consumers), and plays on.
 - Firefox, Safari and WebKit not run: Playwright's WebKit (webkit-2388)
   does not start here (no GStreamer libraries), there is no Playwright
   Firefox, and neither has JSPI for the kernel (only the relay would run).

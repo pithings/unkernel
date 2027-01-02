@@ -5,18 +5,20 @@
 // desktop through Xwayland and xwayland-satellite (xwl.ts; Debian): the
 // client's UI links libX11 and GTK 2 and exits without an X display. Valve's
 // launcher (bin_steam.sh) knows only the x86 bootstrap, so steam.sh does its
-// job: it takes the client binary (steamrtarm64/steam, which links only
-// glibc) out of the bins_linuxarm64_linuxarm64 package that Valve's
-// steam_client_linuxarm64 manifest names, checked against the manifest's
-// SHA-256, makes the ~/.steam links the client asks for, and starts the
-// client again when it exits with 42 (it updated itself) or gives up on its
-// first update. The client downloads the rest of itself on the first start
-// (about 660 MB, into ~/.local/share/Steam). Its games are x86, which the
-// kernel runs itself (kwemu's x86 front end, .agents/x64.md). Steam starts
-// them through its FEX tool, which has no x86 root file system here, so
-// steam.sh puts a script in place of that tool's FEX that runs the game's
-// command as it is (FEX_SHIM, below), and adds a compatibility tool that
-// does the same (NATIVE_TOOL).
+// job: it puts the packages that Valve's steam_client_linuxarm64 manifest
+// names where the client looks for them (~/.local/share/Steam/package, 364 MB),
+// from the page's mirror, else Valve's server, checked against the manifest's
+// SHA-256, on the first start and for each update; takes the client binary
+// (steamrtarm64/steam, which links only glibc) out of one of them, makes the
+// ~/.steam links the client asks for, and starts the client again when it
+// exits with 42 (it updated itself) or gives up on its first update, whose
+// packages it fetches itself where they are missing. Its games are x86, which the
+// kernel runs itself (kwemu's x86 front end, kwemu/.agents/x64.md). Steam starts
+// them in an x86 container (pressure-vessel) through its FEX tool, whose
+// fex-compat-tool has the container run everything in arm64 FEX on an x86
+// root file system that is not here, so steam.sh puts a script in place of
+// fex-compat-tool that runs the command as it is (FEX_SHIM, below), and adds
+// a compatibility tool that does the same (NATIVE_TOOL).
 import type { TerminalApp } from "../types.ts";
 import { XWL_DOWNLOAD, XWL_PACKAGES, XWL_PREP, XWL_SH } from "../xwl.ts";
 
@@ -25,11 +27,12 @@ const README = `Steam: Valve's native arm64 Linux client, as windows on the page
 Experimental: Valve supports this client on its own hardware only, and its
 games are x86 (below).
 
-The first start downloads the client (110 MB, then about 660 MB that the
-client fetches itself into ~/.local/share/Steam: have 2 GiB free on the disk)
-and unpacks it for a few minutes; then it restarts and shows the sign-in
-window. When that download gives up part way ("Steam needs to be online to
-update"), steam.sh starts the client again, which goes on from there.
+The first start downloads the client (about 364 MB, into ~/.local/share/Steam:
+have 2 GiB free on the disk) and unpacks it for a few minutes; then it restarts
+and shows the sign-in window. Updates are downloaded the same way when Steam
+is started here. What is missing Steam downloads itself; when that gives up
+part way ("Steam needs to be online to update"), steam.sh starts it again,
+which goes on from there.
 It is slow: the UI is a Chromium on an emulated CPU.
 
   ./xwl.sh ./steam.sh            start it (arguments go to the client)
@@ -37,14 +40,12 @@ It is slow: the UI is a Chromium on an emulated CPU.
 
 Games are x86, which the kernel here runs itself. Steam starts them through
 its FEX tool, which fails here (no x86 root file system), so steam.sh
-replaces that tool's FEX with a script that runs the game as it is
-(untried). The tool comes with the first game you start: that start fails,
-and the replacement is made the next time Steam is started here. The
-commands it ran are in /tmp/kw-fex-shim.log. Steam also lists "x86, as is"
+replaces that tool's fex-compat-tool with a script that runs the game as it
+is, as soon as Steam has installed the tool (it comes with the first game).
+The first game also installs Debian's x86 graphics libraries (64 and 32-bit,
+a 150 MB download, about 640 MB on the disk), which takes a minute or
+more. What was run is in /tmp/kw-fex-shim.log. Steam also lists "x86, as is"
 under a game's Properties, Compatibility, if it takes custom tools.
-A game's x86 libraries come from Debian's packages of its architecture
-(sudo apt-get install NAME:amd64, NAME:i386 for 32-bit games); the base
-ones (libc6, libgcc-s1, libstdc++6) are installed by its first start.
 
 For feedback, what to look at and send:
   steam.log                                 the client's output of the last run
@@ -54,28 +55,63 @@ Ctrl-C in this terminal stops Steam and X.
 `;
 
 const STEAM_SH = `#!/bin/sh
-# Start Valve's arm64 Steam client on the X display xwl.sh made: fetch the
-# client binary on the first run, keep the ~/.steam links it asks for, and
-# start it again whenever it exits with 42 (it updated itself).
+# Start Valve's arm64 Steam client on the X display xwl.sh made: fetch its
+# packages (the first run, and each update), keep the ~/.steam links it asks
+# for, and start it again whenever it exits with 42 (it updated itself).
 set -e
 [ "$(id -u)" != 0 ] || { echo "Steam does not run as root"; exit 1; }
 here=$(pwd)
 R=\${XDG_DATA_HOME:-$HOME/.local/share}/Steam
 CDN=https://client-update.steamstatic.com
+P=$R/package
+mkdir -p "$P"
+# The client's packages, before Steam looks for them: what Valve's manifest
+# names and $P lacks, checked against its SHA-256. Steam takes what is there
+# and fetches the rest itself. Not with a beta chosen (another manifest), nor
+# when the manifest is the installed one's.
+# get BASE [CURL-ARG...]: fetch what is missing of ./packages from BASE.
+get() {
+	base=$1; shift
+	while read -r f h; do
+		[ -e "$P/$f" ] || printf 'url = "%s/%s"\\noutput = "%s/%s"\\n' "$base" "$f" "$here/part" "$f"
+	done <"$here/packages" >"$here/fetch"
+	[ -s "$here/fetch" ] || return 0
+	rm -rf "$here/part"; mkdir "$here/part"
+	echo "Downloading $(grep -c ^url "$here/fetch") Steam packages from $base"
+	curl -fL --parallel --parallel-max 6 "$@" -K "$here/fetch" || true
+	while read -r f h; do
+		[ -e "$here/part/$f" ] || continue
+		echo "$h  $here/part/$f" | sha256sum -c --status - && mv "$here/part/$f" "$P/$f" || echo "$f: incomplete or damaged, dropped"
+	done <"$here/packages"
+	rm -rf "$here/part" "$here/fetch"
+}
+if [ ! -s "$P/beta" ] && curl -fsSL --max-time 30 -o "$here/manifest" "$CDN/steam_client_linuxarm64" &&
+	! { [ -e "$P/steam_client_linuxarm64.installed" ] && cmp -s "$here/manifest" "$P/steam_client_linuxarm64.manifest"; }; then
+	# Each package's compressed file (zipvz) where it has one, as Steam does.
+	awk -F'"' '
+		$2 == "file" || $2 == "zipvz" { f = $4 }
+		$2 == "sha2" || $2 == "sha2vz" { h = $4 }
+		/}/ { if (f != "" && h != "") print f, h; f = h = "" }' "$here/manifest" >"$here/packages"
+	# The page's mirror, where the page routes its name (the browser fetches
+	# it then, not the guest's network); what it lacks, from Valve.
+	case $(getent hosts mirror.unkernel.dev 2>/dev/null) in
+	198.51.100.*) get http://mirror.unkernel.dev/steam ;;
+	esac
+	get "$CDN" --retry 3
+fi
 if [ ! -x "$R/steamrtarm64/steam" ]; then
-	# The package's name changes with every client release: take it and its
-	# SHA-256 from the manifest.
-	echo "Reading $CDN/steam_client_linuxarm64"
-	fh=$(curl -fsSL "$CDN/steam_client_linuxarm64" | awk -F'"' '
-		$2 == "bins_linuxarm64_linuxarm64" { p = 1 }
-		p && $2 == "file" { f = $4 }
-		p && $2 == "sha2" { print f, $4; exit }')
-	f=\${fh% *} h=\${fh#* }
-	[ -n "$f" ] && [ "$f" != "$h" ] || { echo "the manifest names no bins_linuxarm64_linuxarm64 package"; exit 1; }
-	echo "Downloading $f (about 110 MB)"
-	curl -fL --retry 3 -o "$here/client.zip" "$CDN/$f"
-	echo "$h  $here/client.zip" | sha256sum -c -
-	mkdir -p "$R"
+	f=$(awk '/^bins_linuxarm64_linuxarm64[.]/ { print $1 }' "$here/packages" 2>/dev/null || true)
+	[ -n "$f" ] && [ -e "$P/$f" ] || { echo "Steam's client did not download: run this again"; exit 1; }
+	echo "Unpacking the client"
+	case $f in
+	*.vz.*)
+		# Valve's VZ: "VZa", 4 bytes, LZMA's 5 property bytes, the LZMA data,
+		# then a CRC, the size (4 bytes) and "zv". As an .lzma file: the
+		# properties, the size in 8 bytes, the data.
+		{ tail -c +8 "$P/$f" | head -c 5; tail -c 6 "$P/$f" | head -c 4; head -c 4 /dev/zero; tail -c +13 "$P/$f" | head -c -10; } 2>/dev/null |
+			xz -dc --format=lzma >"$here/client.zip" ;;
+	*) cp "$P/$f" "$here/client.zip" ;;
+	esac
 	unzip -o -q "$here/client.zip" steamrtarm64/steam -d "$R"
 	chmod 755 "$R/steamrtarm64" "$R/steamrtarm64/steam"
 	rm -f "$here/client.zip"
@@ -97,16 +133,18 @@ rm -rf "$R/compatibilitytools.d/box64"
 mkdir -p "$R/compatibilitytools.d/kw-native"
 cp -p "$here"/kw-native/* "$R/compatibilitytools.d/kw-native/"
 # Games run as they are: Steam's FEX tool (it comes with the first game)
-# starts usr/bin/FEX COMMAND...; put ./fex-shim there, which runs the command
-# itself.
-# Done again after Steam updated the tool.
-fex=$R/steamapps/common/FEX-Emu/usr/bin/FEX
-if [ -f "$fex" ] && [ "$(head -c 4 "$fex" | tail -c 3)" = ELF ]; then
-	mv "$fex" "$fex.real"
-	cp "$here/fex-shim" "$fex"
-	chmod 755 "$fex"
-	echo "Steam's FEX now runs games as they are ($fex; the original is FEX.real)"
-fi
+# starts them with fex-compat-tool VERB -- COMMAND...; put ./fex-shim there,
+# which runs the command itself. Looked at for as long as this script runs:
+# Steam installs the tool, and updates it, while it runs.
+fex=$R/steamapps/common/FEX-Emu/fex-compat-tool
+native_fex() {
+	[ -f "$fex" ] && ! cmp -s "$here/fex-shim" "$fex" || return 0
+	grep -q kw-fex-shim "$fex" || cp -p "$fex" "$fex.real"
+	cp "$here/fex-shim" "$fex.new" && chmod 755 "$fex.new" && mv "$fex.new" "$fex" &&
+		echo "Steam's FEX tool now runs games as they are ($fex; the original is fex-compat-tool.real)"
+}
+native_fex
+while sleep 1 && kill -0 $$ 2>/dev/null; do native_fex || true; done &
 # The client cannot read a CPU frequency here and says so on every start.
 export CPU_MHZ=\${CPU_MHZ:-2000}
 # steamwebhelper.sh pins the UI to CPUs 2 to 6 (taskset 0x7c), which fails on
@@ -138,7 +176,7 @@ exit "$st"
 `;
 
 // A Steam Play compatibility tool (compatibilitytools.d) that runs a game's
-// command as it is, so that the kernel runs its x86 binary (.agents/x64.md)
+// command as it is, so that the kernel runs its x86 binary (kwemu/.agents/x64.md)
 // instead of the FEX tool Steam installs, which wants the Steam Frame's x86
 // root file system (/usr/share/guestos/fex-mesa).
 const NATIVE_TOOL = `"compatibilitytools"
@@ -170,14 +208,37 @@ shift
 exec "$@"
 `;
 
-// What steam.sh puts in place of the FEX tool's emulator
-// (steamapps/common/FEX-Emu/usr/bin/FEX, kept beside it as FEX.real): Steam
-// starts every x86 game through that tool, whichever compatibility tool the
-// game has, and its FEX has no x86 root file system here.
+/** What the container takes from the system for a game's graphics, for each x86 architecture. */
+const X86_LIBS = [
+	"libc6", "libgcc-s1", "libstdc++6", "libcrypt1", "libudev1", "libx11-6", "libxcb1", "libxcb-dri3-0", "libxinerama1",
+	"libgl1", "libegl1", "libgbm1", "libgl1-mesa-dri",
+].flatMap((p) => [`${p}:amd64`, `${p}:i386`]);
+
+// What steam.sh puts in place of the FEX tool's fex-compat-tool
+// (steamapps/common/FEX-Emu, kept beside it as fex-compat-tool.real): Steam
+// starts every x86 game through it, whichever compatibility tool the game
+// has. The original names FEX to the game's container
+// (STEAM_COMPAT_EMULATOR), which then starts arm64 programs (FEXCompatTool)
+// that an x86 container cannot load; without it the container is plain x86.
 const FEX_SHIM = `#!/bin/sh
-# FEX COMMAND...: in place of Steam's FEX (FEX.real, beside this), run the
-# command as it is: the kernel runs an x86 binary itself.
-echo "$(date +%T) $*" >>/tmp/kw-fex-shim.log
+# fex-compat-tool VERB -- COMMAND...: in place of Steam's (.real, beside
+# this), run the command as it is: the kernel runs an x86 binary itself.
+log=/tmp/kw-fex-shim.log
+echo "$(date +%T) $*" >>$log
+case $1 in run|waitforexitandrun) shift ;; esac
+[ "$1" != -- ] || shift
+# The arm64 overlay, which no x86 program can load.
+unset LD_PRELOAD
+# The container takes its GL and libc from the system: once, Debian's x86 ones.
+libs="${X86_LIBS.join(" ")}"
+if [ "$(dpkg-query -W -f '\${db:Status-Status}\\n' $libs 2>/dev/null | grep -cx installed)" != ${X86_LIBS.length} ]; then
+	echo "Installing the x86 graphics libraries (once)" | tee -a $log
+	{
+		sudo -n dpkg --add-architecture amd64 && sudo -n dpkg --add-architecture i386 &&
+			sudo -n apt-get update -q &&
+			sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends -o DPkg::Lock::Timeout=600 $libs
+	} </dev/null >>$log 2>&1 || echo "The x86 graphics libraries did not install (see $log)" >&2
+fi
 exec "$@"
 `;
 

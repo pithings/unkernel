@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# Sourced by the guest/ (through guest/lib/stage.sh) and graphics/ build scripts
-# (bash): install_tree SRC DEST, the files of the mirror tree SRC
+# Sourced by the base/, distros/ (through distros/lib/stage.sh) and graphics/
+# build scripts (bash): install_tree SRC DEST, the files of the mirror tree SRC
 # (initramfs/, rootfs/) into DEST at the same paths.
 #
 # A mirror tree holds files at their installed path and name. Each starts

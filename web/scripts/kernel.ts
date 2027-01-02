@@ -14,15 +14,23 @@
 //      or VERCEL is set, whose builds have no vendor/ and must ship a
 //      release): vendor/build/bundle/unkernel.wasm and at least one image
 //      in vendor/build/distro/ (kernel/build.sh base and distro, or all).
-//   3. Else the Latest GitHub release of this repository (KW_KERNEL_RELEASE=
-//      <tag>: that one), which must carry page.json (web/scripts/page-assets.ts;
-//      the release workflow attaches it); a release without it (every one
-//      before v0.2.0-261127-3b71fa5) is refused with what to do instead.
+//   3. KW_KERNEL_RELEASE=<tag>: that SDK release of this repository (v*),
+//      which must carry page.json (web/scripts/page-assets.ts; the release
+//      workflow attaches it); a release without it (every one before
+//      v0.2.0-261127-3b71fa5) is refused with what to do instead.
+//   4. Else the newest releases of the components the page is made of
+//      (.github/workflows/release.yml): base-v* (the kernels: base.json),
+//      distros-v* (the images: distros.json) and graphics-v* (the GL
+//      renderer and the Vulkan translator: graphics.json), each the one
+//      published last, or the one KW_BASE_RELEASE, KW_DISTROS_RELEASE or
+//      KW_GRAPHICS_RELEASE names. Whatever the images were built on, they
+//      run on that base (an image may meet a newer base).
 // It logs which it picked and why (a page build between two lines of =).
 // The About dialog says "local build" for 1 and 2 and names the release
-// for 3.
+// for 3, the base's for 4.
 //
-// A release: only page.json is downloaded (at build time, and when a dev
+// A release: only its index is downloaded (page.json, or the three
+// components'; at build time, and when a dev
 // server starts), and the page loads everything from the release mirror
 // (KW_MIRROR, default
 // https://mirror.unkernel.dev/github/pithings/unkernel/releases/download,
@@ -32,8 +40,8 @@
 // the SDK), the GL renderer and the images as they are (the images read
 // with Range requests). Nothing is copied into the output. The mirror
 // answers only the origins it knows (unkernel.dev, localhost, LAN
-// addresses, *.vercel.app). page.json must say this checkout's ABI, or the
-// build fails.
+// addresses, *.vercel.app). The index (page.json, base.json) must say this
+// checkout's ABI, or the build fails.
 //
 // For a local build (1 and 2):
 // The kernel's URLs: the dev server serves the base's UP and SMP bundles
@@ -51,7 +59,7 @@
 // The guest GL renderer (createKernel({ gl }), the page's GL option):
 // virgl.mjs and virgl.wasm (graphics/virgl/wasm/build.sh), optional. KW_GL=<dir> gives
 // them (KW_GL=0: none); else a local build's vendor/build/gl-wasm/ with a
-// local kernel, or the release's (page.json's gl) on the mirror.
+// local kernel, or the release's (page.json's gl, graphics.json) on the mirror.
 // Without them the page offers no GL. The dev server serves them at
 // /_gl/virgl.mjs and /_gl/virgl.wasm; a build emits both into
 // /assets/virgl-<16 hex digits of their sha256>/, side by side, because
@@ -60,15 +68,15 @@
 // The guest Vulkan renderer's SPIR-V to WGSL translator (createKernel({ vk }),
 // the page's Vulkan option): kwvk-naga.wasm (graphics/kwvk/naga/build.sh), optional,
 // picked the same way: KW_VK=<dir> (KW_VK=0: none), else a local build's
-// vendor/build/vk/ with a local kernel, else the release's (page.json's vk)
-// on the mirror. Without it the page offers no Vulkan. The dev server serves it at
+// vendor/build/vk/ with a local kernel, else the release's (page.json's vk,
+// graphics.json) on the mirror. Without it the page offers no Vulkan. The dev server serves it at
 // /_vk/kwvk-naga.wasm; a build emits it as /assets/kwvk-naga-<16 hex digits
 // of its sha256>.wasm.
 //
 // The Windows programs of the launcher's Wine apps (web/src/apps/wine.ts; Wine
 // itself comes from the upstream releases, in the page): wine-programs.bin,
 // which the page's build and the dev server make from source whatever the
-// kernel is (guest/wine/programs.sh: nothing to do when it is up to date,
+// kernel is (web/wine/programs.sh: nothing to do when it is up to date,
 // else about 15 s, and an 87 MB toolchain the first time), in
 // vendor/build/wine/, on Vercel in .vercel/cache/, which it keeps from one
 // build to the next. KW_WINE_PROGRAMS=<file> is a ready one,
@@ -94,13 +102,17 @@
 //   KW_GL=<dir> | 0           the GL renderer (virgl.mjs, virgl.wasm) | none
 //   KW_VK=<dir> | 0           the Vulkan translator (kwvk-naga.wasm) | none
 //   KW_WINE_PROGRAMS=<file> | 0  the Wine apps' programs (wine-programs.bin), not built | none
-//   KW_KERNEL_RELEASE=<tag>   this release instead of the newest (e.g. v0.2.0)
+//   KW_KERNEL_RELEASE=<tag>   this SDK release (its page.json) instead of the
+//                             components' releases
+//   KW_BASE_RELEASE=<tag>, KW_DISTROS_RELEASE=<tag>, KW_GRAPHICS_RELEASE=<tag>
+//                             this release of a component instead of its
+//                             newest
 //   KW_MIRROR=<url>           the release mirror (the base before /<tag>/<file>)
 //   KW_LOCAL=1 | 0            use a local build when there is one (default,
 //                             except when CI or VERCEL is set) | never
 //   GITHUB_TOKEN, GH_TOKEN    for the GitHub API (60 requests an hour without
-//                             one; past that, github.com's /releases/latest
-//                             redirect is used)
+//                             one; past that, github.com's release feed is
+//                             used, which has the last ten releases)
 //   KW_GITHUB_API, KW_GITHUB  the API and web origins (default
 //                             https://api.github.com, https://github.com):
 //                             a stand-in server for testing
@@ -124,7 +136,7 @@ const PAGE_DIR = `${DIR}page/`;
 /** A local build's base bundle and images. */
 const LOCAL_BASE = `${ROOT}vendor/build/bundle/unkernel.wasm`;
 const LOCAL_DISTROS = `${ROOT}vendor/build/distro/`;
-/** The Wine apps' programs (guest/wine/programs.sh). */
+/** The Wine apps' programs (web/wine/programs.sh). */
 export const WINE_PROGRAMS_FILE = "wine-programs.bin";
 const WINE_PROGRAMS = `${ROOT}${process.env.VERCEL ? ".vercel/cache/unkernel" : "vendor/build/wine"}/${WINE_PROGRAMS_FILE}`;
 const BASE_ASSET = "unkernel.wasm";
@@ -213,9 +225,10 @@ export interface PageArtifactFiles {
 	sha256: string;
 }
 
-/** One entry of distros.json (guest/tools/distros-json.mjs). */
+/** One entry of distros.json (distros/tools/distros-json.mjs). */
 interface IndexEntry { name: string; file: string; size: number; sha256: string; image?: string | null }
-interface DistrosIndex { abi: number | null; base: string | null; distros: IndexEntry[] }
+/** distros.json (one from an older release has more fields, which nothing reads). */
+interface DistrosIndex { distros: IndexEntry[] }
 const UA = { "user-agent": "unkernel-web-build" };
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const log = (msg: string) => console.log(`[kernel] ${msg}`);
@@ -244,17 +257,17 @@ async function fileSha256(file: string): Promise<string> {
 	return sum;
 }
 
-/** This checkout's include/kw_emu.h KW_ABI_VERSION. */
+/** This checkout's kwemu/include/kw_emu.h KW_ABI_VERSION. */
 async function wantAbi(): Promise<number> {
-	const h = await readFile(`${ROOT}include/kw_emu.h`, "utf8");
+	const h = await readFile(`${ROOT}kwemu/include/kw_emu.h`, "utf8");
 	const want = Number(/^#define KW_ABI_VERSION (\d+)$/m.exec(h)?.[1]);
-	if (!Number.isInteger(want)) throw new Error("include/kw_emu.h: no KW_ABI_VERSION");
+	if (!Number.isInteger(want)) throw new Error("kwemu/include/kw_emu.h: no KW_ABI_VERSION");
 	return want;
 }
 
-/** A base bundle's kwemu ABI and base id (kernel/tools/bundle.mjs, guest/tools/distros-json.mjs). */
+/** A base bundle's kwemu ABI and base id (kernel/tools/bundle.mjs). */
 export async function bundleInfo(bytes: Uint8Array): Promise<{ abi: number | null; base: string | null }> {
-	const { bundleInfo } = (await import(new URL("../../guest/tools/distros-json.mjs", import.meta.url).href)) as {
+	const { bundleInfo } = (await import(new URL("../../kernel/tools/bundle.mjs", import.meta.url).href)) as {
 		bundleInfo(wasm: Uint8Array): { abi: number | null; base: string | null };
 	};
 	return bundleInfo(bytes);
@@ -299,7 +312,7 @@ function localPolicy(): { ok: boolean; why: string } {
 	const on = (k: string) => !!process.env[k] && process.env[k] !== "0" && process.env[k] !== "false";
 	const ci = on("VERCEL") ? "VERCEL" : on("CI") ? "CI" : "";
 	if (ci) return { ok: false, why: `${ci} is set; KW_LOCAL=1 would use a local build` };
-	return { ok: true, why: "auto-detected; KW_LOCAL=0 takes the newest release" };
+	return { ok: true, why: "auto-detected; KW_LOCAL=0 takes the newest releases" };
 }
 
 /** distros.json in `dir`, if there is a readable one. */
@@ -340,7 +353,7 @@ async function localSource(base: string, images: PageImage[], why: string): Prom
 	checkWasm(bytes, rel(base));
 	const want = await wantAbi();
 	const { abi } = await bundleInfo(bytes);
-	if (abi !== want) log(`warning: ${rel(base)} has kwemu ABI ${abi ?? "unknown"}, this checkout's include/kw_emu.h has ${want} (a stale local build?)`);
+	if (abi !== want) log(`warning: ${rel(base)} has kwemu ABI ${abi ?? "unknown"}, this checkout's kwemu/include/kw_emu.h has ${want} (a stale local build?)`);
 	return { why, kernel: { tag: "local", date: (await stat(base)).mtime.toISOString(), sha256: sha256(bytes) }, linux: banner(bytes), base, distros: images, gx: eachGx(() => ({ local: null, why: "" })), winePrograms: null, wineProgramsWhy: "", remote: null };
 }
 
@@ -350,42 +363,31 @@ async function localSource(base: string, images: PageImage[], why: string): Prom
 interface Asset { url: string; sha256?: string }
 interface Resolved { tag: string; date: string; assets: Map<string, Asset> | null }
 
-/**
- * The release to use: from the API (with the assets' digests), else from
- * the web's /releases/latest redirect (assets unknown). The newest is the
- * one GitHub marks Latest: release lists and the release feed are not in
- * publishing order (tags of one version and day, v0.2.0-<date>-<hash>,
- * sort by their hash).
- */
-async function resolve(want?: string): Promise<Resolved> {
-	const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
-	const res = await fetch(`${GITHUB_API}/repos/${REPO}/releases/${want ? `tags/${want}` : "latest"}`, {
-		headers: { ...UA, accept: "application/vnd.github+json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-	});
+/** The release `want`: from the API (with the assets' digests), else by its download URLs (assets unknown). */
+async function resolve(want: string): Promise<Resolved> {
+	const res = await fetch(`${GITHUB_API}/repos/${REPO}/releases/tags/${want}`, { headers: apiHeaders() });
 	if (res.ok) {
 		const r = await res.json() as { tag_name: string; published_at: string; assets: { name: string; browser_download_url: string; digest?: string | null }[] };
 		const assets = new Map(r.assets.map((a) => [a.name, { url: a.browser_download_url, sha256: a.digest?.replace(/^sha256:/, "") || undefined }]));
 		return { tag: r.tag_name, date: r.published_at, assets };
 	}
-	if (res.status === 404) throw new Error(want ? `${REPO} has no release ${want}` : `${REPO} has no releases`);
-	// Rate limited (or the API is down): the web's redirect has no limit, but no assets.
-	log(`GitHub API: ${res.status} ${res.statusText}; using ${GITHUB}/${REPO}/releases/latest`);
-	let tag = want;
-	if (!tag) {
-		const latest = await fetch(`${GITHUB}/${REPO}/releases/latest`, { headers: UA, redirect: "manual" });
-		tag = /\/releases\/tag\/([^/?#]+)/.exec(latest.headers.get("location") ?? "")?.[1];
-		if (!tag) throw new Error(`${GITHUB}/${REPO}/releases/latest: ${latest.status} ${latest.statusText}, no release`);
-		tag = decodeURIComponent(tag);
-	}
-	return { tag, date: "", assets: null };
+	if (res.status === 404) throw new Error(`${REPO} has no release ${want}`);
+	// Rate limited (or the API is down).
+	log(`GitHub API: ${res.status} ${res.statusText}; using ${GITHUB}/${REPO}/releases/download/${want}`);
+	return { tag: want, date: "", assets: null };
 }
+
+const apiHeaders = () => {
+	const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+	return { ...UA, accept: "application/vnd.github+json", ...(token ? { authorization: `Bearer ${token}` } : {}) };
+};
 
 /** The error for a release without page.json. */
 const notThisLayout = (tag: string, missing: string, why: string) => new Error(
 	`release ${tag} of ${REPO} has no ${missing}: it predates the page loading its files from the release mirror ` +
 	`(every release before v0.2.0-261127-3b71fa5), or is incomplete. Build locally (kernel/build.sh all; ` +
 	`a page build then uses vendor/build, or point KW_KERNEL and KW_DISTROS at a build) or cut a release ` +
-	`(.github/workflows/release.yml), or pick a release that has it (KW_KERNEL_RELEASE=<tag>). ` +
+	`(.github/workflows/release.yml with sdk checked), or pick a release that has it (KW_KERNEL_RELEASE=<tag>). ` +
 	`No local build was used (${why})`);
 
 /** Download `name` of release `r` (its API URL, else the usual download URL); check the API's digest. */
@@ -401,21 +403,26 @@ async function download(r: Resolved, name: string, why: string): Promise<Uint8Ar
 	return bytes;
 }
 
-/** distros.json's content, checked: this checkout's ABI, well-formed entries, at least one image. */
-function checkIndex(j: DistrosIndex, tag: string, want: number): IndexEntry[] {
-	if (j.abi !== want) {
-		throw new Error(`release ${tag}: distros.json says kwemu ABI ${j.abi ?? "unknown"}, this checkout's include/kw_emu.h has ${want}: ` +
-			`the release was built for another guest CPU or kernel contract. Cut a release from this checkout first (.github/workflows/release.yml), ` +
-			`build from a local build (KW_LOCAL=1, or KW_KERNEL and KW_DISTROS) or pick a matching release (KW_KERNEL_RELEASE=<tag>)`);
-	}
-	if (!Array.isArray(j.distros) || !j.distros.length) throw new Error(`release ${tag}: distros.json lists no images`);
-	for (const d of j.distros) {
+/** An index's ABI (page.json's or base.json's, which is its bundle's), checked: this checkout's. */
+function checkAbi(abi: number | null | undefined, what: string, want: number): void {
+	if (abi === want) return;
+	throw new Error(`${what} says kwemu ABI ${abi ?? "unknown"}, this checkout's kwemu/include/kw_emu.h has ${want}: ` +
+		`the release was built for another guest CPU or kernel contract. Cut a release from this checkout first (.github/workflows/release.yml), ` +
+		`build from a local build (KW_LOCAL=1, or KW_KERNEL and KW_DISTROS) or pick a matching release (KW_BASE_RELEASE=<tag>, KW_KERNEL_RELEASE=<tag>)`);
+}
+
+/** An index's images (page.json's or distros.json's), checked: well-formed entries, at least one image. */
+function checkImages(distros: IndexEntry[] | undefined, what: string): IndexEntry[] {
+	if (!Array.isArray(distros) || !distros.length) throw new Error(`${what} lists no images`);
+	for (const d of distros) {
 		const m = IMAGE_RE.exec(String(d.file));
 		if (!m || m[1] !== d.name || !Number.isSafeInteger(d.size) || d.size <= 0 || !/^[0-9a-f]{64}$/.test(String(d.sha256)))
-			throw new Error(`release ${tag}: distros.json: a bad entry ${JSON.stringify(d)}`);
+			throw new Error(`${what}: a bad entry ${JSON.stringify(d)}`);
 	}
-	return j.distros;
+	return distros;
 }
+
+const okFile = (f: PageFile | null | undefined) => !!f && /^[a-z0-9.-]+$/.test(f.file) && Number.isSafeInteger(f.size) && /^[0-9a-f]{64}$/.test(f.sha256);
 
 // ---------------------------------------------------------------------------
 // The release mirror (see the top).
@@ -435,9 +442,8 @@ type PageArtifacts = Partial<Record<GxKey, PageFile | PageFile[] | null>>;
 /** The release mirror's base (see the top). */
 const MIRROR = (process.env.KW_MIRROR || DEFAULT_MIRROR).replace(/\/+$/, "");
 
-/** The release's page.json as the page's source, its files on the mirror (see the top); `why`: why no local build. */
-async function releaseSource(why: string): Promise<PageSource> {
-	const want = process.env.KW_KERNEL_RELEASE || undefined;
+/** The release `want`'s page.json as the page's source, its files on the mirror (see the top); `why`: why no local build. */
+async function releaseSource(want: string, why: string): Promise<PageSource> {
 	let r: Resolved;
 	try {
 		r = await resolve(want);
@@ -449,9 +455,8 @@ async function releaseSource(why: string): Promise<PageSource> {
 	let j: PageJson & PageArtifacts;
 	try { j = JSON.parse(Buffer.from(bytes).toString("utf8")) as PageJson & PageArtifacts; }
 	catch { throw new Error(`release ${r.tag}: ${PAGE_ASSET} is not JSON`); }
-	const abi = await wantAbi();
-	const entries = checkIndex({ abi: j.abi, base: j.base, distros: j.distros }, r.tag, abi);
-	const okFile = (f: PageFile | null | undefined) => !!f && /^[a-z0-9.-]+$/.test(f.file) && Number.isSafeInteger(f.size) && /^[0-9a-f]{64}$/.test(f.sha256);
+	checkAbi(j.abi, `release ${r.tag}: ${PAGE_ASSET}`, await wantAbi());
+	const entries = checkImages(j.distros, `release ${r.tag}: ${PAGE_ASSET}`);
 	const okArtifact = (a: GxArtifact, e: PageFile | PageFile[] | null | undefined) =>
 		!e || (a.files.length === 1 ? !Array.isArray(e) && okFile(e) : Array.isArray(e) && e.length === a.files.length && e.every(okFile));
 	if (!okFile(j.kernel) || (j.kernelSmp && !okFile(j.kernelSmp)) || !GX_ARTIFACTS.every((a) => okArtifact(a, j[a.key])))
@@ -477,6 +482,107 @@ async function releaseSource(why: string): Promise<PageSource> {
 		gx: eachGx((a) => ({ local: null, why: gx[a.key] ? `release ${r.tag} on the mirror` : `release ${r.tag} has no ${a.files.join(" and ")}` })),
 		winePrograms: null, wineProgramsWhy: "",
 		remote: { kernel: pick(j.kernel), kernelSmp: j.kernelSmp ? pick(j.kernelSmp) : null, gx },
+	};
+}
+
+// ---------------------------------------------------------------------------
+// The components' releases (see the top).
+
+const COMPONENTS = {
+	base: { index: "base.json", env: "KW_BASE_RELEASE" },
+	distros: { index: "distros.json", env: "KW_DISTROS_RELEASE" },
+	graphics: { index: "graphics.json", env: "KW_GRAPHICS_RELEASE" },
+} as const;
+type Component = keyof typeof COMPONENTS;
+interface Found { tag: string; date: string }
+
+/**
+ * The newest release of each of `need`: the one published last. From the
+ * API's list, else from the web's release feed, which has the last ten
+ * releases. These releases are not marked Latest (that is the SDK's), and a
+ * tag's date and commit say nothing of two of one day.
+ */
+async function newest(need: Component[]): Promise<Map<Component, Found>> {
+	const found = new Map<Component, Found>();
+	const take = (tag: string, date: string) => {
+		const c = need.find((c) => tag.startsWith(`${c}-v`));
+		if (c && date > (found.get(c)?.date ?? "")) found.set(c, { tag, date });
+	};
+	// Newest first: a page that has one of a component has its newest.
+	for (let page = 1; need.length && found.size < need.length && page <= 10; page++) {
+		const res = await fetch(`${GITHUB_API}/repos/${REPO}/releases?per_page=100&page=${page}`, { headers: apiHeaders() });
+		if (!res.ok) {
+			// Rate limited (or the API is down): the feed has no limit.
+			log(`GitHub API: ${res.status} ${res.statusText}; using ${GITHUB}/${REPO}/releases.atom`);
+			const feed = await fetch(`${GITHUB}/${REPO}/releases.atom`, { headers: UA });
+			if (!feed.ok) throw new Error(`${GITHUB}/${REPO}/releases.atom: ${feed.status} ${feed.statusText}`);
+			found.clear();
+			for (const [entry] of (await feed.text()).matchAll(/<entry>[\s\S]*?<\/entry>/g)) {
+				const tag = /\/releases\/tag\/([^"<?#]+)/.exec(entry)?.[1], date = /<updated>([^<]+)<\/updated>/.exec(entry)?.[1];
+				if (tag && date) take(decodeURIComponent(tag), date);
+			}
+			break;
+		}
+		const list = await res.json() as { tag_name: string; published_at: string | null; draft: boolean }[];
+		for (const r of list) if (!r.draft && r.published_at) take(r.tag_name, r.published_at);
+		if (list.length < 100) break;
+	}
+	for (const c of need) {
+		if (!found.has(c)) throw new Error(`no ${c}-v* release found (set GITHUB_TOKEN if the API refused, or name one: ${COMPONENTS[c].env}=<tag>)`);
+	}
+	return found;
+}
+
+/** The index of the component `c`'s release `tag`. */
+async function componentIndex<T>(c: Component, tag: string): Promise<T> {
+	const url = `${GITHUB}/${REPO}/releases/download/${encodeURIComponent(tag)}/${COMPONENTS[c].index}`;
+	const res = await fetch(url, { headers: UA });
+	if (!res.ok) throw new Error(`${url}: ${res.status} ${res.statusText}`);
+	try { return await res.json() as T; }
+	catch { throw new Error(`release ${tag}: ${COMPONENTS[c].index} is not JSON`); }
+}
+
+/** The newest base, distros and graphics releases as the page's source, their files on the mirror (see the top); `why`: why no local build. */
+async function componentsSource(why: string): Promise<PageSource> {
+	const all = Object.keys(COMPONENTS) as Component[];
+	const given = new Map(all.flatMap((c) => (process.env[COMPONENTS[c].env] ? [[c, { tag: process.env[COMPONENTS[c].env]!, date: "" }] as const] : [])));
+	let tags: Map<Component, Found>;
+	try {
+		tags = new Map([...(await newest(all.filter((c) => !given.has(c)))), ...given]);
+	} catch (e) {
+		throw new Error(`cannot find the page's releases on ${REPO}'s GitHub releases: ${(e as Error).message}. ` +
+			`No local build was used (${why}): build locally (kernel/build.sh all) or give KW_KERNEL and KW_DISTROS`);
+	}
+	const tag = (c: Component) => tags.get(c)!.tag;
+	const url = (c: Component, name: string) => `${MIRROR}/${encodeURIComponent(tag(c))}/${name}`;
+	const [base, images, graphics] = await Promise.all([
+		componentIndex<{ abi: number | null; linux: string; kernel: PageFile; kernelSmp: PageFile | null; files?: PageFile[] }>("base", tag("base")),
+		componentIndex<DistrosIndex>("distros", tag("distros")),
+		componentIndex<{ files?: PageFile[] }>("graphics", tag("graphics")),
+	]);
+	checkAbi(base.abi, `release ${tag("base")}: base.json`, await wantAbi());
+	if (!okFile(base.kernel) || (base.kernelSmp && !okFile(base.kernelSmp))) throw new Error(`release ${tag("base")}: base.json: a bad file entry`);
+	const entries = checkImages(images.distros, `release ${tag("distros")}: distros.json`);
+	if (!Array.isArray(graphics.files) || !graphics.files.every(okFile)) throw new Error(`release ${tag("graphics")}: graphics.json: a bad file entry`);
+	const has = new Set(graphics.files.map((f) => f.file));
+	// A single file gzipped where the release has that (the SDK gunzips it); a
+	// module as it is: the page imports it, and it loads the other files next to itself.
+	const gx = eachGx((a) => {
+		if (!a.files.every((f) => has.has(f))) return null;
+		const main = a.files[0];
+		return url("graphics", a.files.length === 1 && has.has(`${main}.gz`) ? `${main}.gz` : main);
+	});
+	const pick = (f: PageFile) => url("base", f.gz?.file ?? f.file);
+	const distros = entries.map((d) => ({
+		name: d.name, url: url("distros", d.file), size: d.size, file: "", sha256: d.sha256, ...(d.image ? { imageId: d.image } : {}),
+	})).sort(byName);
+	return {
+		why: `releases ${all.map(tag).join(", ")} on the mirror ${MIRROR} (${why})`,
+		kernel: { tag: tag("base"), date: tags.get("base")!.date, sha256: base.files?.find((f) => f.file === BASE_ASSET)?.sha256 ?? "" },
+		linux: base.linux, base: "", distros,
+		gx: eachGx((a) => ({ local: null, why: gx[a.key] ? `release ${tag("graphics")} on the mirror` : `release ${tag("graphics")} has no ${a.files.join(" and ")}` })),
+		winePrograms: null, wineProgramsWhy: "",
+		remote: { kernel: pick(base.kernel), kernelSmp: base.kernelSmp ? pick(base.kernelSmp) : null, gx },
 	};
 }
 
@@ -529,17 +635,17 @@ async function withWinePrograms(s: PageSource): Promise<PageSource> {
 	if (kw === "0") return { ...s, winePrograms: null, wineProgramsWhy: "KW_WINE_PROGRAMS=0" };
 	if (kw) {
 		const winePrograms = await programsFile(path.resolve(kw));
-		if (!winePrograms) throw new Error(`KW_WINE_PROGRAMS=${kw}: no such file (guest/wine/programs.sh)`);
+		if (!winePrograms) throw new Error(`KW_WINE_PROGRAMS=${kw}: no such file (web/wine/programs.sh)`);
 		return { ...s, winePrograms, wineProgramsWhy: `KW_WINE_PROGRAMS=${kw}` };
 	}
-	const slow = setTimeout(() => log("building the Windows programs of the Wine apps (guest/wine/programs.sh; the first time it downloads an 87 MB toolchain; KW_WINE_PROGRAMS=0 does without)"), 1000);
+	const slow = setTimeout(() => log("building the Windows programs of the Wine apps (web/wine/programs.sh; the first time it downloads an 87 MB toolchain; KW_WINE_PROGRAMS=0 does without)"), 1000);
 	const failed = await new Promise<string>((done) => {
-		execFile("bash", [`${ROOT}guest/wine/programs.sh`, WINE_PROGRAMS], { maxBuffer: 1 << 26 }, (e, out, err) => done(e ? `${err}\n${out}\n${e.code === "ENOENT" ? "no bash" : ""}`.trim() || e.message : ""));
+		execFile("bash", [`${ROOT}web/wine/programs.sh`, WINE_PROGRAMS], { maxBuffer: 1 << 26 }, (e, out, err) => done(e ? `${err}\n${out}\n${e.code === "ENOENT" ? "no bash" : ""}`.trim() || e.message : ""));
 	});
 	clearTimeout(slow);
 	if (!failed) return { ...s, winePrograms: await programsFile(WINE_PROGRAMS), wineProgramsWhy: "built from source" };
-	log(`warning: the Windows programs were not built (guest/wine/programs.sh), so the page dims the apps that run them:\n${failed.split("\n").slice(-12).join("\n")}`);
-	return { ...s, winePrograms: null, wineProgramsWhy: "guest/wine/programs.sh failed, above" };
+	log(`warning: the Windows programs were not built (web/wine/programs.sh), so the page dims the apps that run them:\n${failed.split("\n").slice(-12).join("\n")}`);
+	return { ...s, winePrograms: null, wineProgramsWhy: "web/wine/programs.sh failed, above" };
 }
 
 async function choose(): Promise<PageSource> {
@@ -553,7 +659,7 @@ async function choose(): Promise<PageSource> {
 		return localSource(base, images, `${[kk && "KW_KERNEL", kd && "KW_DISTROS"].filter(Boolean).join(" and ")} (a local build)`);
 	}
 	const tag = process.env.KW_KERNEL_RELEASE;
-	if (tag) return releaseSource(`KW_KERNEL_RELEASE=${tag}`);
+	if (tag) return releaseSource(tag, `KW_KERNEL_RELEASE=${tag}`);
 	const policy = localPolicy();
 	let why = policy.why;
 	if (policy.ok) {
@@ -561,7 +667,7 @@ async function choose(): Promise<PageSource> {
 		if (images.length) return localSource(LOCAL_BASE, images, `a local build in vendor/build, ${policy.why}`);
 		why = !(await isFile(LOCAL_BASE)) ? `no ${rel(LOCAL_BASE)} (kernel/build.sh base)` : `no images in ${rel(LOCAL_DISTROS)} (kernel/build.sh distro)`;
 	}
-	return releaseSource(why);
+	return componentsSource(why);
 }
 
 const describe = (s: PageSource) => `${s.kernel.tag === "local" ? "a local build" : `release ${s.kernel.tag}`}${s.remote ? " (mirror)" : ""}, Linux ${s.linux || "?"}; ` +

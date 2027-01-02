@@ -163,7 +163,7 @@ pub fn store_layer_input(module: &mut Module) -> Result<bool, String> {
 	let mut v = f.expressions.append(Expression::Override(ov), Span::UNDEFINED);
 	let mut pre: Vec<Statement> = Vec::new();
 	if kind == ScalarKind::Sint {
-		let c = f.expressions.append(Expression::As { expr: v, kind: ScalarKind::Sint, convert: None }, Span::UNDEFINED);
+		let c = f.expressions.append(Expression::Bitcast { expr: v, ty: module.global_variables[gv].ty }, Span::UNDEFINED);
 		pre.push(Statement::Emit(naga::Range::new_from_bounds(c, c)));
 		v = c;
 	}
@@ -210,7 +210,7 @@ pub fn cull_other_layers(module: &mut Module, location: u32) -> Result<(), Strin
 		let start = e.append(Expression::AccessIndex { base: value, index: li as u32 }, Span::UNDEFINED);
 		let mut layer = start;
 		if lkind == ScalarKind::Sint {
-			layer = e.append(Expression::As { expr: layer, kind: ScalarKind::Uint, convert: None }, Span::UNDEFINED);
+			layer = e.append(Expression::Bitcast { expr: layer, ty: module.overrides[ov].ty }, Span::UNDEFINED);
 		}
 		let cmp = e.append(Expression::Binary { op: naga::BinaryOperator::NotEqual, left: layer, right: ovx }, Span::UNDEFINED);
 		let pos = e.append(Expression::AccessIndex { base: value, index: pi as u32 }, Span::UNDEFINED);

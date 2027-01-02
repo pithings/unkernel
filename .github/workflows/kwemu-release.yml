@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# kwemu release, a part of release.yml: build and pack the kwemu
+# libraries (kwemu/release.sh), a second time with empty caches to compare,
+# beside kwemu's tests (kwemu.yml), and publish them, tagged
+# kwemu-v<version>, when both passed. The packed files are the run's artifact
+# "kwemu-release".
+name: kwemu release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version to build, without the tag's prefix
+        type: string
+        required: true
+      release:
+        description: Publish it (else build and test only)
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/kwemu.yml
+
+  build:
+    name: Build and pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-zig-node
+
+      - name: Build and pack the libraries
+        env:
+          KWEMU_VERSION: ${{ inputs.version }}
+        run: |
+          kwemu/release.sh --build out
+          [ "$(jq -r .commit out/kwemu.json)" = "$GITHUB_SHA" ]
+
+      - name: Build again and compare
+        run: kwemu/release.sh --reproduce out
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kwemu-release
+          path: out/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [build, test]
+    if: ${{ !cancelled() && inputs.release && needs.build.result == 'success' && needs.test.result == 'success' }}
+    permissions:
+      contents: write # the tag and the GitHub release
+    uses: ./.github/workflows/publish-component.yml
+    with:
+      component: kwemu

@@ -251,7 +251,7 @@ fn read_write_storage_images(module: &naga::Module, features: &[String]) -> Resu
 // 64-bit types, early_depth_test...).
 pub fn webgpu_capabilities() -> naga::valid::Capabilities {
 	use naga::valid::Capabilities as C;
-	C::MULTISAMPLED_SHADING | C::STORAGE_TEXTURE_16BIT_NORM_FORMATS | C::CUBE_ARRAY_TEXTURES | C::SHADER_FLOAT16_IN_FLOAT32 | C::SHADER_FLOAT16 | C::SUBGROUP | C::CLIP_DISTANCES | C::DUAL_SOURCE_BLENDING | C::PRIMITIVE_INDEX
+	C::MULTISAMPLED_SHADING | C::STORAGE_TEXTURE_16BIT_NORM_FORMATS | C::CUBE_ARRAY_TEXTURES | C::SHADER_FLOAT16 | C::SUBGROUP | C::CLIP_DISTANCES | C::DUAL_SOURCE_BLENDING | C::PRIMITIVE_INDEX | C::LINEAR_INTERPOLATION
 }
 
 // Set when a module passed only without naga's struct layout checks: a
@@ -416,10 +416,10 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 		let gexp = module.global_expressions.clone();
 		for ep in module.entry_points.iter_mut() {
 			let f = &mut ep.function;
-			prune_constant_ifs(&mut f.body, &f.expressions, &consts, &gexp);
+			prune_constant_ifs(&mut f.body, &f.expressions, &consts, &gexp, &module.types);
 		}
 		for (_, f) in module.functions.iter_mut() {
-			prune_constant_ifs(&mut f.body, &f.expressions, &consts, &gexp);
+			prune_constant_ifs(&mut f.body, &f.expressions, &consts, &gexp, &module.types);
 		}
 	}
 	naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
@@ -748,25 +748,24 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 // `k_pair / (TK / 2)` in a_shmem_index with TK's default 1, in a branch
 // dead for that specialization) is undefined in Vulkan but an error for
 // naga and Tint, even unreachable. It becomes WGSL's run-time result, so
-// no zero divisor reaches the WGSL: x / 0 = x (an identity bitcast) and
+// no zero divisor reaches the WGSL: x / 0 = x (an identity conversion) and
 // x % 0 = 0 (x - x). Only all-zero divisors (vectors: every component).
 fn defuse_zero_division(module: &mut naga::Module) {
 	use naga::{BinaryOperator as B, Expression as E, Literal as L};
-	fn zero(ex: &naga::Arena<E>, h: naga::Handle<E>, m: &naga::Module, depth: u32) -> Option<ScalarKind> {
+	fn zero(ex: &naga::Arena<E>, h: naga::Handle<E>, m: &naga::Module, depth: u32) -> Option<naga::Scalar> {
 		if depth > 8 {
 			return None;
 		}
 		match &ex[h] {
-			E::Literal(L::U32(0) | L::U64(0) | L::U16(0)) => Some(ScalarKind::Uint),
-			E::Literal(L::I32(0) | L::I64(0) | L::I16(0) | L::AbstractInt(0)) => Some(ScalarKind::Sint),
+			E::Literal(l @ (L::U32(0) | L::U64(0) | L::U16(0) | L::I32(0) | L::I64(0) | L::I16(0) | L::AbstractInt(0))) => Some(l.scalar()),
 			E::ZeroValue(ty) => match m.types[*ty].inner {
-				TypeInner::Scalar(sc) | TypeInner::Vector { scalar: sc, .. } if matches!(sc.kind, ScalarKind::Uint | ScalarKind::Sint) => Some(sc.kind),
+				TypeInner::Scalar(sc) | TypeInner::Vector { scalar: sc, .. } if matches!(sc.kind, ScalarKind::Uint | ScalarKind::Sint) => Some(sc),
 				_ => None,
 			},
 			E::Constant(c) => zero(&m.global_expressions, m.constants[*c].init, m, depth + 1),
 			E::Splat { value, .. } => zero(ex, *value, m, depth + 1),
 			E::Compose { components, .. } => {
-				let ks: Vec<Option<ScalarKind>> = components.iter().map(|&c| zero(ex, c, m, depth + 1)).collect();
+				let ks: Vec<Option<naga::Scalar>> = components.iter().map(|&c| zero(ex, c, m, depth + 1)).collect();
 				if !ks.is_empty() && ks.iter().all(|k| k.is_some()) { ks[0] } else { None }
 			}
 			_ => None,
@@ -776,8 +775,8 @@ fn defuse_zero_division(module: &mut naga::Module) {
 		let mut v = Vec::new();
 		for (h, e) in ex.iter() {
 			if let E::Binary { op: op @ (B::Divide | B::Modulo), left, right } = e {
-				if let Some(kind) = zero(ex, *right, m, 0) {
-					v.push((h, if *op == B::Divide { E::As { expr: *left, kind, convert: None } } else { E::Binary { op: B::Subtract, left: *left, right: *left } }));
+				if let Some(target) = zero(ex, *right, m, 0) {
+					v.push((h, if *op == B::Divide { E::As { expr: *left, target } } else { E::Binary { op: B::Subtract, left: *left, right: *left } }));
 				}
 			}
 		}
@@ -812,7 +811,7 @@ fn declare_f16(module: &mut naga::Module) {
 		return;
 	}
 	let uses = |ex: &naga::Arena<Expression>| {
-		ex.iter().any(|(_, e)| matches!(e, Expression::As { kind: ScalarKind::Float, convert: Some(2), .. } | Expression::Literal(Literal::F16(_))))
+		ex.iter().any(|(_, e)| matches!(e, Expression::As { target: Scalar::F16, .. } | Expression::Literal(Literal::F16(_))))
 	};
 	if uses(&module.global_expressions) || module.functions.iter().any(|(_, f)| uses(&f.expressions)) || module.entry_points.iter().any(|ep| uses(&ep.function.expressions)) {
 		module.types.insert(naga::Type { name: None, inner: f16 }, naga::Span::UNDEFINED);
@@ -1102,14 +1101,14 @@ fn inline_compute_main(module: &mut naga::Module) -> bool {
 		let body: Vec<&Statement> = ep.function.body.iter().collect();
 		// (global, argument, the cast between them: spv-in copies a builtin the
 		// module declares signed, as DXC does SV_GroupIndex, through i32())
-		let mut stores: Vec<(naga::Handle<naga::GlobalVariable>, u32, Option<(naga::ScalarKind, Option<u8>)>)> = Vec::new();
+		let mut stores: Vec<(naga::Handle<naga::GlobalVariable>, u32, Option<Expression>)> = Vec::new();
 		let mut callee = None;
 		for st in body {
 			match st {
 				Statement::Store { pointer, value } => {
 					let ex = &ep.function.expressions;
 					let (value, cast) = match ex[*value] {
-						Expression::As { expr, kind, convert } => (expr, Some((kind, convert))),
+						Expression::As { expr, .. } | Expression::Bitcast { expr, .. } => (expr, Some(ex[*value].clone())),
 						_ => (*value, None),
 					};
 					match (&ex[*pointer], &ex[value]) {
@@ -1138,8 +1137,11 @@ fn inline_compute_main(module: &mut naga::Module) -> bool {
 				}
 			}
 			let mut arg = new.expressions.append(Expression::FunctionArgument(i), naga::Span::UNDEFINED);
-			if let Some((kind, convert)) = cast {
-				arg = new.expressions.append(Expression::As { expr: arg, kind, convert }, naga::Span::UNDEFINED);
+			if let Some(mut cast) = cast {
+				if let Expression::As { expr, .. } | Expression::Bitcast { expr, .. } = &mut cast {
+					*expr = arg;
+				}
+				arg = new.expressions.append(cast, naga::Span::UNDEFINED);
 				pre.push(Statement::Emit(naga::Range::new_from_bounds(arg, arg)));
 			}
 			let lp = new.expressions.append(Expression::LocalVariable(l), naga::Span::UNDEFINED);
@@ -1314,13 +1316,13 @@ enum ConstVal {
 	I(i32),
 }
 
-fn const_value(h: naga::Handle<naga::Expression>, ex: &naga::Arena<naga::Expression>, consts: &naga::Arena<naga::Constant>, gexp: &naga::Arena<naga::Expression>, depth: u32) -> Option<ConstVal> {
-	use naga::{BinaryOperator as Bin, Expression as E, Literal as L, MathFunction as M, ScalarKind as K, UnaryOperator as Un};
+fn const_value(h: naga::Handle<naga::Expression>, ex: &naga::Arena<naga::Expression>, consts: &naga::Arena<naga::Constant>, gexp: &naga::Arena<naga::Expression>, types: &naga::UniqueArena<naga::Type>, depth: u32) -> Option<ConstVal> {
+	use naga::{BinaryOperator as Bin, Expression as E, Literal as L, MathFunction as M, UnaryOperator as Un};
 	use ConstVal::*;
 	if depth > 16 {
 		return None;
 	}
-	let get = |h| const_value(h, ex, consts, gexp, depth + 1);
+	let get = |h| const_value(h, ex, consts, gexp, types, depth + 1);
 	Some(match ex[h] {
 		E::Literal(L::Bool(b)) => B(b),
 		E::Literal(L::U32(u)) => U(u),
@@ -1331,12 +1333,22 @@ fn const_value(h: naga::Handle<naga::Expression>, ex: &naga::Arena<naga::Express
 			E::Literal(L::I32(i)) => I(i),
 			_ => return None,
 		},
-		E::As { expr, kind, convert: None | Some(4) } => match (get(expr)?, kind) {
-			(U(u), K::Sint) => I(u as i32),
-			(I(i), K::Uint) => U(i as u32),
-			(v @ U(_), K::Uint) | (v @ I(_), K::Sint) => v,
-			_ => return None,
-		},
+		E::As { expr, .. } | E::Bitcast { expr, .. } => {
+			let to = match ex[h] {
+				E::As { target, .. } => target,
+				E::Bitcast { ty, .. } => match types[ty].inner {
+					TypeInner::Scalar(s) => s,
+					_ => return None,
+				},
+				_ => return None,
+			};
+			match (get(expr)?, to) {
+				(U(u), naga::Scalar::I32) => I(u as i32),
+				(I(i), naga::Scalar::U32) => U(i as u32),
+				(v @ U(_), naga::Scalar::U32) | (v @ I(_), naga::Scalar::I32) => v,
+				_ => return None,
+			}
+		}
 		E::Unary { op, expr } => match (op, get(expr)?) {
 			(Un::LogicalNot, B(b)) => B(!b),
 			(Un::BitwiseNot, U(u)) => U(!u),
@@ -1389,15 +1401,15 @@ fn const_value(h: naga::Handle<naga::Expression>, ex: &naga::Arena<naga::Express
 	})
 }
 
-fn prune_constant_ifs(block: &mut naga::Block, ex: &naga::Arena<naga::Expression>, consts: &naga::Arena<naga::Constant>, gexp: &naga::Arena<naga::Expression>) {
-	let value = |h: naga::Handle<naga::Expression>| match const_value(h, ex, consts, gexp, 0) {
+fn prune_constant_ifs(block: &mut naga::Block, ex: &naga::Arena<naga::Expression>, consts: &naga::Arena<naga::Constant>, gexp: &naga::Arena<naga::Expression>, types: &naga::UniqueArena<naga::Type>) {
+	let value = |h: naga::Handle<naga::Expression>| match const_value(h, ex, consts, gexp, types, 0) {
 		Some(ConstVal::B(b)) => Some(b),
 		_ => None,
 	};
 	// a switch on a constant (DXVK's d3d9 picks a sampler's 2D, 3D or cube
 	// texture, which share a binding, so): only the case it takes, as the
 	// default, its breaks kept
-	let int = |h: naga::Handle<naga::Expression>| match const_value(h, ex, consts, gexp, 0) {
+	let int = |h: naga::Handle<naga::Expression>| match const_value(h, ex, consts, gexp, types, 0) {
 		Some(ConstVal::I(v)) => Some(naga::SwitchValue::I32(v)),
 		Some(ConstVal::U(v)) => Some(naga::SwitchValue::U32(v)),
 		_ => None,
@@ -1420,24 +1432,24 @@ fn prune_constant_ifs(block: &mut naga::Block, ex: &naga::Arena<naga::Expression
 		if let naga::Statement::If { condition, accept, reject } = st {
 			if let Some(b) = value(*condition) {
 				let mut keep = std::mem::take(if b { accept } else { reject });
-				prune_constant_ifs(&mut keep, ex, consts, gexp);
+				prune_constant_ifs(&mut keep, ex, consts, gexp, types);
 				*st = naga::Statement::Block(keep);
 				continue;
 			}
 		}
 		match st {
-			naga::Statement::Block(b) => prune_constant_ifs(b, ex, consts, gexp),
+			naga::Statement::Block(b) => prune_constant_ifs(b, ex, consts, gexp, types),
 			naga::Statement::If { accept, reject, .. } => {
-				prune_constant_ifs(accept, ex, consts, gexp);
-				prune_constant_ifs(reject, ex, consts, gexp);
+				prune_constant_ifs(accept, ex, consts, gexp, types);
+				prune_constant_ifs(reject, ex, consts, gexp, types);
 			}
 			naga::Statement::Loop { body, continuing, .. } => {
-				prune_constant_ifs(body, ex, consts, gexp);
-				prune_constant_ifs(continuing, ex, consts, gexp);
+				prune_constant_ifs(body, ex, consts, gexp, types);
+				prune_constant_ifs(continuing, ex, consts, gexp, types);
 			}
 			naga::Statement::Switch { cases, .. } => {
 				for c in cases.iter_mut() {
-					prune_constant_ifs(&mut c.body, ex, consts, gexp);
+					prune_constant_ifs(&mut c.body, ex, consts, gexp, types);
 				}
 			}
 			_ => {}

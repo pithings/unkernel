@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // llama.cpp: a language model on the guest's Vulkan, which here is this
-// browser's WebGPU (guest Vulkan: the base's ICD, graphics/.agents/vk.md). ggml's
+// browser's WebGPU (guest Vulkan: the image's ICD, graphics/.agents/vk.md). ggml's
 // Vulkan backend runs every layer on the GPU (-ngl 99); the guest's CPU
 // only samples. Debian only (the ICD links glibc).
 //
@@ -10,9 +10,9 @@
 // ggml), so llama.sh fetches llama.cpp's own release build for Ubuntu on
 // arm64 with the Vulkan backend (the URL and SHA-256 below are this app's
 // pin; MIT), checks it and unpacks it into ~/.local/share/llama.cpp/<tag>
-// (77 MiB) on its first run: the guest's own https over the page's
+// (68 MiB) on its first run: the guest's own https over the page's
 // network, since github.com sends no CORS headers and serves https only,
-// so the page cannot fetch it (download.ts). 29 MiB took 3 s on
+// so the page cannot fetch it (download.ts). b12674 (29 MiB) took 3 s on
 // 2026-11-24 (the default Wisp server). It needs libgomp1 and libssl3t64
 // besides the Vulkan loader, which the installer puts in, with
 // vulkan-tools for the check that the guest sees kwvk. Its shaders (an
@@ -46,10 +46,10 @@
 // generated 5.1-6.9 tokens/s (0.25 on the emulated CPU, -ngl 0).
 import type { TerminalApp } from "../types.ts";
 
-const VER = "b12674";
+const VER = "b13865";
 const TARBALL = `https://github.com/ggml-org/llama.cpp/releases/download/${VER}/llama-${VER}-bin-ubuntu-vulkan-arm64.tar.gz`;
 const TARBALL_MIRROR = `github/ggml-org/llama.cpp/releases/download/${VER}/llama-${VER}-bin-ubuntu-vulkan-arm64.tar.gz`;
-const TARBALL_SHA256 = "b909ff920a08a751c79d3d09a335be2b939bc8f73d3bd2841d9fa21dc136b9f8";
+const TARBALL_SHA256 = "4456c362bcd773455b42221666d55332c771a2713e88fa906dc969b3552c334b";
 const MODELS = "https://huggingface.co/ggml-org/models/resolve/main/tinyllamas";
 const MODEL_SHA256 = "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d";
 const MODEL_SIZE = 1185376;
@@ -82,8 +82,8 @@ D='\033[90m' B='\033[1m' R='\033[31m' N='\033[0m'
 say() { printf "$D%s$N\n" "$*"; }
 die() { printf "$R%s$N\n" "$*" >&2; exit 1; }
 
-# Guest Vulkan: the base's ICD, and a device named kwvk.
-[ -e /usr/share/vulkan/icd.d/kw_icd.json ] || die "This guest has no kwvk ICD (/usr/share/vulkan/icd.d/kw_icd.json): the page's kernel bundle has no guest Vulkan."
+# Guest Vulkan: the image's ICD, and a device named kwvk.
+[ -e /usr/share/vulkan/icd.d/kw_icd.json ] || die "This guest has no kwvk ICD (/usr/share/vulkan/icd.d/kw_icd.json): the Debian image was built without it, or is older than the page's kernel bundle."
 # Twice: a program after a lost WebGPU device gets a new one.
 for try in 1 2; do
 	vi=$(vulkaninfo --summary 2>&1) || true
@@ -102,7 +102,7 @@ esac
 if [ ! -x "$DIR/llama-completion" ]; then
 	free=$(df -Pk "$HOME" | awk 'NR == 2 { print int($4 / 1024) }')
 	[ "$free" -ge 120 ] || die "llama.cpp needs 120 MiB on the disk, $free MiB free."
-	printf "$B%s$N\n" "Fetching llama.cpp $VER (Vulkan, arm64: 29 MiB, 77 MiB unpacked) from GitHub"
+	printf "$B%s$N\n" "Fetching llama.cpp $VER (Vulkan, arm64: 27 MiB, 68 MiB unpacked) from GitHub"
 	rm -rf "$DIR.part" && mkdir -p "$DIR.part"
 	dl "$URL" "$MURL_GH" -fL# -o "$DIR.part/llama.tar.gz"
 	echo "$SHA  $DIR.part/llama.tar.gz" | sha256sum -c --quiet || { rm -rf "$DIR.part"; die "llama.cpp: wrong SHA-256, deleted"; }
@@ -172,7 +172,7 @@ esac
 export default {
 	id: "llama",
 	title: "llama.cpp",
-	desc: "A language model on the GPU: llama.cpp's Vulkan backend on this browser's WebGPU (guest Vulkan); a tiny story model (1.1 MiB) and llama.cpp (29 MiB) on first run",
+	desc: "A language model on the GPU: llama.cpp's Vulkan backend on this browser's WebGPU (guest Vulkan); a tiny story model (1.1 MiB) and llama.cpp (27 MiB) on first run",
 	// A llama's head and neck in profile, its ears up (crafted).
 	icon: { svg: '<path d="M8.6 6.4 8.4 2.6Q8.5 1.6 9.3 2.2l1.3 3.4h1l.6-3.3q.4-.8 1 .1l.1 3.8q1.1.7 1.9 1.8l2.2 1.1q1 .5.6 1.6l-.4 1q-.4.7-1.2.5l-3-.6v9.9H8.2v-9.7q-1-1.2-.9-2.9.1-1.6 1.3-2.5Z"/><circle cx="12.2" cy="8.4" r=".8" fill="#ac162c"/>' },
 	colors: ["#ac162c", "#14532d"],

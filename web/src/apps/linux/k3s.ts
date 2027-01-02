@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Kubernetes: k3s in the guest, as a single-node cluster or as a node that
 // joins someone else's (Debian; the SMP kernel, so 2 or more CPUs:
-// .agents/kernel/config.md has the options a node needs, and k3s does not
+// kernel/.agents/kernel/config.md has the options a node needs, and k3s does not
 // start without the cpuset controller, which only that kernel has).
 //
 // k8s.sh is the app: a menu that asks "Run a node" or "Join a cluster".
@@ -25,7 +25,7 @@
 // one: containerd's overlayfs snapshotter cannot put its layers on the
 // root's overlay.
 //
-// The page fetches the k3s binary (71 MiB, the version and SHA-256 below are
+// The page fetches the k3s binary (70 MiB, the version and SHA-256 below are
 // this app's pin) from its mirror's copy of the GitHub release (CORS), and
 // k8s.sh installs it as /usr/local/bin/k3s; when the page could not fetch
 // it, k8s.sh does. `kubectl` and `crictl` are links into k3s's unpacked
@@ -33,10 +33,10 @@
 // again into the caller's own (~/.rancher for the user).
 import type { TerminalApp } from "../types.ts";
 
-const VER = "v1.37.2+k3s1";
+const VER = "v1.37.4+k3s1";
 const REL = `k3s-io/k3s/releases/download/${encodeURIComponent(VER)}/k3s-arm64`;
-const SHA256 = "a779ccf1e5e2e33a62f5a29c2f1c0bbf99431e100579d4c10f0aa0742a6aa84b";
-const SIZE = 73990306;
+const SHA256 = "01b36617b995c4f796072a711c52eb82631cb7340e0de07884b80ff6125118f0";
+const SIZE = 73728162;
 const PORT = 30080;
 
 const SAMPLE = `# The Kubernetes app's sample: nginx, one pod, and a Service that every
@@ -98,7 +98,7 @@ grep -qw cpuset /sys/fs/cgroup/cgroup.controllers 2>/dev/null ||
 install_k3s() {
 	[ -x /usr/local/bin/k3s ] && return
 	if ! echo "${SHA256}  k3s" | sha256sum -c --quiet 2>/dev/null; then
-		say "Fetching k3s ${VER} (arm64, 71 MiB)"
+		say "Fetching k3s ${VER} (arm64, 70 MiB)"
 		rm -f k3s
 		# The page's mirror first (plain HTTP, answered by the page), then GitHub.
 		curl -fsL -o k3s "http://mirror.unkernel.dev/github/${REL}" 2>/dev/null || curl -fL# -o k3s "https://github.com/${REL}"

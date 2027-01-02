@@ -216,7 +216,12 @@ test("body until EOF", async () => {
 });
 
 test("no body for HEAD, 204 and 304; 205 too", async () => {
-	for (const [method, status, extra] of [["HEAD", 200, "Content-Length: 1234\r\n"], ["GET", 204, ""], ["GET", 304, "Content-Length: 99\r\n"], ["GET", 205, ""]] as const) {
+	for (const [method, status, extra, wantLength] of [
+		["HEAD", 200, "Content-Length: 1234\r\n", "1234"],
+		["GET", 204, "Content-Length: 0\r\n", null],
+		["GET", 304, "Content-Length: 99\r\n", "99"],
+		["GET", 205, "Content-Length: 0\r\n", "0"],
+	] as const) {
 		// No end(): the client must not wait for a body.
 		const f = fake(async (c) => {
 			await c.head();
@@ -225,11 +230,29 @@ test("no body for HEAD, 204 and 304; 205 too", async () => {
 		const res = await fetchOver(f.connect, "http://localhost:8000/", { method });
 		assert.equal(res.status, status);
 		assert.equal(res.body, null);
+		assert.equal(res.headers.get("content-length"), wantLength);
 		assert.equal(res.headers.get("etag"), '"x"');
 		assert.equal(await res.text(), "");
 		await tick();
 		assert.notEqual(f.conns[0]!.hostEnd, undefined);
 	}
+});
+
+test("Content-Length is stripped when Transfer-Encoding is present (GET and HEAD)", async () => {
+	const fGet = fake(respond("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 999\r\n\r\n5\r\nhello\r\n0\r\n\r\n"));
+	const rGet = await fetchOver(fGet.connect, "http://localhost:8000/");
+	assert.equal(rGet.headers.get("transfer-encoding"), null);
+	assert.equal(rGet.headers.get("content-length"), null);
+	assert.equal(await rGet.text(), "hello");
+
+	const fHead = fake(async (c) => {
+		await c.head();
+		c.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 999\r\n\r\n");
+	});
+	const rHead = await fetchOver(fHead.connect, "http://localhost:8000/", { method: "HEAD" });
+	assert.equal(rHead.body, null);
+	assert.equal(rHead.headers.get("transfer-encoding"), null);
+	assert.equal(rHead.headers.get("content-length"), null);
 });
 
 test("100 Continue and other interim responses are skipped", async () => {

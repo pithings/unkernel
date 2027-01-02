@@ -36,10 +36,10 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/kw_emu.h      | 339 ++++++++++++
  arch/wasm/include/asm/kwcpu.h       |  34 ++
  arch/wasm/include/asm/mmu_context.h |  36 ++
- arch/wasm/include/asm/tlbflush.h    |  30 ++
- arch/wasm/kernel/kwemu_stub.c       |  60 +++
- arch/wasm/mm/tlb.c                  | 807 ++++++++++++++++++++++++++++
- 7 files changed, 1339 insertions(+)
+ arch/wasm/include/asm/tlbflush.h    |  30 +
+ arch/wasm/kernel/kwemu_stub.c       |  60 ++
+ arch/wasm/mm/tlb.c                  | 817 ++++++++++++++++++++++++++++
+ 7 files changed, 1349 insertions(+)
  create mode 100644 arch/wasm/include/asm/cacheflush.h
  create mode 100644 arch/wasm/include/asm/kw_emu.h
  create mode 100644 arch/wasm/include/asm/kwcpu.h
@@ -94,7 +94,7 @@ new file mode 100644
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +/*
 + * Contract between the wasm Linux kernel (arch side) and the guest CPU
-+ * emulator ("kwemu", Zig, src/a64 on top of the MMU in src/emu). The
++ * emulator ("kwemu", Zig, kwemu/a64 on top of the MMU in kwemu/emu). The
 + * emulator is a freestanding library with no allocator and no global
 + * mutable state: everything lives in the kernel-owned struct kw_cpu, and
 + * guest registers in a kernel-owned struct kw_regs (normally inside the
@@ -107,7 +107,7 @@ new file mode 100644
 + * RCpc loads and stores with an immediate offset, half-precision
 + * arithmetic and the flag manipulation instructions are optional features (KW_ISA_*, below), enabled only when
 + * this build implements them.
-+ * .agents/a64.md lists which instructions are implemented; every other
++ * kwemu/.agents/a64.md lists which instructions are implemented; every other
 + * encoding raises KW_EV_ILLEGAL.
 + *
 + * Memory model: kernel and emulator share one wasm64 linear memory. A
@@ -127,7 +127,7 @@ new file mode 100644
 + * D=0, raises KW_EV_FAULT so the kernel can set the bits.
 + *
 + * Decoded-code cache: kw_run decodes guest code into blocks of up
-+ * to 64 instructions inside one page (src/a64/tier.zig) and keeps them in
++ * to 64 instructions inside one page (kwemu/a64/tier.zig) and keeps them in
 + * struct kw_cpu, keyed by virtual pc and trusted only under the exec-TLB
 + * fill they were checked against. Every flush below (kw_flush_tlb_range()
 + * of a page that maps the code, kw_flush_tlb_all(), kw_set_pgd()) makes
@@ -416,9 +416,9 @@ new file mode 100644
 +
 +/*
 + * Optional JIT tier (-Dkwemu-jit; not part of the ABI version): hot decoded
-+ * blocks are compiled to wasm (src/a64/jit on the ISA-neutral core in
-+ * src/emu/jitcore.zig). A library built with it imports these from wasm
-+ * module "unkernel" (see src/emu/jitcore.zig for their contract):
++ * blocks are compiled to wasm (kwemu/a64/jit on the ISA-neutral core in
++ * kwemu/emu/jitcore.zig). A library built with it imports these from wasm
++ * module "unkernel" (see kwemu/emu/jitcore.zig for their contract):
 + *   uint32_t kw_host_jit_caps(void);
 + *   int32_t kw_host_jit_compile(const uint8_t *module, size_t len, uint32_t slot,
 + *                               uint32_t flags);
@@ -551,7 +551,7 @@ new file mode 100644
 +++ b/arch/wasm/kernel/kwemu_stub.c
 @@ -0,0 +1,60 @@
 +// SPDX-License-Identifier: GPL-2.0-only
-+/* Placeholder kwemu (include/kw_emu.h) used when building without KWEMU=. */
++/* Placeholder kwemu (kwemu/include/kw_emu.h) used when building without KWEMU=. */
 +
 +#include <linux/kernel.h>
 +#include <linux/string.h>
@@ -614,7 +614,7 @@ diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/mm/tlb.c
-@@ -0,0 +1,807 @@
+@@ -0,0 +1,817 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * The kwemu software CPU: one per kernel CPU. Its translation cache plays
@@ -957,13 +957,18 @@ new file mode 100644
 + * clears cache_hold with a release store. If a page cannot move, or the
 + * area is more than an eighth of the memory that is available (as in
 + * kw_cache_default(): the caches only save time), they stay as they are
-+ * and a later request tries again.
++ * and a later request tries again: after a second, and twice as long after
++ * each take that failed, up to about a minute. A page under I/O moves soon,
++ * but one whose owner holds it (vmsplice() into a pipe) may never, and each
++ * take migrates what it can of the area first.
 + */
 +#define KW_CACHE_KEPT	(64 << 10)
 +#define KW_CACHE_RETRY	HZ
++#define KW_CACHE_RETRY_SHIFT_MAX	6
 +
 +static struct cma *kw_cache_cma[NR_CPUS] __ro_after_init;
 +static u64 kw_cache_next_try[NR_CPUS];
++static unsigned int kw_cache_failed[NR_CPUS];	/* takes, in kw_cache_take() */
 +static struct cpumask kw_cache_asked;
 +
 +static void kw_cache_take(struct work_struct *work)
@@ -981,6 +986,8 @@ new file mode 100644
 +			continue;
 +		if (cma_alloc(cma, pages, 0, true))
 +			smp_store_release(&kw_cpu_of(cpu)->cache_hold, 0);
++		else
++			WRITE_ONCE(kw_cache_failed[cpu], kw_cache_failed[cpu] + 1);
 +	}
 +}
 +static DECLARE_WORK(kw_cache_work, kw_cache_take);
@@ -988,11 +995,14 @@ new file mode 100644
 +void kw_cache_ask(struct kw_cpu *cpu)
 +{
 +	int self = smp_processor_id();
++	unsigned int shift = min(READ_ONCE(kw_cache_failed[self]),
++				 KW_CACHE_RETRY_SHIFT_MAX);
 +
 +	cpu->cache_ask = 0;
 +	if (time_before64(get_jiffies_64(), kw_cache_next_try[self]))
 +		return;
-+	kw_cache_next_try[self] = get_jiffies_64() + KW_CACHE_RETRY;
++	kw_cache_next_try[self] = get_jiffies_64() +
++				  ((u64)KW_CACHE_RETRY << shift);
 +	cpumask_set_cpu(self, &kw_cache_asked);
 +	schedule_work(&kw_cache_work);
 +}

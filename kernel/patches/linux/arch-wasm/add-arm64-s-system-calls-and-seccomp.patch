@@ -75,7 +75,7 @@ new file mode 100644
 +/* syscall_get_nr() outside a syscall; also the syscall a tracer skips. */
 +#define NO_SYSCALL		(-1)
 +
-+/* The FPCR and FPSR bits kwemu keeps (src/a64/common.zig, FPCR_MASK, FPSR_MASK). */
++/* The FPCR and FPSR bits kwemu keeps (kwemu/a64/common.zig, FPCR_MASK, FPSR_MASK). */
 +#define KW_FPCR_MASK	((1U << 26) | (1U << 25) | (1U << 24) | (3U << 22) | (1U << 19))
 +#define KW_FPSR_MASK	((1U << 27) | (1U << 7) | 0x1fU)
 +

@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# kwemu: build the software CPU (kwemu/) and run its tests, on their own: no
+# kernel, no wasm-ld, no npm packages. Each job is one `zig build` in kwemu/:
+#   a64           the A64 unit tests (native, and wasm64 with the JIT) and the
+#                 A64 guests on every runner against qemu-aarch64
+#   a64-atomics   the same with the SMP kernel's library (-Dkwemu-atomics=true)
+#   a64-no-x86    the same without the x86 front end (-Dkwemu-x86=false)
+#   x64           the native x86 unit tests, the Wasm ones (the JIT) in the
+#                 module format chain, and the x86-64 and i386 guests against
+#                 the runner's own CPU
+#   x64-loop      the Wasm x86 unit tests in the format loop; chain and loop
+#                 are what the SDK's hosts use (with and without tail calls)
+#   x64-plain, x64-v2, x64-v2-notail
+#                 the same in the other formats, only in a full run
+# One job per format (-Dkwemu-x64-formats): each is some 230 tests with and
+# without host SIMD, minutes of one core apiece.
+#
+# The tests skip what they have no reference or tool for and still pass, so a
+# job also fails when qemu-aarch64 or wasm-opt was not found, or when no guest
+# was compared. A guest that needs a CPU feature the runner lacks is only a
+# warning (hosted runners vary in CPU model). The counts and the skips are in
+# the job summary.
+#
+# The runner is Ubuntu 26.04, not 24.04 as the other workflows', for its
+# qemu-user (10.2): 24.04's 8.2 gives wrong results in atomictest (LDAPUR,
+# STLUR), fp16test and fptest (FJCVTZS).
+#
+# Binaryen's wasm-opt (the wasm32+jit runs: the harness lowered to a 32-bit
+# memory as the kernel is) is the release kernel/build.sh pins, downloaded by
+# `kernel/build.sh binaryen`, which needs nothing else of the kernel build.
+#
+# It does not run on pushes or pull requests: kwemu-release.yml calls it, and
+# publishes only after every job here passed. By hand (Actions > kwemu > Run
+# workflow) it tests any ref. A release runs without the full-run jobs;
+# by hand they run unless "full" is unchecked.
+#
+# Cache: Zig and its build cache, one per job, by setup-zig.
+name: kwemu
+
+on:
+  workflow_call:
+    inputs:
+      full:
+        description: Also the x86 JIT unit tests in the formats no shipped host uses
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Also the x86 JIT unit tests in the formats no shipped host uses (plain, v2, v2-notail)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # guests: the job compares guests with a reference.
+        include: >-
+          ${{ fromJSON(format('[
+            {{"name": "a64", "args": "test", "guests": true}},
+            {{"name": "a64-atomics", "args": "test -Dkwemu-atomics=true", "guests": true}},
+            {{"name": "a64-no-x86", "args": "test -Dkwemu-x86=false", "guests": true}},
+            {{"name": "x64", "args": "test-x64 -Dkwemu-x64-formats=chain", "guests": true}},
+            {{"name": "x64-loop", "args": "test-x64-jit -Dkwemu-x64-formats=loop", "guests": false}}
+            {0}]', inputs.full && ',
+            {"name": "x64-plain", "args": "test-x64-jit -Dkwemu-x64-formats=plain", "guests": false},
+            {"name": "x64-v2", "args": "test-x64-jit -Dkwemu-x64-formats=v2", "guests": false},
+            {"name": "x64-v2-notail", "args": "test-x64-jit -Dkwemu-x64-formats=v2-notail", "guests": false}' || '')) }}
+    env:
+      WASM_OPT: ${{ github.workspace }}/vendor/toolchain/binaryen/bin/wasm-opt
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install qemu-aarch64
+        if: startsWith(matrix.name, 'a64')
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-user
+          qemu-aarch64 --version
+
+      - uses: ./.github/actions/setup-zig-node
+        with:
+          zig-cache-key: ${{ matrix.name }}
+
+      - name: Fetch Binaryen
+        run: kernel/build.sh binaryen
+
+      - name: zig build ${{ matrix.args }}
+        working-directory: kwemu
+        env:
+          ARGS: ${{ matrix.args }}
+        run: |
+          # shellcheck disable=SC2086 # several arguments
+          zig build $ARGS --summary all 2>&1 | tee "$RUNNER_TEMP/kwemu.log"
+
+      # The guests' lines (kwemu/test/a64-test.mjs, x64-test.mjs):
+      # "ok   a64 <runner> <guest> = qemu", "ok   x64 <runner> <guest> =
+      # physical CPU", "FAIL ...", "skipped a64 ..." and "SKIP x64 ...".
+      - name: Summarize, and refuse a run that skipped its references
+        if: success() || failure()
+        env:
+          GUESTS: ${{ matrix.guests }}
+        run: |
+          log="$RUNNER_TEMP/kwemu.log"
+          [ -f "$log" ] || exit 0
+          count() { grep -cE "$1" "$log" || true; }
+          compared="$(count '^ok +(a64|x64) .* = (qemu|physical CPU) ')"
+          skips="$(grep -E '^(skipped a64|SKIP x64) ' "$log" || true)"
+          {
+            echo "### zig build ${{ matrix.args }}"
+            echo '```'
+            echo "$compared guest runs equal to the reference, $(count '^FAIL ') FAIL lines"
+            grep -E '^(x64: [0-9]+ ok|Build Summary:)|unit \(wasm64\+jit\): ' "$log" || true
+            [ -z "$skips" ] || echo "$skips"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$GUESTS" = true ] && [ "$compared" = 0 ]; then
+            echo "::error::no guest was compared with its reference"
+            exit 1
+          fi
+          if [ "$GUESTS" != true ] && [ "$(count 'unit \(wasm64\+jit\): [0-9]+ passed')" -lt 3 ]; then
+            echo "::error::the unit tests did not run with and without host SIMD"
+            exit 1
+          fi
+          if grep -E '^skipped a64 |wasm32\+jit' <<< "$skips"; then
+            echo "::error::qemu-aarch64 or wasm-opt was not found"
+            exit 1
+          fi
+          [ -z "$skips" ] || echo "::warning::some guests were skipped (see the job summary)"

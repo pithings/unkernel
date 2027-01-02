@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // vkmark: the Vulkan benchmark's scenes in a window on the page's Wayland
-// desktop, with guest Vulkan on (the base's ICD on the page's WebGPU; each
+// desktop, with guest Vulkan on (the image's ICD on the page's WebGPU; each
 // frame read back into a wl_shm buffer, as vkcube's). Prints a score per
 // scene and the total (Debian).
 import type { TerminalApp } from "../types.ts";

@@ -518,7 +518,7 @@ for (const name of ["alpine", "debian"]) {
 			await poweroff(vm);
 		});
 
-		test("x86 programs run on the kernel's x86 front end, with no binfmt_misc entry; a dynamic one's stand-in loader says offline what it needs (exit 126), refuses to loop, and reruns the program once the loader is replaced", async (t) => {
+		test("x86 programs run on the kernel's x86 front end, with no binfmt_misc entry of their own; a dynamic one's stand-in loader says offline what it needs (exit 126), refuses to loop, and reruns the program once the loader is replaced", async (t) => {
 			const vm = await boot(t, { distro: img!.file });
 			const put = (file: string, bytes: Buffer) => asRoot(vm, `echo ${bytes.toString("base64")} | base64 -d > ${file} && chmod 755 ${file}`);
 			await put("/tmp/s64", x86Elf(64, "x86-64 ok\n", 7));
@@ -526,7 +526,7 @@ for (const name of ["alpine", "debian"]) {
 			await put("/tmp/d64", x86Elf(64, "never\n", 1, { interp: "/lib64/ld-linux-x86-64.so.2" }));
 			await put("/tmp/d32", x86Elf(32, "never\n", 1, { interp: "/lib/ld-linux.so.2" }));
 			await put("/tmp/fake-ld", x86Elf(64, "fake loader\n", 3, { base: 0x10000000 }));
-			assert.equal(await sh(vm, "ls /proc/sys/fs/binfmt_misc"), name === "alpine" ? "arm\nregister\nriscv64\nstatus\nwasi" : "register\nstatus\nwasi");
+			assert.equal(await sh(vm, "ls /proc/sys/fs/binfmt_misc"), name === "alpine" ? "arm\nregister\nriscv64\nstatus\nwasi" : "exe\nregister\nstatus\nwasi");
 			for (const [prog, out] of [["/tmp/s64", "x86-64 ok\n"], ["/tmp/s32", "i386 ok\n"]]) {
 				const r = await vm.exec(prog!, [], EXEC);
 				assert.deepEqual([r.exitCode, r.stdout], [7, out], r.stderr);
@@ -551,6 +551,54 @@ for (const name of ["alpine", "debian"]) {
 			assert.deepEqual([rerun.exitCode, rerun.stdout, rerun.stderr], [3, "fake loader\n", ""]);
 			assert.equal(await sh(vm, "cat /tmp/x86.log"), "1000 x86_64 /tmp/d64\n0 x86_64 /tmp/d64");
 			await asRoot(vm, `cat /tmp/install.orig > ${script} && ln -sfn /usr/lib/kw/x86/ld-x86_64 /lib64/ld-linux-x86-64.so.2`);
+			await poweroff(vm);
+		});
+
+		if (name === "debian") test("Windows programs go to the Wine that runs their architecture: offline a message (exit 126), else the installed flavour with the arguments and exit status kept; an APE file stays a shell script", async (t) => {
+			const vm = await boot(t, { distro: img!.file });
+			const put = (file: string, bytes: Buffer) => asRoot(vm, `echo ${bytes.toString("base64")} | base64 -d > ${file} && chmod 755 ${file}`);
+			/** The headers that the handler reads, no more. */
+			const pe = (machine: number) => {
+				const b = Buffer.alloc(0x90);
+				b.write("MZ", 0, "latin1");
+				b.writeUInt32LE(0x80, 0x3c);
+				b.write("PE", 0x80, "latin1");
+				b.writeUInt16LE(machine, 0x84);
+				return b;
+			};
+			await put("/tmp/x64.exe", pe(0x8664));
+			await put("/tmp/x86.exe", pe(0x14c));
+			await put("/tmp/arm64.exe", pe(0xaa64));
+			await put("/tmp/armv7.exe", pe(0x1c4));
+			await put("/tmp/dos.exe", Buffer.concat([Buffer.from("MZ"), Buffer.alloc(126)]));
+			await put("/tmp/ape.com", Buffer.from("MZqFpD='\n'\necho \"ape $1\"\nexit 5\n"));
+			for (const [file, want] of [
+				["x64", "x86-64 Windows program, needs Wine \\(wow64\\)"], ["x86", "i386 Windows program, needs Wine \\(wow64\\)"],
+				["arm64", "arm64 Windows program, needs Wine \\(debian-arm64\\)"], ["armv7", "a Windows program for a CPU"], ["dos", "a DOS program"],
+			]) {
+				const r = await vm.exec(`/tmp/${file}.exe`, [], EXEC);
+				assert.equal(r.exitCode, 126, r.stderr);
+				assert.match(r.stderr, new RegExp(`^/tmp/${file}\\.exe: ${want}.*\\n$`));
+			}
+			const ape = await vm.exec("/tmp/ape.com", ["a b"], EXEC);
+			assert.deepEqual([ape.exitCode, ape.stdout], [5, "ape a b\n"], ape.stderr);
+			// A stand-in for an installed Wine: it says which it is and what it was given.
+			const fake = (dir: string) => asRoot(vm, `mkdir -p /opt/wine/${dir} && printf '%s\\n' '#!/bin/sh' 'echo "$KW_WINE $WINEPREFIX"; printf "[%s]" "$@"; exit 7' > /opt/wine/${dir}/wine && chmod 755 /opt/wine/${dir}/wine`);
+			await fake("wow64/bin");
+			for (const file of ["x64", "x86"]) {
+				const r = await vm.exec(`/tmp/${file}.exe`, ["a b", "*"], EXEC);
+				assert.deepEqual([r.exitCode, r.stdout], [7, `wow64 ${HOME}/.kw-wine/wow64\n[/tmp/${file}.exe][a b][*]`], r.stderr);
+			}
+			assert.equal((await vm.exec("/tmp/arm64.exe", [], EXEC)).exitCode, 126);
+			await asRoot(vm, "rm -r /opt/wine");
+			// The page's tree on the data disk runs all three, mounted at /opt/wine on first use.
+			await sh(vm, "mkdir -p ~/.local/share/kw-wine/wine-1/proton-arm64/files/bin ~/.local/share/kw-wine/wine-1/proton-arm64/prefix");
+			await fake("../.." + HOME + "/.local/share/kw-wine/wine-1/proton-arm64/files/bin");
+			for (const file of ["x64", "x86", "arm64"]) {
+				const r = await vm.exec(`/tmp/${file}.exe`, [], EXEC);
+				assert.deepEqual([r.exitCode, r.stdout], [7, `proton-arm64 ${HOME}/.kw-wine/proton-arm64\n[/tmp/${file}.exe]`], r.stderr);
+			}
+			assert.equal(await sh(vm, "cat /run/kw-wine-tree"), `${HOME}/.local/share/kw-wine/wine-1`);
 			await poweroff(vm);
 		});
 

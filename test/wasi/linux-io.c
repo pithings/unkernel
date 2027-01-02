@@ -27,7 +27,7 @@ enum { L_SIGUSR1 = 10 };
 #define L_CLOEXEC 02000000
 #define L_NONBLOCK 04000
 enum { AF_UNIX_ = 1, AF_INET_ = 2, STREAM = 1, DGRAM = 2, SOL_SOCKET_ = 1, SCM_RIGHTS_ = 1, SCM_CREDENTIALS_ = 2, SCM_PIDFD_ = 4 };
-enum { L_CTRUNC = 8, L_TRUNC = 0x20, L_DONTWAIT = 0x40, L_ZEROCOPY = 0x4000000, L_CMSG_CLOEXEC = 0x40000000 };
+enum { L_CTRUNC = 8, L_TRUNC = 0x20, L_DONTWAIT = 0x40, L_ERRQUEUE = 0x2000, L_ZEROCOPY = 0x4000000, L_CMSG_CLOEXEC = 0x40000000 };
 enum { EPIN = 1, EPOUT = 4, EPHUP = 0x10, EPONESHOT = 1 << 30 };
 enum { ADD = 1, DEL = 2, MOD = 3 };
 enum { SH = 1, EX = 2, NB = 4, UN = 8 };
@@ -499,8 +499,8 @@ static int do_sigfd(void)
 	return done("sigfd");
 }
 
-enum { NR_ioctl = 29, NR_sched_setaffinity = 122, NR_sched_getaffinity = 123, NR_sendto = 206, NR_recvfrom = 207, NR_getsockopt = 209 };
-enum { L_ESRCH = 3, L_ENODEV = 19, L_ENOTTY = 25, L_ERANGE = 34, L_SIGURG = 23 };
+enum { NR_ioctl = 29, NR_sched_setaffinity = 122, NR_sched_getaffinity = 123, NR_sendto = 206, NR_recvfrom = 207, NR_getsockopt = 209, NR_shutdown = 210, NR_getrusage = 165 };
+enum { L_ESRCH = 3, L_ENODEV = 19, L_ENOTTY = 25, L_ERANGE = 34, L_ECONNREFUSED = 111, L_SIGURG = 23 };
 enum { SETOWN_EX = 15, GETOWN_EX = 16, SIOCATMARK_ = 0x8905, SIOCGIFNAME_ = 0x8910, SIOCGIFINDEX_ = 0x8933, OOB = 1 };
 struct sockaddr4 {
 	uint16_t family, port;
@@ -692,6 +692,69 @@ static int do_net(void)
 	return done("net");
 }
 
+/* A UDP socket whose error queue has an ICMP error, which has been told too: what is left is the queue, of which poll() tells for good. */
+static int refused(void)
+{
+	int s = lx_call(NR_socket, lx_imm(AF_INET_), lx_imm(DGRAM | L_CLOEXEC), lx_imm(0)), one = 1;
+	struct sockaddr4 a = { AF_INET_, 1 << 8, { 127, 0, 0, 1 }, { 0 } };
+	char buf[8];
+
+	want("IP_RECVERR", lx_call(NR_setsockopt, lx_imm(s), lx_imm(0), lx_imm(11), lx_in(&one, 4), lx_imm(4)), 0);
+	want("connect", lx_call(NR_connect, lx_imm(s), lx_in(&a, sizeof(a)), lx_imm(sizeof(a))), 0);
+	want("send to a closed port", send_to(s, "x", 0), 1);
+	want("its error", recv_from(s, buf, 8, 0), -L_ECONNREFUSED);
+	return s;
+}
+/* CPU time of this program's process in the guest, in ms. */
+static int64_t cpu_ms(void)
+{
+	int64_t u[18] = { 0 };
+
+	want("getrusage", lx_call(NR_getrusage, lx_imm(0), lx_out(u, sizeof(u))), 0);
+	return (u[0] + u[2]) * 1000 + (u[1] + u[3]) / 1000;
+}
+/* Receives that wait on a datagram socket for which poll() always has something to tell: one that is shut down, and one with an error queue. */
+static int do_ended(void)
+{
+	int64_t tv[2] = { 0, 400000 }, t, cpu;
+	struct sockaddr4 from;
+	uint32_t n = sizeof(from);
+	char buf[64];
+	int p[2], s;
+
+	for (int type = DGRAM; type <= 5; type += 3) { /* and SOCK_SEQPACKET */
+		pair(type, p);
+		want("SO_RCVTIMEO", lx_call(NR_setsockopt, lx_imm(p[0]), lx_imm(SOL_SOCKET_), lx_imm(66), lx_in(tv, 16), lx_imm(16)), 0);
+		want("send", send_to(p[1], "last", 0), 4);
+		want("shutdown", lx_call(NR_shutdown, lx_imm(p[0]), lx_imm(0)), 0);
+		want("what came before the end", recv_from(p[0], buf, 8, 0) == 4 && !strcmp(buf, "last"), 1);
+		t = now_ms();
+		want("recvfrom at the end", recv_from(p[0], buf, 8, 0), 0);
+		want("... again", recv_from(p[0], buf, 8, 0), 0);
+		want("... who sent it", lx_call(NR_recvfrom, lx_imm(p[0]), lx_out(buf, 8), lx_imm(8), lx_imm(0), lx_out(&from, sizeof(from)), lx_inout(&n, 4)) || n, 0);
+		want("recvmsg at the end", recv_with(p[0], buf, sizeof(buf), 64, 0), 0);
+		want("its msghdr", msg.controllen | msg.flags, 0);
+		want("at once", now_ms() - t < 300, 1);
+		want("without a wait, a datagram socket's is EAGAIN", recv_from(p[0], buf, 8, L_DONTWAIT), type == DGRAM ? -L_EAGAIN : 0);
+		sys_close(p[0]);
+		sys_close(p[1]);
+	}
+
+	s = refused();
+	want("SO_RCVTIMEO", lx_call(NR_setsockopt, lx_imm(s), lx_imm(SOL_SOCKET_), lx_imm(66), lx_in(tv, 16), lx_imm(16)), 0);
+	t = now_ms();
+	cpu = cpu_ms();
+	want("recvfrom with an error queue", recv_from(s, buf, 8, 0), -L_EAGAIN);
+	want("recvmsg with one", recv_with(s, buf, sizeof(buf), 0, 0), -L_EAGAIN);
+	t = now_ms() - t;
+	want("after their time", t >= 798 && t < 5000, 1);
+	cpu = cpu_ms() - cpu;
+	if (cpu > 250) /* of 800: it waits, and does not try all the time */
+		want("CPU time of the wait, in ms", cpu, 0);
+	want("the error is still there", recv_from(s, buf, 8, L_ERRQUEUE | L_DONTWAIT), 1);
+	return done("ended");
+}
+
 /* A call that blocks until the signal another process sends (as linux.c's do_signal()). */
 static int do_blocked(const char *mode)
 {
@@ -709,6 +772,8 @@ static int do_blocked(const char *mode)
 		r = lx_call(NR_ppoll, lx_inout((&(struct pollfd){ 0 }), 0), lx_imm(0), lx_imm(0), lx_imm(0), lx_imm(8));
 	} else if (!strcmp(mode, "recvmsg")) {
 		r = recv_with(s[1], buf, sizeof(buf), 64, 0);
+	} else if (!strcmp(mode, "recvmsg-errors")) {
+		r = recv_with(refused(), buf, sizeof(buf), 64, 0);
 	} else if (!strcmp(mode, "sendmsg")) {
 		while ((r = send_with(s[0], "0123456789abcdef", 0, 0, 0, 0, 0)) > 0)
 			;
@@ -787,5 +852,7 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(mode, "net"))
 		return do_net();
+	if (!strcmp(mode, "ended"))
+		return do_ended();
 	return do_blocked(mode);
 }

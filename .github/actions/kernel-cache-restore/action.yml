@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# Restore the patched kernel tree (linux-src) and the UP and SMP kernel build
+# directories (kernel-out). kernel-cache-save saves them, with the same paths,
+# given this action's outputs. Needs clang on PATH (setup-clang).
+#
+# linux-src has an exact key only: build.sh never re-applies the series on an
+# existing kw-arm64-user branch, so a tree with other patches must not be
+# restored. kernel-out is used only with a restored tree of the same patches,
+# clang and fake-llvm wrapper, so file times order correctly and make
+# rebuilds what changed. Its key hashes kwemu/ for the kernels linked with
+# this checkout's kwemu; for those linked with a release's (kernel/kwemu.pin)
+# that is no harm: nearly all of it is kernel objects that do not depend on
+# kwemu, and Kbuild links again when the library's path or the banner's build
+# id is another.
+name: Restore the kernel caches
+description: Restore the kernel tree and the kernel build directories
+outputs:
+  linux-src-hit:
+    description: Whether the kernel tree was restored ("true")
+    value: ${{ steps.linux-src.outputs.cache-hit }}
+  linux-src-key:
+    description: The kernel tree's cache key
+    value: ${{ steps.linux-src.outputs.cache-primary-key }}
+  kernel-out-hit:
+    description: Whether the build directories were restored by their exact key ("true")
+    value: ${{ steps.kernel-out.outputs.cache-hit }}
+  kernel-out-key:
+    description: The build directories' cache key
+    value: ${{ steps.kernel-out.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - name: Cache keys
+      id: keys
+      shell: bash
+      run: |
+        {
+          echo "linux=$(sed -n 's/^LINUX_BASE=//p' kernel/build.sh)"
+          echo "clang=$(clang --version | head -1 | sha256sum | cut -c1-16)"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore the kernel tree
+      id: linux-src
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: vendor/src/linux-wasm-kernel
+        key: linux-src-${{ steps.keys.outputs.linux }}-${{ hashFiles('kernel/patches/linux/**') }}
+
+    - name: Restore the kernel build
+      id: kernel-out
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          vendor/build/kernel
+          vendor/build/kernel-smp
+        key: kernel-out-${{ steps.keys.outputs.clang }}-${{ hashFiles('kernel/patches/linux/**', 'kernel/tools/fake-llvm/**') }}-${{ hashFiles('kwemu/**', '!kwemu/test/**', '!kwemu/**/*.md', '!kwemu/release.sh', 'kernel/build.sh') }}
+        restore-keys: kernel-out-${{ steps.keys.outputs.clang }}-${{ hashFiles('kernel/patches/linux/**', 'kernel/tools/fake-llvm/**') }}-
+
+    - name: Drop a kernel build that does not match the tree
+      if: steps.linux-src.outputs.cache-hit != 'true'
+      shell: bash
+      run: rm -rf vendor/build/kernel vendor/build/kernel-smp

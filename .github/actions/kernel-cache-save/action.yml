@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# Save what kernel-cache-restore did not find, after the kernels are built.
+# The inputs are that action's outputs of the same names (the keys from
+# before the build, which adds files to what they hash).
+name: Save the kernel caches
+description: Save the kernel tree and the kernel build directories
+inputs:
+  linux-src-hit:
+    description: As kernel-cache-restore's output
+    required: true
+  linux-src-key:
+    description: As kernel-cache-restore's output
+    required: true
+  kernel-out-hit:
+    description: As kernel-cache-restore's output
+    required: true
+  kernel-out-key:
+    description: As kernel-cache-restore's output
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Save the kernel tree
+      if: inputs.linux-src-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: vendor/src/linux-wasm-kernel
+        key: ${{ inputs.linux-src-key }}
+
+    - name: Save the kernel build
+      if: inputs.kernel-out-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          vendor/build/kernel
+          vendor/build/kernel-smp
+        key: ${{ inputs.kernel-out-key }}

@@ -50,8 +50,9 @@
 // was written). Operations on one extent run in submission order: one that
 // has to wait chains on the extent's tail, and later ones wait for it.
 
-import { F_DISCARD, F_FLUSH, F_WRITE_ZEROES, FlushTracker, type BlockDevice, type DiskSnapshotState, type MaybePromise } from "./block.ts";
-import { isZeroBlock, kwsparseHeader } from "./kwsparse.ts";
+import { F_DISCARD, F_FLUSH, F_WRITE_ZEROES, FlushTracker, ZERO_BLOCK, type BlockDevice, type DiskSnapshotState, type MaybePromise } from "./block.ts";
+import { EXPORT_CHUNK, ExportState, diskExport, exportParts, type DiskExport } from "./disk-export.ts";
+import { isZeroBlock } from "./kwsparse.ts";
 
 const BLOCK = 4096;
 // One kwblk request can describe 512 KiB spread across physical pages.
@@ -287,6 +288,8 @@ export class OpfsDisk implements BlockDevice {
 	#tails = new Map<number, Promise<void>>();
 	/** The next write starts a new generation. */
 	#sealed = true;
+	/** The export being read (openExport). */
+	#export: ExportState | null = null;
 
 	/** Use OpfsDisk.open(). */
 	constructor(dir: OpfsDiskDir, meta: OpfsSyncFile, header: OpfsHeader | null, names: string[], { name, log, onError, maxOpen = 128 }: OpfsDiskOptions) {
@@ -515,6 +518,7 @@ export class OpfsDisk implements BlockDevice {
 	#put(f: OpfsSyncFile, x: number, data: Uint8Array, at: number): void {
 		if (this.#readAheadExtent === x && at < this.#readAheadEnd && at + data.length > this.#readAheadStart)
 			this.#readAheadEnd = -1;
+		if (this.#export) this.#keepForExport(f, x, at, data.length);
 		const start = performance.now();
 		const n = f.write(data, { at });
 		this.stats.fileWrites++;
@@ -540,6 +544,10 @@ export class OpfsDisk implements BlockDevice {
 	async #drop(x: number): Promise<void> {
 		if (this.#readAheadExtent === x) this.#readAheadEnd = -1;
 		if (!this.#present.has(x)) return;
+		if (this.#export) {
+			const f = await this.#file(x, false);
+			if (f) this.#keepForExport(f, x, 0, f.getSize());
+		}
 		const f = this.#open.get(x);
 		if (f) {
 			this.#open.delete(x);
@@ -882,38 +890,108 @@ export class OpfsDisk implements BlockDevice {
 	}
 
 	/**
-	 * The disk's content as a kwsparse image (uncompressed) in parts: a
-	 * Blob per extent of its blocks that are not all zeros, so that a browser
-	 * can keep a large export out of the JS heap (gzipBlob() compresses them).
+	 * Read the disk's content, as it is now, as a kwsparse image, a piece at
+	 * a time and never more in memory (disk-export.ts): the guest may go on
+	 * writing. One export at a time.
 	 */
-	async exportParts(): Promise<{ size: number; blocks: number; parts: BlobPart[] }> {
+	async openExport(): Promise<DiskExport> {
 		this.#check();
 		await this.#idle();
-		const indices: number[] = [], parts: BlobPart[] = [];
-		for (const x of [...this.#present].sort((a, b) => a - b)) {
-			const span = Math.min(this.extent, this.size - x * this.extent);
-			if (span <= 0) continue;
-			await this.#serial(x, () => {
-				const run = (f: OpfsSyncFile | null) => {
-					if (!f) return;
-					const len = Math.min(span, f.getSize());
-					const buf = new Uint8Array(Math.ceil(len / BLOCK) * BLOCK);
-					readAll(f, buf.subarray(0, len), 0);
-					const list: Uint8Array<ArrayBuffer>[] = [];
-					for (let p = 0; p < buf.length; p += BLOCK) {
-						const blk = buf.subarray(p, p + BLOCK);
-						if (isZeroBlock(blk)) continue;
-						indices.push((x * this.extent + p) / BLOCK);
-						list.push(blk);
+		this.#check();
+		if (this.#export) throw new Error(`${this.name}: being exported already`);
+		const ex = this.#export = new ExportState();
+		const end = () => { if (this.#export === ex) this.#export = null; };
+		const buf = new Uint8Array(EXPORT_CHUNK);
+		try {
+			for (const x of [...this.#present].sort((a, b) => a - b)) {
+				const first = x * this.extent / BLOCK;
+				ex.bound = first; // what lies before reads as zeros
+				await this.#exportRead(x, (f) => {
+					// The whole extent at once: its file may be gone, and its blocks kept.
+					const span = Math.min(this.extent, this.size - x * this.extent);
+					for (let at = 0; at < span; at += buf.length) {
+						const part = buf.subarray(0, Math.min(buf.length, span - at));
+						const b0 = first + at / BLOCK;
+						this.#readKept(ex, f, part, at, b0);
+						for (let p = 0; p < part.length; p += BLOCK) {
+							const b = b0 + p / BLOCK;
+							if (isZeroBlock(part.subarray(p, p + BLOCK))) ex.kept.delete(b);
+							else ex.indices.push(b);
+						}
 					}
-					if (list.length) parts.push(new Blob(list));
-				};
-				const f = this.#file(x, false);
-				return f instanceof Promise ? f.then(run) : run(f);
-			});
+					ex.bound = first + this.extent / BLOCK;
+				});
+			}
+			ex.bound = Infinity;
+		} catch (e) {
+			end();
+			throw e;
 		}
-		const head = kwsparseHeader(this.size, BLOCK, indices) as Uint8Array<ArrayBuffer>;
-		return { size: this.size, blocks: indices.length, parts: [head, ...parts] };
+		return diskExport(ex, this.size, BLOCK, async () => {
+			const x = Math.floor(ex.indices[ex.pos]! * BLOCK / this.extent);
+			let chunk!: Uint8Array<ArrayBuffer>;
+			await this.#exportRead(x, (f) => {
+				// The blocks of one span of the disk, packed.
+				const b0 = ex.indices[ex.pos]!;
+				const end = Math.min(b0 + EXPORT_CHUNK / BLOCK, (x + 1) * this.extent / BLOCK);
+				let to = ex.pos;
+				while (to < ex.indices.length && ex.indices[to]! < end) to++;
+				const last = ex.indices[to - 1]!;
+				const out = new Uint8Array((last + 1 - b0) * BLOCK);
+				this.#readKept(ex, f, out, b0 * BLOCK - x * this.extent, b0);
+				let n = 0;
+				for (; ex.pos < to; ex.pos++, n += BLOCK) {
+					const b = ex.indices[ex.pos]!, at = (b - b0) * BLOCK;
+					if (at !== n) out.copyWithin(n, at, at + BLOCK);
+					ex.kept.delete(b);
+				}
+				chunk = n === out.length ? out : out.slice(0, n);
+			});
+			return chunk;
+		}, end);
+	}
+
+	/** Run fn on extent x's file (null: absent) in turn with the requests on it. */
+	async #exportRead(x: number, fn: (f: OpfsSyncFile | null) => void): Promise<void> {
+		this.#check();
+		await this.#serial(x, () => {
+			const f = this.#file(x, false);
+			return f instanceof Promise ? f.then(fn) : fn(f);
+		});
+		this.#check();
+	}
+
+	/** Bytes of an extent from `at` (block b0 of the disk) as they were when the export started. */
+	#readKept(ex: ExportState, f: OpfsSyncFile | null, buf: Uint8Array, at: number, b0: number): void {
+		this.#readInto(f, buf, at);
+		if (!ex.kept.size) return;
+		for (let p = 0; p < buf.length; p += BLOCK) {
+			const v = ex.kept.get(b0 + p / BLOCK);
+			if (!v) continue;
+			if (v.length) buf.set(v, p);
+			else buf.fill(0, p, p + BLOCK);
+		}
+	}
+
+	/** Before bytes [at, at + n) of extent x change: keep the blocks the export has yet to read. If that fails, so does the export, not the write. */
+	#keepForExport(f: OpfsSyncFile, x: number, at: number, n: number): void {
+		const ex = this.#export!;
+		const first = x * this.extent / BLOCK;
+		try {
+			for (let i = Math.floor(at / BLOCK); i * BLOCK < at + n; i++) {
+				if (!ex.needs(first + i)) continue;
+				const v = new Uint8Array(BLOCK);
+				this.#readInto(f, v, i * BLOCK);
+				ex.kept.set(first + i, isZeroBlock(v) ? ZERO_BLOCK : v);
+			}
+		} catch (e) {
+			ex.fail(e as Error);
+		}
+	}
+
+	/** openExport(), read to its end: the image in parts (gzipBlob() compresses them), all of it held at once. */
+	async exportParts(): Promise<{ size: number; blocks: number; parts: BlobPart[] }> {
+		return exportParts(await this.openExport());
 	}
 
 	/**
@@ -932,6 +1010,7 @@ export class OpfsDisk implements BlockDevice {
 	/** Flush what was written and close every handle (the lock is released). */
 	close(): void {
 		this.detached = true;
+		this.#export?.fail(new Error(`${this.name}: detached while it was exported`));
 		try {
 			this.#flushDirty();
 		} catch (e) {

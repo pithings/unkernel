@@ -12,9 +12,15 @@ CPU runs (a parent that forks and waits), and leaves new threads and
 the children of a busy parent to SD_BALANCE_FORK; 2 keeps every child
 local, 0 is upstream's placement. A child the parent does not wait for
 has not run when an idle CPU's balance pulls it.
+
+With kw_fork_local=1, exec also leaves the child there unless the CPU
+has another task to run. SD_BALANCE_EXEC counts rq->nr_running, which
+includes a parent that went to sleep waiting for the child and is still
+queued (DELAY_DEQUEUE), so it would move nearly every child of a
+fork+exec loop to another CPU for no gain.
 ---
- kernel/sched/fair.c | 34 ++++++++++++++++++++++++++++++++++
- 1 file changed, 34 insertions(+)
+ kernel/sched/fair.c | 55 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 55 insertions(+)
 
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
 --- a/kernel/sched/fair.c
@@ -27,7 +33,7 @@ diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
  #include <linux/mutex_api.h>
  #include <linux/profile.h>
  #include <linux/psi.h>
-@@ -9901,6 +9902,35 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
+@@ -9901,6 +9902,54 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
  	return target;
  }
  
@@ -58,17 +64,38 @@ diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
 +		return true;
 +	return !same_thread_group(p, current) && this_rq()->nr_running <= 1;
 +}
++
++/*
++ * With kw_fork_local=1, exec moves current (SD_BALANCE_EXEC) only if its
++ * CPU has something else to run. The balance counts rq->nr_running, and a
++ * parent that waits for the child usually is still in it, asleep but
++ * queued until it is picked (DELAY_DEQUEUE): that made nearly every child
++ * of a fork+exec loop look crowded, and move away from the CPU its parent
++ * had just left to it.
++ */
++static bool stay_exec_local(struct task_struct *p, int cpu)
++{
++	struct rq *rq = cpu_rq(cpu);
++	unsigned int asleep = READ_ONCE(rq->cfs.h_nr_queued) -
++			      READ_ONCE(rq->cfs.h_nr_runnable);
++
++	return READ_ONCE(kw_fork_local) == 1 &&
++	       cpumask_test_cpu(cpu, p->cpus_ptr) &&
++	       READ_ONCE(rq->nr_running) - asleep == 1;
++}
 +#endif
 +
  /*
   * select_task_rq_fair: Select target runqueue for the waking task in domains
   * that have the relevant SD flag set. In practice, this is SD_BALANCE_WAKE,
-@@ -9926,6 +9956,10 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
+@@ -9926,6 +9975,12 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
  	 * required for stable ->cpus_allowed
  	 */
  	lockdep_assert_held(&p->pi_lock);
 +#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
 +	if ((wake_flags & WF_FORK) && stay_fork_local(p, cpu))
++		return cpu;
++	if ((wake_flags & WF_EXEC) && stay_exec_local(p, cpu))
 +		return cpu;
 +#endif
  	if (wake_flags & WF_TTWU) {

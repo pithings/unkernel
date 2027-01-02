@@ -22,7 +22,7 @@ import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { availableParallelism, tmpdir } from "node:os";
@@ -32,6 +32,7 @@ import { promisify } from "node:util";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
+import { gzipSync } from "node:zlib";
 import type { KernelHandle, PipeOptions, Subprocess } from "../js/node.ts";
 
 const spec = process.env.UNKERNEL_DIST ? "unkernel" : "../js/node.ts";
@@ -50,7 +51,7 @@ const KERNEL_TROUBLE = "WARNING|BUG|INFO: rcu| stall|not watching|blocked for mo
 /** The kernel under test compiled once by the test (a Module skips the SMP patch, so this applies it for UNKERNEL_TEST_CPUS > 1). */
 const compileTestKernel = () => sdk.loadKernelModule(readFileSync(kernelFile), { smp: (testCpus ?? 1) > 1 });
 
-/** The shell prompts: the base shell's (guest/base/initramfs/etc/profile), Alpine's (guest/distro/alpine/rootfs). */
+/** The shell prompts: the base shell's (base/initramfs/etc/profile), Alpine's (distros/alpine/rootfs). */
 const PROMPT = /base\x1b\[0m \S* # |⇒/;
 /**
  * A shell command that prints nproc once the guest has `n` CPUs online (at most 10 s): an SMP kernel
@@ -66,7 +67,7 @@ const distroDir = path.resolve(process.env.UNKERNEL_TEST_DISTRO_DIR ?? fileURLTo
 const alpine = (kernelBytes.includes("cannot find valid erofs superblock") ? ["erofs", "ext4"] : ["ext4", "erofs"])
 	.map((f) => path.join(distroDir, `alpine.${f}`)).find((f) => existsSync(f));
 const noAlpine = !alpine && `no ${path.join(distroDir, "alpine.erofs")} (kernel/build.sh distro alpine)`;
-/** mkfs.erofs for the erofs compression test: the pinned build the distro images use (guest/tools/erofs-utils.sh). */
+/** mkfs.erofs for the erofs compression test: the pinned build the distro images use (distros/tools/erofs-utils.sh). */
 const mkfsErofs = process.env.UNKERNEL_MKFS_EROFS ?? fileURLToPath(new URL("../vendor/toolchain/erofs-utils/bin/mkfs.erofs", import.meta.url));
 const kernelModule = await WebAssembly.compile(kernelBytes);
 const kernelImports = WebAssembly.Module.imports(kernelModule);
@@ -74,11 +75,11 @@ const kernelImports = WebAssembly.Module.imports(kernelModule);
 const kernelHas9p = kernelBytes.includes("9P2000.L");
 const kernelHasVsock = kernelImports.some((i) => i.name === "wasm_driver_vsock_init");
 const kernelHasShm = kernelImports.some((i) => i.name === "wasm_driver_shm_init");
-/** Was kwemu built with its JIT tier (kw_host_jit_*)? kernel/build.sh builds it unless KWEMU_JIT=0 (.agents/a64/jit.md). */
+/** Was kwemu built with its JIT tier (kw_host_jit_*)? kernel/build.sh builds it unless KWEMU_JIT=0 (kwemu/.agents/a64/jit.md). */
 const kernelHasJit = kernelImports.some((i) => i.name === "kw_host_jit_caps");
-/** Does the bundle carry the SMP kernel (its patch; kernel.md, Two kernels)? */
+/** Does the bundle carry the SMP kernel (its patch; kernel/.agents/kernel.md, Two kernels)? */
 const hasSmpPatch = WebAssembly.Module.customSections(kernelModule, "unkernel.kernel.smp.kwpatch").length > 0;
-/** The capture tests' guest programs (guest/src/test/kwrec.c, kwcap.c), or a reason to skip them: a release bundle (KW_RELEASE=1, the release's package test) has them only in base-test.cpio. */
+/** The capture tests' guest programs (base/src/test/kwrec.c, kwcap.c), or a reason to skip them: a release bundle (KW_RELEASE=1, the release's package test) has them only in base-test.cpio. */
 const bundleInitrd = Buffer.from(bundledBoot(kernelModule).initrd ?? []);
 const noCaptureTools = !(bundleInitrd.includes("usr/bin/kwrec") && bundleInitrd.includes("usr/bin/kwcap")) && "the bundle's initramfs has no kwrec and kwcap (a release build)";
 
@@ -317,7 +318,7 @@ describe("api", { concurrency: CONCURRENCY }, () => {
 			return why;
 		};
 		const k = "[    1.000000] Run /init as init process\r\n";
-		// guest/base/initramfs/etc/profile and guest/distro/*/rootfs/etc/profile.d/kw-prompt.sh, as ash prints them.
+		// base/initramfs/etc/profile and distros/*/rootfs/etc/profile.d/kw-prompt.sh, as ash prints them.
 		assert.equal(first(k, "\x1b[33mbase\x1b[0m / # "), "shell prompt");
 		assert.equal(first(k, "\x1b[36m~ \x1b[35m⇒\x1b[0m "), "shell prompt");
 		assert.equal(first(k, "\x1b[36m~ \x1b[35m⇒", "\x1b[0m "), "shell prompt", "a prompt split across writes");
@@ -588,6 +589,67 @@ console.log(r.stdout + r.stderr);
 			await assert.rejects(sdk.loadKernelModule(url, { smp }), isPage(/^http:\S+\/\.vite\/deps\/unkernel\.wasm is an HTML page, not the kernel: .*optimizeDeps\.exclude/));
 	});
 
+	test("loadKernelModule() from a URL: progress, content types and gzip, and what a cut download, a page and an abort leave behind", { timeout: 30_000 }, async (t) => {
+		// A small module: the magic and version, and a custom section of noise that gzip does not shrink.
+		const noise = randomBytes(300_000);
+		const wasm = Buffer.concat([Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 0, 0xe2, 0xa7, 0x12, 1, 0x78]), noise]);
+		const gz = gzipSync(wasm);
+		const closed = new Map<string, PromiseWithResolvers<void>>();
+		const http = createServer((req, res) => {
+			const url = new URL(req.url!, "http://x"), type = url.searchParams.get("type"), end = url.searchParams.get("end");
+			const gone = Promise.withResolvers<void>();
+			closed.set(req.url!, gone);
+			res.on("close", gone.resolve);
+			const body = url.pathname === "/page" ? Buffer.from("<!doctype html>") : url.pathname === "/k.wasm.gz" ? gz : wasm;
+			res.writeHead(200, { ...(type && { "content-type": type }), ...(!url.searchParams.has("chunked") && { "content-length": String(body.length + (body.length < 100 ? 1 : 0)) }) });
+			if (!end) return void res.end(body);
+			res.write(body.length < 100 ? body : body.subarray(0, body.length >> 1), () => { if (end === "cut") setTimeout(() => res.destroy(), 50); });
+		});
+		await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+		t.after(() => { http.closeAllConnections(); http.close(); });
+		const base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+		const load = async (path: string, opts: { signal?: AbortSignal; onEvent?: (loaded: number) => void } = {}) => {
+			const events: { loaded: number; total: number; done: boolean }[] = [];
+			const result = await sdk.loadKernelModule(base + path, { signal: opts.signal, onProgress: ({ loaded, total, done, url }) => {
+				assert.equal(url, base + path);
+				events.push({ loaded, total, done });
+				opts.onEvent?.(loaded);
+			} }).catch((e: unknown) => e as Error);
+			return { result, events, seen: events.length };
+		};
+		for (const [path, size] of [["/k.wasm?type=application/wasm", wasm.length], ["/k.wasm?type=application/wasm&chunked", wasm.length],
+			["/k.wasm?type=application/octet-stream", wasm.length], ["/k.wasm", wasm.length], ["/k.wasm?type=Application/WASM", wasm.length],
+			["/k.wasm?type=application/wasm%3Bcharset%3Dutf-8", wasm.length],
+			["/k.wasm.gz?type=application/gzip", gz.length], ["/k.wasm.gz?type=application/wasm", gz.length]] as const) {
+			const { result, events, seen } = await load(path);
+			assert.ok(result instanceof WebAssembly.Module, `${path}: ${result}`);
+			const total = path.includes("chunked") ? 0 : size;
+			assert.deepEqual([events[0], events.at(-1)], [{ loaded: 0, total, done: false }, { loaded: size, total, done: true }], path);
+			assert.ok(events.every((e, i) => e.total === total && e.done === (i === events.length - 1) && (!i || e.loaded >= events[i - 1]!.loaded)), `${path}: ${JSON.stringify(events)}`);
+			await new Promise((r) => setTimeout(r, 20));
+			assert.equal(events.length, seen, `${path}: no event after the module`);
+		}
+		const fails = async (path: string, message: RegExp, run = load(path)) => {
+			const { result, events } = await run;
+			assert.ok(result instanceof sdk.BootError && result.stage === "download" && message.test(result.message), `${path}: ${result}`);
+			assert.ok(events.every((e) => !e.done), `${path}: ${JSON.stringify(events)}`);
+			await closed.get(path)!.promise;
+		};
+		for (const file of ["k.wasm", "k.wasm.gz"]) for (const type of ["application/wasm", "application/octet-stream"]) {
+			const cut = `/${file}?type=${type}&end=cut`, open = `/${file}?type=${type}&end=never`;
+			await fails(cut, new RegExp(`^Fetching ${base}/${file.replaceAll(".", "\\.")}\\S+ failed: `));
+			// Aborted at the first event, with the body on its way, and while the server sends nothing more.
+			for (const at of [0, 1]) {
+				const c = new AbortController();
+				await fails(open, /^aborted$/, load(open, { signal: c.signal, onEvent: (loaded) => { if (loaded >= at) c.abort(); } }));
+			}
+			const c = new AbortController();
+			await fails(open, /^aborted$/, load(open, { signal: c.signal, onEvent: (loaded) => { if (loaded) setTimeout(() => c.abort(), 50); } }));
+		}
+		// The page's connection stays open: the error does not wait for its end, and closes it.
+		for (const type of ["application/wasm", "text/html"]) await fails(`/page?type=${type}&end=never`, /is an HTML page, not the kernel/);
+	});
+
 	test("a kernel URL is revalidated by default and taken from the HTTP cache with fetch/kernelFetch { cache: \"default\" }, inline and fetched by a worker", async (t) => {
 		// Node's fetch has no HTTP cache, but it sends the mode's request header: "cache-control: max-age=0" for "no-cache".
 		const seen: string[] = [];
@@ -802,7 +864,7 @@ console.log(r.stdout + r.stderr);
 		await vm.stop();
 	});
 
-	// Capture (kwsnd's capture substream, sound.ts SoundSource): kwrec (guest/src/test/kwrec.c) reads hw:0,0 with
+	// Capture (kwsnd's capture substream, sound.ts SoundSource): kwrec (base/src/test/kwrec.c) reads hw:0,0 with
 	// ALSA's ioctls as arecord does, and dd reads /dev/dsp (OSS: 8 kHz U8 mono); od prints what they got.
 	/** The test signal: sample k of a stream, as S16 (never 0, so the leading silence is told apart). */
 	const capSample = (k: number) => ((k * 7919) % 60000) - 30000 || 1;
@@ -925,7 +987,7 @@ console.log(r.stdout + r.stderr);
 		assert.ok(producer, "onRing got the ring");
 	});
 
-	// The camera (kwcam, camera.ts): kwcap (guest/src/test/kwcap.c) streams /dev/video0 with V4L2's ioctls (MMAP, as
+	// The camera (kwcam, camera.ts): kwcap (base/src/test/kwcap.c) streams /dev/video0 with V4L2's ioctls (MMAP, as
 	// v4l2-ctl --stream-mmap) and prints each frame's sequence number, FNV-1a hash and timestamp.
 	const fnv1a = (b: Uint8Array) => {
 		let h = 2166136261;
@@ -1201,6 +1263,28 @@ console.log(r.stdout + r.stderr);
 		}
 	});
 
+	// ext4 can journal the new size of a growing file before its data is written (data-disk.md, Known limits). Here the
+	// fsync of another file commits that journal, with the guest's own writeback slowed down, and stop() is the kill.
+	test("data disk: a file being appended to does not end in zeros after a kill", async (t) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-api-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const module = await compileTestKernel();
+		const file = path.join(dir, "data.img");
+		await createImageFromKwsparse(file, bundledBoot(module).datadisk!);
+		const run = async (cmd: string) => {
+			const vm = await boot(t, { kernel: module, vsock: false, disks: [{ kind: "file", path: file }], log: () => {} });
+			const a = screen(vm);
+			await a.waitFor(PROMPT);
+			const out = await shell(vm, a)(cmd);
+			await vm.stop({ reason: "killed" });
+			return out;
+		};
+		await run("echo 360000 > /proc/sys/vm/dirty_expire_centisecs; echo 360000 > /proc/sys/vm/dirty_writeback_centisecs; mount -o remount,commit=600 /data; " +
+			"echo first > /data/log; sync; echo second >> /data/log; echo done | dd of=/data/other conv=fsync 2>/dev/null");
+		// "second" may be lost, as anything not synced.
+		assert.match(await run("cat /data/other; tr '\\000' 0 < /data/log"), /^done\nfirst\n(second\n)?$/);
+	});
+
 	for (const { worker, name } of MODES) test(`data disk from the bundled template: sync() saves what the guest has not written back (${name}${worker ? ", a file disk spec" : ""})`, async (t) => {
 		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-api-"));
 		try {
@@ -1245,9 +1329,9 @@ console.log(r.stdout + r.stderr);
 	});
 
 	// lz4 decompresses a cluster into its output pages as one buffer, which erofs maps with vm_map_ram(); the flat
-	// vmalloc (kernel.md, Memory model) cannot map scattered pages, so erofs bounces them through a contiguous buffer.
+	// vmalloc (kernel/.agents/kernel.md, Memory model) cannot map scattered pages, so erofs bounces them through a contiguous buffer.
 	test("erofs: lz4 and lz4hc images, also with big physical clusters, read back what mkfs.erofs packed",
-		{ skip: !existsSync(mkfsErofs) && `no ${mkfsErofs} (guest/tools/erofs-utils.sh)` }, async (t) => {
+		{ skip: !existsSync(mkfsErofs) && `no ${mkfsErofs} (distros/tools/erofs-utils.sh)` }, async (t) => {
 		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-api-erofs-"));
 		t.after(() => rmSync(dir, { recursive: true, force: true }));
 		const src = path.join(dir, "src");
@@ -1425,7 +1509,7 @@ console.log(r.stdout + r.stderr);
 		await vm.stop();
 	});
 
-	/** FNV-1a 32, as guest/src/kwshm.c prints it. */
+	/** FNV-1a 32, as base/src/kwshm.c prints it. */
 	const fnv32 = (b: Uint8Array) => {
 		let h = 2166136261;
 		for (let i = 0; i < b.length; i++) h = Math.imul(h ^ b[i]!, 16777619);
@@ -1934,7 +2018,7 @@ console.log(r.stdout + r.stderr);
 		assert.equal(await k2.closed, "released");
 	});
 
-	// Host file systems (js/core/9p.ts, mounts.ts; guest/src/kw9p.c): 9p over vsock, mounted through kwtty.
+	// Host file systems (js/core/9p.ts, mounts.ts; base/src/kw9p.c): 9p over vsock, mounted through kwtty.
 	for (const { worker, name } of MODES) describe(`host file systems over 9p, one kernel (${name})`,
 		{ concurrency: 1, skip: (!kernelHasVsock && "the kernel under test has no kwvsock") || (!kernelHas9p && "the kernel under test has no 9p") }, () => {
 		let reads = 0, bigReads = 0, closes = 0;
@@ -2172,7 +2256,7 @@ console.log(r.stdout + r.stderr);
 		return { st, waitFor, done };
 	};
 
-	// kwtty (guest/src/kwtty.c, js/core/tty.ts): terminal sessions over vsock, each with its own pty.
+	// kwtty (base/src/kwtty.c, js/core/tty.ts): terminal sessions over vsock, each with its own pty.
 	for (const { worker, name } of MODES) describe(`terminal sessions over vsock (kwtty), one kernel (${name})`,
 		{ concurrency: 1, skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, () => {
 		const k = sharedKernel(() => ({ worker, log: () => {} })); // vsock is on by default
@@ -2693,7 +2777,7 @@ console.log(r.stdout + r.stderr);
 		});
 	});
 
-	// Host commands (js/core/commands.ts; guest/src/kwcmd.c): guest processes that run functions of the host.
+	// Host commands (js/core/commands.ts; base/src/kwcmd.c): guest processes that run functions of the host.
 	for (const { worker, name } of MODES) describe(`host commands (kwcmd), one kernel (${name})`,
 		{ concurrency: 1, skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, () => {
 		const seen: Array<Record<string, unknown> | string> = [];
@@ -2800,7 +2884,7 @@ console.log(r.stdout + r.stderr);
 			(e: Error) => e instanceof sdk.CommandError && e.code === "ENODEV");
 	});
 
-	// Every snapshot parks the guest's tasks, which ends a vsock connect() with EINTR (guest/src/kwconnect.h).
+	// Every snapshot parks the guest's tasks, which ends a vsock connect() with EINTR (base/src/kwconnect.h).
 	describe("a guest tool parked while it connects to the host connects again, one kernel", { concurrency: 1, skip: !kernelHasVsock && "the kernel under test has no kwvsock" }, () => {
 		let calls = 0;
 		const k = sharedKernel(() => ({ log: () => {}, commands: { hello: () => { calls++; return "hi\n"; } } }));
@@ -2864,7 +2948,7 @@ console.log(r.stdout + r.stderr);
 		});
 	});
 
-	// A distro root (guest/distro/alpine, the kw layer of guest/base/rootfs on top): what only a full userland has.
+	// A distro root (distros/alpine, the kw layer of base/rootfs on top): what only a full userland has.
 	describe("Alpine, one kernel", { concurrency: 1, skip: noAlpine || (!kernelHasVsock && "the kernel under test has no kwvsock") }, () => {
 		const alpLog: string[] = [];
 		const alp = sharedKernel(() => ({ distro: alpine!, log: (m) => alpLog.push(m), commands: { whoru: (c) => `uid ${c.uid}\n` } }));
@@ -4762,6 +4846,34 @@ test("worker mode: messages where SharedArrayBuffer cannot be used (a page that 
 		delete g.crossOriginIsolated;
 	}
 	assert.equal(sdk.sharedMemoryAvailable(), true);
+});
+
+// Not with the others: it replaces globalThis.fetch and WebAssembly.compileStreaming.
+test("loadKernelModule() compiles the Response that fetch() returned, whose compiled code Chrome keeps between visits, and rebuilds one only where it must", async (t) => {
+	const wasm = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0);
+	const answers = { "application/wasm": wasm, "application/octet-stream": wasm, "gzip as application/wasm": gzipSync(wasm) };
+	const fetched: Response[] = [], compiled: unknown[] = [];
+	const { compileStreaming } = WebAssembly;
+	t.mock.method(globalThis, "fetch", async (url: string) => {
+		const name = decodeURIComponent(new URL(url).pathname.slice(1)) as keyof typeof answers;
+		fetched.push(new Response(answers[name], { headers: { "content-type": name.split(" ").at(-1)! } }));
+		return fetched.at(-1);
+	});
+	t.mock.method(WebAssembly, "compileStreaming", async (r: Response) => {
+		compiled.push(r);
+		return compileStreaming(r);
+	});
+	const load = async (name: keyof typeof answers, signal?: AbortSignal) => {
+		let loaded = 0;
+		assert.ok(await sdk.loadKernelModule(`http://kernel.test/${encodeURIComponent(name)}`, { signal, onProgress: (p) => { loaded = p.done ? p.loaded : 0; } }) instanceof WebAssembly.Module, name);
+		assert.equal(loaded, answers[name].length, `${name}: the last event has every byte`);
+		return compiled.at(-1) === fetched.at(-1);
+	};
+	assert.equal(await load("application/wasm"), true);
+	assert.equal(await load("application/wasm", new AbortController().signal), true, "with a signal, as createKernel() passes one");
+	assert.equal(await load("application/octet-stream"), false, "compileStreaming() refuses this type");
+	assert.equal(await load("gzip as application/wasm"), false);
+	assert.equal(compiled.length, 4);
 });
 
 test("sound ring: the owner delivers states and PCM in the kernel's order, whatever the messages' timing", async () => {

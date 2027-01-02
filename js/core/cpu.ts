@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// A secondary CPU of an SMP kernel (CONFIG_SMP; kernel.md, SMP): another
+// A secondary CPU of an SMP kernel (CONFIG_SMP; kernel/.agents/kernel.md, SMP): another
 // instance of the same module on the same shared memory, in its own thread
 // (a worker the platform starts: Platform.spawnCpu, js/node/cpu.ts and
 // js/web/cpu.ts). CPU 0

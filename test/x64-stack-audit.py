@@ -108,7 +108,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     programs = args.program or ['kwtest-x86_64', 'isa-audit', 'fp-audit', 'x87-audit', 'x87-fp-audit']
     references, extra = {}, []
-    # As test/x64-test.mjs: these guests leave out, given "amd", what an
+    # As kwemu/test/x64-test.mjs: these guests leave out, given "amd", what an
     # AMD CPU does differently from the emulated one.
     try:
         amd = re.search(r'^vendor_id\s*:\s*(AuthenticAMD|HygonGenuine)$',
@@ -126,7 +126,7 @@ def main():
     for program in programs:
         if program == 'kwtest-x86_64':
             continue
-        elf = root / 'zig-out/guest/x64' / (program + '.elf')
+        elf = root / 'kwemu/zig-out/guest/x64' / (program + '.elf')
         native = subprocess.run([str(elf)] + guest_args.get(program, []), capture_output=True, text=True, timeout=120, check=True)
         if not native.stdout:
             raise RuntimeError(f'Empty native reference for {program}')

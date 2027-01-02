@@ -1,0 +1,101 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+# The binfmt_misc interpreter of files that start with "MZ" (registered by
+# kw-init, flag P): $1 = the file, $2 = its argv[0], then its arguments.
+# Reads the machine from the PE header and runs the program with a Wine that
+# takes it, in ~/.kw-wine/FLAVOUR (test/wine/kw-wine-env, beside this file in
+# the image, as setup.sh and pins.sh are; the flavours: .agents/wine.md):
+#   1. KW_WINE=FLAVOUR, when it is set;
+#   2. the page's proton-arm64, which runs all three architectures: mounted
+#      at /opt/wine, or its tree on the data disk, which this mounts there as
+#      the launcher's wine.sh does (web/src/apps/wine.ts);
+#   3. another flavour that is installed and runs the machine;
+#   4. else, with a network, as root or through `sudo -n` (run --kw-install
+#      FLAVOUR PROGRAM: only the install, as root), setup.sh installs one:
+#      Debian's own Wine for arm64, Wine 11's wow64 for x86-64 and i386.
+# "MZ" files that are not for Wine: Cosmopolitan's (APE) are shell scripts
+# too, and run as the shell would run them without this format.
+
+# unkernel: run Windows programs with Wine, installed on first use.
+here=/usr/lib/kw/exe
+die() { echo "$prog: $*" >&2; exit 126; }
+# Debian's Wine is in PATH, the others are directories of /opt/wine.
+have() {
+	case $1 in
+	debian-arm64) [ -e /usr/lib/aarch64-linux-gnu/wine/aarch64-unix/ntdll.so ] && [ -x /usr/bin/wine ] ;;
+	*) [ -d "/opt/wine/$1" ] ;;
+	esac
+}
+if [ "$1" = --kw-install ]; then
+	f=$2 prog=$3
+	exec 9>/run/kw-exe.lock && flock 9
+	have "$f" && exit 0
+	gray= reset=
+	[ -t 2 ] && gray=$'\033[90m' reset=$'\033[0m'
+	trap 'printf %s "$reset" >&2; exit 130' INT TERM
+	# Unpacked, with the libraries and a prefix.
+	free=$(df -Pm /opt | awk 'NR == 2 { print $4 }')
+	[ "${free:-0}" -ge 1800 ] || die "installing Wine ($f) needs 1800 MiB free on /, which has ${free:-0} (a data disk has room)"
+	printf '%s%s: Windows program, installing Wine (%s)\n' "$gray" "$prog" "$f" >&2
+	# Not on the terminal's input: dpkg would eat what was typed ahead.
+	KW_WINE_LEAN=1 bash $here/setup.sh "$f" </dev/null >&2 9>&-
+	printf %s "$reset" >&2
+	have "$f"
+	exit
+fi
+
+prog=$1
+shift 2
+u32() { od -An -v -tu4 -j"$1" -N4 "$prog" 2>/dev/null | tr -d ' '; }
+case $(head -c 6 "$prog" 2>/dev/null | tr -d '\0') in
+MZqFpD) exec /bin/sh "$prog" "$@" ;;
+esac
+pe=$(u32 60)
+[ -n "$pe" ] && [ "$(u32 "$pe")" = 17744 ] || die "a DOS program or no program at all (no PE header)"
+case $(od -An -v -tx2 -j$((pe + 4)) -N2 "$prog" | tr -d ' ') in
+8664) arch=x86-64 want=wow64 runs="proton-arm64 wow64 amd64 proton-x86_64" ;;
+014c) arch=i386 want=wow64 runs="proton-arm64 wow64 amd64 proton-x86_64 i386" ;;
+aa64) arch=arm64 want=debian-arm64 runs="proton-arm64 debian-arm64" ;;
+*) die "a Windows program for a CPU that no Wine here runs" ;;
+esac
+
+if ! have proton-arm64 && ! mountpoint -q /opt/wine; then
+	for t in "$HOME"/.local/share/kw-wine/wine-*; do
+		case $t in *.part) continue ;; esac
+		[ -d "$t/proton-arm64" ] || continue
+		sudo -n sh -c 'mkdir -p /opt/wine && mount --bind "$1" /opt/wine &&
+			mount -o remount,bind,ro,nosuid,nodev /opt/wine && echo "$1" > /run/kw-wine-tree' sh "$t"
+		break
+	done
+fi
+f=$KW_WINE
+if [ -z "$f" ]; then
+	f=$want
+	for r in $runs; do have "$r" && { f=$r; break; }; done
+fi
+case " $runs " in *" $f "*) ;; *) die "$arch Windows program, which KW_WINE=$f does not run (one of: $runs)" ;; esac
+if ! have "$f"; then
+	if awk '$2 == "00000000" { f = 1 } END { exit !f }' /proc/net/route 2>/dev/null; then
+		if [ "$(id -u)" = 0 ]; then
+			$here/run --kw-install "$f" "$prog"
+		elif sudo -n true 2>/dev/null; then
+			sudo -n $here/run --kw-install "$f" "$prog"
+		fi
+	fi
+	have "$f" || die "$arch Windows program, needs Wine ($f): installed on first use by root or a sudo user, with a network"
+fi
+
+# The page's windows: through its Xwayland, which the install may just have
+# brought (Wine's Wayland driver draws GDI windows too small).
+[ -n "$DISPLAY" ] || [ -z "$WAYLAND_DISPLAY" ] || . /etc/profile.d/kw-wayland.sh
+[ -z "$DISPLAY" ] || unset WAYLAND_DISPLAY
+export WINEDEBUG="${WINEDEBUG--all,err+all,err-d3d,err-mountmgr,err-ntoskrnl}"
+. $here/kw-wine-env "$f" || exit 126
+# A new prefix by itself, without the many harmless errors of making one.
+if [ ! -e "$WINEPREFIX/.update-timestamp" ]; then
+	echo "$prog: making drive C: ($WINEPREFIX)" >&2
+	WINEDEBUG=-all wine wineboot </dev/null >&2
+fi
+case $prog in /*) ;; *) prog=./$prog ;; esac
+exec wine "$prog" "$@"

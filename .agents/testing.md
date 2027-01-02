@@ -10,24 +10,26 @@ the guest powered off before it ended.
 
 ## Quick checks
 
-Run the row for what you changed, and no more.
+Run the row for what you changed, and no more. In both tables `zig build`
+runs in `kwemu/`, everything else in the repository root.
 
 | Change | Quick check |
 | --- | --- |
-| Emulator (`src/`, `test/guest/`, `include/`) | `zig build test` |
-| Native x86-64/i386 (`src/x64/`, `test/guest/x64/`, `test/guest/i386/`) | `zig build test-x64` on an x86-64 Linux host (physical CPU differential tests, both guest modes; `test/x64-audit.md`); it ends with `x64: N ok, N failed, N skipped` and fails only on a `FAIL` line. A `SKIP` line names what the host lacks: every guest on another OS or CPU, or without x86-64-v3; `cryptotest` and `edgetest` without SHA-NI (or AES-NI, PCLMULQDQ, RDRAND, RDSEED, FSGSBASE), `rng-audit` without RDRAND/RDSEED; the lowered `wasm32+jit` runner without `WASM_OPT`. One process run may take 120 s times the host's load per CPU (lockstep four times that), `KWEMU_X64_TEST_TIMEOUT=SECONDS` for another; `KWEMU_X64_TEST_FILTER=NAME` and `KWEMU_X64_TEST_JOBS` narrow it. For the JIT (`src/x64/jit/`) also `zig build test-x64-jit-fuzz -Dkwemu-x64-jit-fuzz=20000` (random programs against the reference, in 11 host variants; `-Dkwemu-x64-jit-fuzz-seed=S` for other programs; a mismatch is reduced and printed with its seed), and for the decoder and interpreters `zig build test-x64-fuzz -Dkwemu-x64-fuzz=N -Dkwemu-x64-fuzz-seed=S`. And `zig build test` (the shared core) |
-| x86 tasks in the kernel (`CONFIG_WASM_X86`, `x86_*.c`) | `kernel/build.sh kernel`; `node js/cli.ts --initrd base-test --append "console=hvc0 rdinit=/usr/bin/kwtest-x86_64"` (`kwtest: 0 failure(s)`) and `rdinit=/usr/bin/abitest-x86_64` (`abitest32 i386: 0x00000000 failure(s)` from the i386 build it execs, then `abitest x86_64: 0x0000000000000000 failure(s)`, exit 0); and arm64's kwtest and abitest. For IA32, `test/i386/prepare.sh` then `node test/i386/matrix.mjs` (UP/SMP, JIT on/off, all three ISAs); browser and benchmark commands are in `test/i386/README.md`. For a shadow-stack allocation or deep x86 executor change, also run `test/x64-stack-audit.py` on UP/SMP with JIT on/off (it lowers `vmlinux` without `-O2` and checks every stack-pointer store, the x86 executor stack included). The images' x86 loader stand-ins (`guest/src/kw-x86-ld.c`, `/usr/lib/kw/x86/install`): `pnpm test:distro` (offline: static programs of both ISAs, no x86 binfmt entry, the message, the loop guard, the rerun through a replaced loader); a real first install needs a network, by hand (x64.md, Libraries on first use). |
+| Emulator (`kwemu/`) | `zig build test` |
+| Native x86-64/i386 (`kwemu/x64/`, `kwemu/test/guest/x64/`, `kwemu/test/guest/i386/`) | `zig build test-x64` on an x86-64 Linux host (physical CPU differential tests, both guest modes; `kwemu/test/x64-audit.md`); it ends with `x64: N ok, N failed, N skipped` and fails only on a `FAIL` line. A `SKIP` line names what the host lacks: every guest on another OS or CPU, or without x86-64-v3; `cryptotest` and `edgetest` without SHA-NI (or AES-NI, PCLMULQDQ, RDRAND, RDSEED, FSGSBASE), `rng-audit` without RDRAND/RDSEED; the lowered `wasm32+jit` runner without `WASM_OPT`. One process run may take 120 s times the host's load per CPU (lockstep four times that), `KWEMU_X64_TEST_TIMEOUT=SECONDS` for another; `KWEMU_X64_TEST_FILTER=NAME` and `KWEMU_X64_TEST_JOBS` narrow it. For the JIT (`kwemu/x64/jit/`) also `zig build test-x64-jit-fuzz -Dkwemu-x64-jit-fuzz=20000` (random programs against the reference, in 11 host variants; `-Dkwemu-x64-jit-fuzz-seed=S` for other programs; a mismatch is reduced and printed with its seed), and for the decoder and interpreters `zig build test-x64-fuzz -Dkwemu-x64-fuzz=N -Dkwemu-x64-fuzz-seed=S`. And `zig build test` (the shared core) |
+| x86 tasks in the kernel (`CONFIG_WASM_X86`, `x86_*.c`) | `kernel/build.sh kernel`; `node js/cli.ts --initrd base-test --append "console=hvc0 rdinit=/usr/bin/kwtest-x86_64"` (`kwtest: 0 failure(s)`) and `rdinit=/usr/bin/abitest-x86_64` (`abitest32 i386: 0x00000000 failure(s)` from the i386 build it execs, then `abitest x86_64: 0x0000000000000000 failure(s)`, exit 0); and arm64's kwtest and abitest. For IA32, `test/i386/prepare.sh` then `node test/i386/matrix.mjs` (UP/SMP, JIT on/off, all three ISAs); browser and benchmark commands are in `test/i386/README.md`. For a shadow-stack allocation or deep x86 executor change, also run `test/x64-stack-audit.py` on UP/SMP with JIT on/off (it lowers `vmlinux` without `-O2` and checks every stack-pointer store, the x86 executor stack included). The images' x86 loader stand-ins (`distros/src/kw-x86-ld.c`, `/usr/lib/kw/x86/install`): `pnpm test:distro` (offline: static programs of both ISAs, no x86 binfmt entry, the message, the loop guard, the rerun through a replaced loader); a real first install needs a network, by hand (kwemu/.agents/x64.md, Libraries on first use). |
 | Kernel, `kw_emu.h`, JIT | `kernel/build.sh kernel`; `node js/cli.ts --append "console=hvc0 rdinit=/usr/bin/kwtest"` (`kwtest: 0 failure(s)`, exit 0); for JIT changes, again with `--no-jit` |
 | Kernel yields to the host while a task stays in the kernel (`kw_cond_resched_poll`, worker mode with messages) | the kernel row; `pnpm test:host-yield` (3-10 min: Debian in 192 MiB driven into a GFP_NOFS allocation stall in erofs's zstd decompression, then the console must echo a key within 5 s and a `vm.exec` must bring the OOM kill within 20 s, on the UP kernel with messages, with shared memory (the control) and on 2 CPUs with messages with the task on CPU 0; then, deterministic, keys typed during one long `read()` of `/dev/urandom` must echo within 1 s, on the UP kernel with messages and inline and on CPU 0 of 2 with messages; the Debian cases need `vendor/build/distro/debian.erofs`; `UNKERNEL_TEST_KERNEL=BUNDLE` for another bundle). Not in release CI: slow, and the stall is reached only on some tries (the test retries) |
-| JIT control flow, regions, budget or polls | the row above; `zig build test -Dkwemu-a64-fuzz=20000` (the A64 block fuzz; a64/jit.md) |
-| Base initramfs, kw layer, distro images (`guest/`) | `KW_BASE_OUT=/tmp/b kernel/build.sh base`, `KW_BASE_OUT=/tmp/b KW_DISTRO_OUT=/tmp/d guest/build.sh distro`, then `UNKERNEL_TEST_BASE_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d pnpm test:distro` and `UNKERNEL_TEST_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d pnpm test:api` (or the same in place: `kernel/build.sh base`, `kernel/build.sh distro`, `pnpm test:distro`, `pnpm test:api`); `UNKERNEL_TEST_DISTRO_FORMAT=ext4` for the ext4 images; optional: `node js/cli.ts --timeout 120 --input '{8}uname -a; apk --version\n{2}poweroff\n'` |
-| distros.json, `fetchDistro()` (`guest/tools/distros-json.mjs`, `js/node/distro-fetch.ts`) | `guest/build.sh index` (with the same `KW_BASE_OUT`/`KW_DISTRO_OUT` as the build); `pnpm test:distro-fetch` (the downloader and its cache against a local server, no internet); `pnpm build`, then the downloader against a local copy of the release (below, SDK row) |
+| JIT control flow, regions, budget or polls | the row above; `zig build test -Dkwemu-a64-fuzz=20000` (the A64 block fuzz; kwemu/.agents/a64/jit.md) |
+| Base initramfs, kw layer, distro images (`base/`, `distros/`) | `KW_BASE_OUT=/tmp/b kernel/build.sh base`, `KW_BASE_OUT=/tmp/b KW_DISTRO_OUT=/tmp/d kernel/build.sh distro`, then `UNKERNEL_TEST_BASE_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d pnpm test:distro` and `UNKERNEL_TEST_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d pnpm test:api` (or the same in place: `kernel/build.sh base`, `kernel/build.sh distro`, `pnpm test:distro`, `pnpm test:api`); `UNKERNEL_TEST_DISTRO_FORMAT=ext4` for the ext4 images; optional: `node js/cli.ts --timeout 120 --input '{8}uname -a; apk --version\n{2}poweroff\n'` |
+| distros.json, `fetchDistro()` (`distros/tools/distros-json.mjs`, `js/node/distro-fetch.ts`) | `distros/build.sh index` (with the same `KW_DISTRO_OUT` as the build); `pnpm test:distro-fetch` (the downloader and its cache against a local server, no internet); `pnpm build`, then the downloader against a local copy of the release (below, SDK row) |
 | Display, input, sound (kwfb, kwinput, kwsnd) | `pnpm test:display` (the frame conversion, no kernel); `pnpm test:api`; optional: `node test/glimmer-check.mjs --run`; for capture `node test/mic-check.mjs` (the page's microphone in headless Chromium) |
 | Camera (kwcam, `js/core/camera*.ts`, `js/web/camera*.ts`) | `pnpm test:camera` (with `test/camera-h264.test.ts`: H.264, the chunk ring, the encoder driver on stand-ins; for `js/core/camera-simd.zig` and `camera-simd.ts` it rebuilds the embedded bytes and compares when Zig 0.16 is on PATH or in `$ZIG`, as `pnpm test:va` does for `graphics/js/va-simd.zig` and `va-simd.ts`); `node --test --test-name-pattern="camera\|H\.264" test/api.test.ts` (and with `UNKERNEL_TEST_CPUS=2`); `node test/camera-check.mjs` (the page's camera in headless Chromium, H.264 through its OpenH264 too; `KW_KERNEL=BUNDLE` for a bundle beside the main one); the camera to the VA-API encoder: `node --test graphics/test/va-camera.test.ts` and `node graphics/test/kwva/check.mjs --gl --camera --disk vendor/build/va/debian-va-apps.img --skip vainfo,vadecode,ffmpeg,recover,fps,mpv,h264,modes,av1,encode,export,wland,bgr0,mpvfps` (and `--worker`; graphics/.agents/va.md, Testing); a real consumer: `v4l2-compliance -s 10` from Alpine's v4l-utils (community) under `--camera` (57 of 57, 2026-11-29); H.264 under `--camera=h264` in a Debian guest (v4l-utils, ffmpeg, GStreamer's good and bad plugins): `v4l2-compliance -s 10` with YUYV and with H.264 set, and `-s 10 -f` (57 and 129 of 129), `ffmpeg -f v4l2 -input_format h264 -video_size 1280x720 -i /dev/video0 -t 5 -c:v copy out.mkv` (and to mp4, and with `-f alsa -i default -c:a aac` under `--sound-in`: the streams' durations agree) checked with `ffprobe -count_frames` and `ffmpeg -xerror -i out.mkv -f null -`, `gst-launch-1.0 v4l2src ! video/x-h264 ! h264parse ! matroskamux` |
 | kwvirtio, virtio-gpu (`js/core/virtio.ts`, `graphics/js/virtio-gpu.ts`) | `pnpm test:virtio-gpu` (2D transfers and the ring, no kernel); the kernel row; `node graphics/test/gpu/check.mjs` (a dumb-buffer KMS client against the host's frame, a refused and a restored snapshot, display size changes heard by `graphics/test/gpu/kms-hotplug.c` inline and in worker mode), `node graphics/test/gpu/flip-check.mjs BUNDLE 120 30` (page flips and DIRTYFB at 60 Hz, the idle tail); for SMP paths `--cpus 2 --pin 1`; 3D (`graphics/js/gl-gpu.ts`, `kw_vgpu_*`): `node graphics/test/virgl/unkernel-check.mjs --drm` (headless Chromium; graphics/.agents/gl.md, Testing) |
-| Bluetooth (kwbt, `js/core/bluetooth*.ts`, `js/web/bluetooth.ts`) | `pnpm typecheck`; `pnpm test:bluetooth` (the host's unit tests, then `test/bluetooth/kwbt.c` on the kernel, UP and 2 CPUs); BlueZ against the CLI's `--bluetooth` peripheral in Debian after `apt install bluez`: `bluetoothctl` scan on, connect, `menu gatt` list-attributes, read, write, notify on (kernel/devices.md, kwbt) |
+| Bluetooth (kwbt, `js/core/bluetooth*.ts`, `js/web/bluetooth.ts`) | `pnpm typecheck`; `pnpm test:bluetooth` (the host's unit tests, then `test/bluetooth/kwbt.c` on the kernel, UP and 2 CPUs); BlueZ against the CLI's `--bluetooth` peripheral in Debian after `apt install bluez`: `bluetoothctl` scan on, connect, `menu gatt` list-attributes, read, write, notify on (kernel/.agents/kernel/devices.md, kwbt) |
+| vsock (kwvsock, `js/core/vsock.ts`) | the kernel row; `pnpm test:vsock` (sends from and receives into mappings of files on a host file system, UP and 2 CPUs; needs Zig); `pnpm test:api`; `pnpm test:9p` |
 | USB (kwusb, `js/core/usb*.ts`, `js/web/usb.ts`) | `pnpm test:usb` (the host's unit tests, `test/usb-host.test.ts`, and the kernel end to end, `test/usb.test.ts`: UP, and 2 CPUs in worker mode); `pnpm test:serial` and `pnpm typecheck` |
-| Block, ext4, data disk | `pnpm test:block` |
+| Block, ext4, data disk | `pnpm test:block`; for the data disk's mount or a new kernel base, `node test/data-crash.ts` and `--bulk` (a kill at 40 random moments while files grow: no zeros in them; about 40 s, needs e2fsprogs) |
 | SDK (`js/`) | `pnpm typecheck`; `pnpm test:api`; for `js/cli.ts`, `pnpm test:cli` |
 | The SDK's Wasm SIMD module (`js/core/simd.zig`, `simd.ts`: zero-block scan, frame conversion, checksum sums) | `pnpm test:simd` (rebuilds the embedded bytes and compares when Zig 0.16 is on PATH); then `pnpm test:block`, `pnpm test:net`, `pnpm test:display` |
 | The page's desktop core (`web/src/core/`; `wm.ts`, `wmsnap.ts`) | `pnpm typecheck:web`; `node --test web/test/desktop.test.ts` |
@@ -35,13 +37,13 @@ Run the row for what you changed, and no more.
 | Host file systems (9p, `kw9p`) | `pnpm test:9p`; `pnpm test:api` (after a kw9p change, `kernel/build.sh base` first) |
 | Inbound to the guest (`vm.connect`, `vm.fetch`, `websocketOver`, kwtty CONNECT, `--forward`), kwtty's detachable sessions (`vm.attach`) | `pnpm test:http`; `pnpm test:ws`; `pnpm test:tty`; `pnpm test:api` (after a kwtty change, `kernel/build.sh base` first) |
 | Network | `pnpm test:net` |
-| SMP code (`CONFIG_SMP` paths, per-CPU data, IPIs, CPU parking, `js/core/cpu.ts`; kernel/smp.md) | `kernel/build.sh smp` (after `kernel`, so that the bundle carries the patch); kwtest with `--cpus 2` (the SMP kernel from the bundle) and once with `--kernel vendor/build/kernel-smp/vmlinux32.wasm --initrd base-test` (one CPU); `zig build test -Dkwemu-atomics=true` after a kwemu change |
+| SMP code (`CONFIG_SMP` paths, per-CPU data, IPIs, CPU parking, `js/core/cpu.ts`; kernel/.agents/kernel/smp.md) | `kernel/build.sh smp` (after `kernel`, so that the bundle carries the patch); kwtest with `--cpus 2` (the SMP kernel from the bundle) and once with `--kernel vendor/build/kernel-smp/vmlinux32.wasm --initrd base-test` (one CPU); `zig build test -Dkwemu-atomics=true` after a kwemu change |
 | Bundle and kernel patch (`bundle.mjs`, `kwdiff.mjs`, `kpatch.ts`, `kremap.ts`) | `KPATCH_UP=vendor/build/kernel/vmlinux32.wasm KPATCH_SMP=vendor/build/kernel-smp/vmlinux32.wasm pnpm test:kpatch` |
 | Page (`web/`) | `pnpm typecheck:web`; `node --test web/test/open.test.ts`; `pnpm build:web` |
 | Wayland desktop (`web/src/wayland.ts`, `web/src/wayland/`, `WaylandOutput.tsx`, the foot app, the kw layer's `wland`, the Debian image's `wlandr`) | `node test/wland/page-check.mjs` (the dev server on port 8092, headless Chromium, worker mode then inline, about 30 s; the relay started at boot idle and nothing of wland fetched, a plain `foot` from a login shell and a second one on the same link, the launcher's foot tile, a killed relay replaced; makes the prepared disk `vendor/build/wland/debian-wland.img` and its `.kwsparse.gz` once with `test/wland/debian-disk.mjs`, which needs the internet; delete both after a new Debian image or a change to its package list); `--cpus 0` for the page's default CPU count, `--only worker\|inline`; longer cases in the first mode: `--apps` (two windows, the window manager, the page resized, foot's resize border, the clipboard and wland's bridge to the page's), `--gtk` (l3afpad and where its menu opens), `--keys` (foot's keys, the page's shortcuts and focus), `--pacing` (commits per second of busy clients, every mode), `--all` (those four); `--gpu` (GL apps by GPU resource: guest GL's virtio-gpu, wland's linux-dmabuf, weston-simple-egl's pixels, a stale-frame check, foot beside a GL window, gtk4-widget-factory, a relay without `--dmabuf`, an on-demand relay that finds its render node at the dial, Suspend with a GL app, then `?wlgpu=0` and `?gpu=0`; about 3 min with `--only worker`; imports `vendor/build/wland/debian-wland-gl.img.kwsparse.gz`, made once by `debian-disk.mjs --gl`; with `--pacing` frame rates by resource and in software); `--chromium` (instead of the other cases, in each mode: Debian's `chromium` started plainly maps a window, from a login shell and with no Wayland variables (the hook `/etc/chromium.d/kw-wayland` then runs `wland`), and renders on the GPU: its window by GPU resource, no shm reads, its GPU process kept; imports `vendor/build/wland/debian-wland-chromium.img.kwsparse.gz`, 260 MiB, made once by `debian-disk.mjs --chromium`: chromium as `apt-get install chromium` takes it, recommends included, and Mesa's EGL (`libegl1 libegl-mesa0`, with `libgles2 libgbm1 mesa-utils`), about 3 min; delete both files to make them again; the run about 2 min); `--firefox` (instead of the other cases, worker mode on 4 CPUs with `mem=2048` unless `--only` or `--cpus` say otherwise: firefox-esr from a login shell maps its window on a local page whose title shows what reached it, then two clicks, typing, the context menu opened and closed with Escape, the wheel, a drag selection (`wl-paste -p`) and Ctrl+C (`wl-paste`), a link and a typed URL; needs a wland that sends seat events to every pointer and keyboard of a client (0.1.0-261122-632f589 or later); imports `vendor/build/wland/debian-wland-firefox.img.kwsparse.gz`, 218 MiB, made once by `debian-disk.mjs --firefox`: the GL disk's packages and firefox-esr, about 3 min; the run about 3 min); `--suspend` (Suspend and resume with foot open: the relay goes idle, a plain foot maps; and a session saved with `?shm=0`: no `kw.wayland=1`, no relay), `--fresh` (no prepared disk: the tile's apt path, needs the internet), `--built` (web/.output; also when another dev server runs on the same `web/`: two at once disturbed each other's dep optimizer, pages failed to load, 2026-11-22), `--output DIR` (another build's output, e.g. `web/.wland-local/output`: the page built against a local wland package, web.md, Wayland desktop), `--shots DIR`, `--keep-open` (prints the DevTools port), `--verbose` (the server's and Chromium's output). Chromium runs with `--disable-dev-shm-usage`: in a container whose `/dev/shm` is small (64 MiB here, 25 MiB of it another session's) the GL page crashed its renderer and then got `net::ERR_INSUFFICIENT_RESOURCES` for its scripts (2026-11-22) |
 | Guest GL (`graphics/virgl/`, `graphics/js/gl*.ts`, the forwarder; graphics/.agents/gl.md, Testing) | `node graphics/virgl/wasm/test/check.mjs` (the module); `graphics/test/virgl/stream-check.sh info state` (the stream link); `node graphics/test/virgl/unkernel-check.mjs` (unkernel in headless Chromium; makes the prepared disk once); the DRM path and the renderer loaded on first use: `node graphics/test/virgl/unkernel-check.mjs --drm --skip c` (`--eager`, `--fail`: graphics/.agents/gl.md, Testing; step h: integer vertex attributes and colour buffers, `graphics/test/gpu/int-attrib.c`; step m: multisampling, `graphics/test/gpu/msaa.c`; step t: textures WebGL refuses left on used sampler units (a feedback loop, int and float on the other type's sampler), `graphics/test/gpu/feedback.c`; `--lose`: glmark2-es2-drm twice, then the WebGL2 context lost four ways, restored or not, and new GL programs after each; `pnpm test:gl-gpu` without a browser); the page's GL option (`web/`, `kw-gl.sh`): `node graphics/test/virgl/page-check.mjs` (the dev server on port 8091 with the default URL, where GL is on, Mesa from apt over the page's network: needs the internet; `--no-apt` without; `--suspend` adds the session checks; with the device it resizes the page and checks the guest's DRM mode, `--no-resize` skips that; `--inline` for `?worker=0`; `--server URL` reads the page from a server that runs instead of starting one) |
-| The launcher's Windows folder and its Wine (`web/src/apps/windows/`, `web/src/apps/wine.ts`, `web/src/picked.ts`, `guest/wine/`; wine.md, On the page) | `node --test web/test/picked.test.ts` (python3); `node test/wine/page-check.mjs --gpu --shots DIR` (the dev server on `--port`, 9390, DevTools on the next; `--tiles A,B`; needs the internet; about 4 min; `--built`: the built page, after `pnpm build:web`; `--interrupt --again`: a cancelled install and a second start too) |
-| Guest Vulkan (`graphics/kwvk/`, `graphics/js/vk*.ts`, `graphics/test/kwvk/`; graphics/.agents/vk.md, Testing) | `pnpm typecheck`; `pnpm test:vk`; `graphics/kwvk/build.sh` (the guest's ICD and the translator); `node graphics/test/kwvk/relay.mjs -- vulkaninfo --summary` and the native test programs (`graphics/kwvk/icd/build.sh native` first); `node graphics/test/kwvk/unkernel-check.mjs` and `--worker` (headless Chrome with WebGPU on SwiftShader; makes the prepared disk once; `--source` skips `pnpm build`); `--snapshot`, `--lose` (device loss), `--cpus 2`; real programs: `--apps --cmd '...'`; the host alone: `node graphics/test/kwvk/host/check.mjs`; the translator: `graphics/kwvk/naga/test/run.ts`; the page's option (`web/`): `node graphics/test/kwvk/page-check.mjs` |
+| The launcher's Windows folder and its Wine (`web/src/apps/windows/`, `web/src/apps/wine.ts`, `web/src/picked.ts`, `web/wine/`; wine.md, On the page) | `node --test web/test/picked.test.ts` (python3); `node test/wine/page-check.mjs --gpu --shots DIR` (the dev server on `--port`, 9390, DevTools on the next; `--tiles A,B`; needs the internet; about 4 min; `--built`: the built page, after `pnpm build:web`; `--interrupt --again`: a cancelled install and a second start too) |
+| Guest Vulkan (`graphics/kwvk/`, `graphics/js/vk*.ts`, `graphics/test/kwvk/`; graphics/.agents/vk.md, Testing) | `pnpm typecheck`; `pnpm test:vk`; `graphics/kwvk/build.sh` (the guest's ICD and the translator); `graphics/kwvk/icd/build.sh native && node graphics/test/kwvk/icd-hello.mjs` (the ICD's version negotiation; needs cc and the host's Vulkan loader and headers); `node graphics/test/kwvk/relay.mjs -- vulkaninfo --summary` and the native test programs; `node graphics/test/kwvk/unkernel-check.mjs` and `--worker` (headless Chrome with WebGPU on SwiftShader; makes the prepared disk once; `--source` skips `pnpm build`); `--snapshot`, `--lose` (device loss), `--cpus 2`; real programs: `--apps --cmd '...'`; the host alone: `node graphics/test/kwvk/host/check.mjs`; the translator: `graphics/kwvk/naga/test/run.ts`; the page's option (`web/`): `node graphics/test/kwvk/page-check.mjs` |
 
 The optional checks boot the same bundle as `pnpm test:api`, which already
 runs shell commands and `glimmer --test` inline and in worker mode (most of
@@ -51,13 +53,13 @@ boot adds `apk` and the CLI's `--input`. `glimmer-check` compares the whole fram
 pixel and the sound sample for sample, and checks the mouse and tablet
 events and the CLI's `--display`, `--sound-wav` and `--worker`.
 
-To add a test: for the emulator, a unit test in `src/a64/tests.zig` or a
-guest in `test/guest/a64/` plus entries in `build.zig` (`a64_guests`) and
-`test/a64-test.mjs`; for the kernel, a `CHECK(...)` in
-`guest/src/test/kwtest.c`. A separate static guest program goes into
-`guest/src/`, the `tools` list of `guest/base/build.sh` and the table
-in `guest/src/kwbox.c` (the layer's tools are one program), or into
-`guest/src/test/` and the `kwtest kwbench kwrec kwcap` loop if it is only for tests (those, and abitest, stay out of release bundles; base-test.cpio
+To add a test: for the emulator, a unit test in `kwemu/a64/tests.zig` or a
+guest in `kwemu/test/guest/a64/` plus entries in `kwemu/build.zig` (`a64_guests`) and
+`kwemu/test/a64-test.mjs`; for the kernel, a `CHECK(...)` in
+`base/src/test/kwtest.c`. A separate static guest program goes into
+`base/src/`, the `tools` list of `base/build.sh` and the table
+in `base/src/kwbox.c` (the layer's tools are one program), or into
+`base/src/test/` and the `kwtest kwbench kwrec kwcap` loop if it is only for tests (those, and abitest, stay out of release bundles; base-test.cpio
 always has them).
 
 ## Full matrix
@@ -68,17 +70,17 @@ contains changes to that area.
 | Area | Run |
 | --- | --- |
 | Native x86-64/i386 | `zig build test-x64` and `zig build test-x64 -Dkwemu-atomics=true`; after `kernel/build.sh kernel`, `kernel/build.sh smp`, `kernel/build.sh base` and `zig build install-x64`: `node test/x64-kernel-audit.mjs` (exit 0; `ok`/`FAIL` per case, logs in `vendor/build/x64-audit/kernel`; Zig from `ZIG` or PATH), `test/i386/prepare.sh` and `node test/i386/matrix.mjs`; for `CONFIG_WASM_X86` stack or deep executor changes, `python3 test/x64-stack-audit.py --cpus 1`, the same with `--no-jit`, and both forms with `--cpus 2` (lowered `vmlinux32.wasm`). |
-| Emulator (`src/`, `test/guest/`, `include/`) | `zig build test` (it also reruns the wasm64 unit tests and the guests on a JIT host without wasm SIMD, `a64-nosimd` and `wasm64+jit/nosimd`), `zig build test -Dkwemu-atomics=true` and `zig build test -Dkwemu-x86=false` (libkwemu without the x86 front end), then the kernel row |
-| Kernel or `kw_emu.h` | `kernel/build.sh kernel` and `kernel/build.sh smp`; `node js/cli.ts --append "console=hvc0 rdinit=/usr/bin/kwtest"`, the same with `--kernel vendor/build/kernel/vmlinux`, and both again with `--no-jit` (expect `kwtest: 0 failure(s)`, exit 0); kwtest once more with `kw.isa=armv8` appended (the `isa` checks then expect SIGILL) and once with `--no-vsock`; abitest the same way (`rdinit=/usr/bin/abitest`, `abitest: 0 failure(s)`, exit 0; kernel/tests.md) with and without the JIT and with `--cpus 2`; after a change to `struct kw_cpu`'s layout or to the caches' growth, kwtest with `--code-cache 9` too, with and without the JIT and with `--cpus 2`, and on kernels built with `-Dkwemu-cache-grow-after=10` (every CPU then asks for its reserve at its 10th compile; after kwtest from a shell, `grep 'kw cache' /proc/cpuinfo` must say `24 of 24 MiB` for each); the SMP kernel (below); `node test/wasi-node.ts` (`PASS`) |
+| Emulator (`kwemu/`) | `zig build test` (it also reruns the wasm64 unit tests and the guests on a JIT host without wasm SIMD, `a64-nosimd` and `wasm64+jit/nosimd`), `zig build test -Dkwemu-atomics=true` and `zig build test -Dkwemu-x86=false` (libkwemu without the x86 front end), then the kernel row |
+| Kernel or `kw_emu.h` | `kernel/build.sh kernel` and `kernel/build.sh smp`; `node js/cli.ts --append "console=hvc0 rdinit=/usr/bin/kwtest"`, the same with `--kernel vendor/build/kernel/vmlinux`, and both again with `--no-jit` (expect `kwtest: 0 failure(s)`, exit 0); kwtest once more with `kw.isa=armv8` appended (the `isa` checks then expect SIGILL) and once with `--no-vsock`; abitest the same way (`rdinit=/usr/bin/abitest`, `abitest: 0 failure(s)`, exit 0; kernel/.agents/kernel/tests.md) with and without the JIT and with `--cpus 2`; after a change to `struct kw_cpu`'s layout or to the caches' growth, kwtest with `--code-cache 9` too, with and without the JIT and with `--cpus 2`, and on kernels built with `-Dkwemu-cache-grow-after=10` (every CPU then asks for its reserve at its 10th compile; after kwtest from a shell, `grep 'kw cache' /proc/cpuinfo` must say `24 of 24 MiB` for each); the SMP kernel (below); `node test/wasi-node.ts` (`PASS`) |
 | Bundle, kernel patch, `build.sh` | `KPATCH_UP=vendor/build/kernel/vmlinux32.wasm KPATCH_SMP=vendor/build/kernel-smp/vmlinux32.wasm pnpm test:kpatch`; after a change to the stamps or the build, two clean builds into different `KW_BUILD` roots give the same `vmlinux32.wasm` files and bundle (`sha256sum`) |
-| JIT (`src/emu/jitcore.zig`, `src/a64/jit/`, `js/core/jit.ts`) | the two rows above; `zig build test -Dkwemu-a64-fuzz=20000` (the A64 block fuzz, natively and on the JIT with and without SIMD; `-Dkwemu-a64-fuzz-seed=S` for other programs; a64/jit.md); Alpine with real work under JIT, `--no-jit` and a host without wasm SIMD, comparing outputs (`seq 30000 \| sort -rn \| md5sum`, `tar cf - /lib \| gzip \| md5sum` (with `--exclude=lib/apk` after an `apk add`: apk's database holds install times), `sha256sum`, awk FP output, and with `apk add openssl` digests and ciphers against the host's `openssl`); `node --expose-gc --test test/api.test.ts`. A host without SIMD: preload a module that makes `WebAssembly.validate` refuse `jitSimd()`'s 31-byte probe (js/core/jit.ts), `node --import file:///PATH/nosimd.mjs js/cli.ts ...` |
+| JIT (`kwemu/emu/jitcore.zig`, `kwemu/a64/jit/`, `js/core/jit.ts`) | the two rows above; `zig build test -Dkwemu-a64-fuzz=20000` (the A64 block fuzz, natively and on the JIT with and without SIMD; `-Dkwemu-a64-fuzz-seed=S` for other programs; kwemu/.agents/a64/jit.md); Alpine with real work under JIT, `--no-jit` and a host without wasm SIMD, comparing outputs (`seq 30000 \| sort -rn \| md5sum`, `tar cf - /lib \| gzip \| md5sum` (with `--exclude=lib/apk` after an `apk add`: apk's database holds install times), `sha256sum`, awk FP output, and with `apk add openssl` digests and ciphers against the host's `openssl`); `node --expose-gc --test test/api.test.ts`. A host without SIMD: preload a module that makes `WebAssembly.validate` refuse `jitSimd()`'s 31-byte probe (js/core/jit.ts), `node --import file:///PATH/nosimd.mjs js/cli.ts ...` |
 | Anything a real userland sees | `node js/cli.ts --timeout 120 --input '{8}uname -a; apk --version\n{2}poweroff\n'`; `pnpm test:distro` |
 | Debian image, or anything glibc sees | `kernel/build.sh distro debian`; `node js/cli.ts --distro debian --timeout 180 --input '{10}getconf GNU_LIBC_VERSION; apt --version; dpkg -l \| wc -l\n{4}poweroff\n'` (exit 0); with a network, also `apt-get update` and an `apt-get install` |
 | Data disk, overlay root (`block.ts`, `kwsparse.ts`, `web/src/data.ts`, the base's `/init`, `kw-overlay`, `data-stop`) | `pnpm test:block`; `pnpm test:distro` (persistence, safe mode, `kw.root=initramfs`, `kw-overlay discard`, an image change, two distros on one disk); `pnpm test:api` (its data disk tests); `node js/cli.ts --data /tmp/d.img --timeout 120 --input '{10}ls /data /data/distros\n{2}{sync}{2}poweroff\n'` (`sync: block flush after`, a clean exit; delete the image afterwards) |
 | Network (SDK or kwnet) | `pnpm test:net`; `UNKERNEL_TEST_WISP=wss://wisp.unkernel.dev:6680/ node --test test/api.test.ts` (sends `Origin: http://localhost`) |
 | SDK (`js/`, `package.json`, `build.config.ts`) | `pnpm typecheck`; `pnpm test:tty`; `pnpm test:http`; `pnpm test:9p`; `pnpm test:jit`; `pnpm test:api`; `pnpm test:distro`; `pnpm build`, then the kwtest and userland rows with `node dist/cli.mjs`, `UNKERNEL_DIST=1 node --test test/api.test.ts`, and `npm pack --dry-run`; after a change to `fetchDistro()` or the CLI's `--distro`, the installed package (`npm pack`, unpacked elsewhere) against a local copy of a release (a static server over a directory with `distros.json` and the images, `UNKERNEL_RELEASE_URL=http://127.0.0.1:PORT/ UNKERNEL_CACHE_DIR=/tmp/c node PKG/dist/cli.mjs`): a download, a second run from the cache, a corrupted cache file downloaded again, and the server stopped (an error naming `--distro none` without a cache, the cached image with one) |
 | Host file systems (`fs.ts`, `9p.ts`, `memfs.ts`, `mounts.ts`, `nodefs.ts`, `kw9p.c`) | after a kw9p change `kernel/build.sh base`; `pnpm test:9p`; `pnpm test:api`; `node test/9p-bench.ts` and with `--worker`, against js.md's table |
-| Page (`web/`) | `pnpm typecheck:web`; `node --test web/test/open.test.ts`; `pnpm build:web` (it uses a local build when there is one, else the newest release's base bundle and distro images, and refuses a release without them or of another kwemu ABI; web.md, The page's kernel and distro images) |
+| Page (`web/`) | `pnpm typecheck:web`; `node --test web/test/open.test.ts`; `pnpm build:web` (it uses a local build when there is one, else the newest base, distros and graphics releases, and refuses a base release of another kwemu ABI; web.md, The page's kernel and distro images) |
 
 `node test/glimmer-check.mjs --run` takes `--no-sound` (no sound card)
 and `--worker` (through the CLI's `--worker`, with input and frames in
@@ -87,7 +89,7 @@ change, and `pnpm test:worker-shared` (the owner's kick, no kernel).
 The A64 guests of `zig build test` must match qemu-aarch64 on every
 runner (`ok   a64 <runner> <guest> = qemu`).
 
-The SMP kernel (kernel/smp.md; `kernel/build.sh smp` puts it in the
+The SMP kernel (kernel/.agents/kernel/smp.md; `kernel/build.sh smp` puts it in the
 bundle) runs the same checks:
 
 - kwtest with `--cpus 2`, `--cpus 4` and `--cpus 2 --no-jit` (add `--display
@@ -105,7 +107,7 @@ by design, so one pass proves little: run `rdinit=/usr/bin/kwtest -- smp`
 (only those checks, a few seconds a boot) 5 times, and 20 or more only
 when chasing a race.
 
-When you measure something, follow the rules in a64/performance.md (machine, date,
+When you measure something, follow the rules in kwemu/.agents/a64/performance.md (machine, date,
 command, interleaved medians).
 
 ## Profiling CPUs and worker mode
@@ -142,7 +144,7 @@ Parallel work tops out near 4x however many CPUs on these workloads
 (status.md, SMP). Safari's row predates the fix for its loss: kwemu polled
 the code epoch, one word, with an atomic load at every block end, and
 JavaScriptCore runs a wasm atomic load as a read-modify-write, so the CPUs
-took the cache line from each other (a64/tier.md, Coherence).
+took the cache line from each other (kwemu/.agents/a64/tier.md, Coherence).
 
 `/smp-probe.html` (web/src/smp-probe.ts; the dev server or a build) is the
 page that found it: engine probes without a kernel (workers and nested
@@ -158,19 +160,40 @@ URL options (`?auto=`, `?configs=`, `?probes=`, `?scale=`). With the fix
 | Safari 27.2, macOS, 14 threads (reports 8) | 1.6-1.9x | 3.3-3.5x | 5.2-5.8x | 3.2-3.7x |
 | Chrome 157, same Mac | 1.6-1.9x | 3.4-3.6x | 5.4-6.9x | 3.3-3.7x |
 | Safari 27.2, iPhone 15 Pro (2 fast cores, reports 4) | 1.3-1.6x | 1.8-2.0x | | 2.1-2.4x |
+| Firefox 162, Linux, Core Ultra 9 285K limited to its 8 P-cores (reports all 24 threads), 2026-12-27 | 1.7-2.1x | 3.2-3.8x | 4.6-6.6x | |
+| Chromium 161, same host and date | 1.7-1.9x | 3.1-3.5x | 3.9-6.5x | |
 
 ## Release workflow (CI)
 
-`.github/workflows/release.yml` is the source for what CI does; the
-maintainer runs it by hand from main (its `release` input unchecked makes
-it a smoke run). One job builds everything from source with
+`.github/workflows/release.yml` is the one release workflow; the maintainer
+runs it by hand from main. Its `release` input (on by default) publishes what
+it builds; unchecked, it builds and tests only. It releases the parts that have
+GitHub releases of their own, kwemu, the kernels, the base bundle, the graphics layer's
+artifacts and the distro images, and, only with its `sdk` input checked, the
+SDK: npm and the release `v<version>`, the last tag of a run. A pushed tag
+`v*` on main releases the SDK alone.
+`tools/release-plan.sh --plan` picks the components (input
+`components`: `auto`, those whose inputs changed since their newest release,
+or `all`, `none`, or a list; what consumes a picked one comes too) and runs
+locally. Each part is a workflow of its own that only this one calls. A
+component's runs its `release.sh` and then `publish-component.yml`: a GitHub
+release tagged `<component>-v<version>`, not marked latest. kwemu, graphics
+and the patched wasm-ld (when the kernel or the SDK is picked) run in
+parallel, kernel after kwemu and the linker, base after kernel, distros after
+graphics and base, the SDK after all. kernel, base and distros are built with the
+kwemu, kernel, base and graphics releases of the same commit when there are any (this run's,
+or an earlier one's), else with the newest ones; the plan names each. The steps
+the parts share (clang, Zig and Node, the wasm-ld, kernel tree and
+kernel build caches) are in `.github/actions/`.
+
+`sdk-release.yml` builds the SDK's release. One job builds everything from source with
 `KW_RELEASE=1` (kwtest, abitest and kwbench stay out of the bundle;
 base-test.cpio brings them): the patched wasm-ld, both kernels, the data
 disk template, the base bundle `unkernel.wasm` (`KW_SMP=1`: it must carry
-the SMP patch), then the distro images (`kernel/build.sh distro`: the
-Debian image boots on that bundle to make apt's cache, and the step fails
-if it was left out) and `distros.json`, which it checks against
-`include/kw_emu.h`'s ABI and the images (sha256, size, ids; exactly
+the SMP patch; its ABI must be `kwemu/include/kw_emu.h`'s), then the distro images (`kernel/build.sh distro`: the
+images boot on that bundle to install packages and make apt's cache, and
+with `KW_RELEASE=1` the build fails if it cannot) and `distros.json`, which
+`distros/tools/distros-check.mjs` checks against the images (sha256, size, ids; exactly
 alpine and debian, erofs), and the guest GL renderer the package carries
 (`graphics/virgl/wasm/build.sh`: emscripten and virglrenderer, pinned). Network is
 needed only for the pinned downloads. Then it runs kwtest with and without the JIT and on 2 CPUs,
@@ -200,15 +223,60 @@ toolchain, the kernel tree and builds, and the downloads; the workflow's
 header lists their keys.
 
 Not in the workflow, so only the full matrix covers them: kwtest without
-the JIT on 2 CPUs, the api tests with `UNKERNEL_TEST_CPUS=2`, `zig build
-test`, the block and net tests, the page (`web/test/`), and
+the JIT on 2 CPUs, the api tests with `UNKERNEL_TEST_CPUS=2`, the block and net tests, the page (`web/test/`), and
 `fetchDistro()` and the page's build against a real release.
 
-`.github/workflows/graphics-release.yml` releases the graphics layer's artifacts
-on their own; the maintainer runs it by hand from main (its `release`
-input unchecked makes it a build only). It runs `graphics/release.sh --build`,
+`.github/workflows/kwemu.yml` tests kwemu: `zig build test`, also with
+`-Dkwemu-atomics=true` and with `-Dkwemu-x86=false`, and `zig build
+test-x64` split by the JIT's module format (`-Dkwemu-x64-formats`): a job
+with the native unit tests, the guests and the format chain, and one job of
+`zig build test-x64-jit` per other format. No push or pull request starts
+it: the kwemu release calls it, with the formats the SDK's hosts use (chain
+and loop), and it runs by hand on any ref, with all five unless `full` is
+unchecked.
+
+`kwemu-release.yml` runs kwemu.yml's tests, which must pass
+before it publishes, and `kwemu/release.sh --build`, which builds
+`libkwemu.a`, `libkwemu-smp.a` and both without the x86 front end (`-nox86`)
+and packs them with `kw_emu.h` and their index `kwemu.json` (version, commit,
+ABI, Zig version, each file's size, sha256 and build options), then
+`--reproduce` (a second build with empty caches must give the same files).
+`kernel/release.sh` links the newest one (`KWEMU_TAG`: another);
+`kernel/build.sh` alone builds kwemu from source.
+
+`kernel-release.yml` runs `kernel/release.sh`:
+`--build` (both kernels from source with the libraries of the kwemu
+release, refusing a kernel tree that is not what
+`kernel/patches/linux` makes, or another `kw_emu.h` than the release's) packs `vmlinux-up.wasm`,
+`vmlinux-smp.wasm`, their configurations and the index `kernel.json`
+(version, commit, ABI, Linux release, banner, tool versions, kwemu release, each file's size
+and sha256), and `--test` runs sdk-release.yml's kwtest and abitest steps on them.
+`base/release.sh` bundles the newest one (`KERNEL_TAG`: another); sdk-release.yml
+builds the bundle's kernels, and their kwemu, from source.
+
+`base-release.yml` runs `base/release.sh`: `--build` (the base bundle with the
+kernels of the kernel release, no kernel build; it must have the data
+disk template, the SMP patch and this checkout's ABI) packs `unkernel.wasm`,
+the page's `unkernel-up.wasm` and `unkernel-smp.wasm`, each also gzipped
+(`web/scripts/page-assets.ts --base`), and the index `base.json` (`page.json`'s
+entries of the kernel, version, commit, kernel release, each file's size and
+sha256), and `--test` boots them to the base shell, on 1 and 2 CPUs, with a
+data disk. `distros/release.sh` boots the images on the newest one, and the page loads its kernels.
+
+`graphics-release.yml` runs `graphics/release.sh --build`,
 which builds every artifact of `graphics/artifacts.ts` and the guest side
 (`graphics/guest/build.sh`) and packs them with their index `graphics.json` (version,
-commit, each file's size and sha256), then `graphics/release.sh --publish`: a
-GitHub release tagged `graphics-v<version>`, not marked latest. It runs no
+commit, each file's size and sha256). It runs no
 tests. `graphics/release.sh [OUT]` packs a local build the same way.
+
+`distros-release.yml` builds the distro images with no kernel
+build, on the bundle of the newest base release, with this checkout's SDK
+and the files of the newest graphics release (`BASE_TAG`, `GRAPHICS_TAG`:
+others); the page loads them. It runs `distros/release.sh`: `--build` (with the check of
+`distros.json`), `--test` (boots each image on that bundle: its id,
+the user, sudo) and `--reproduce` (a second build must give the same images;
+that build, `--again`, is a job of its own beside the first, on another
+runner, and a third job compares the two).
+Before the build it lists the graphics guest tree
+(`distros/build.sh graphics`). It does not run `pnpm test:distro`, which needs a bundle of
+the same commit; sdk-release.yml does.

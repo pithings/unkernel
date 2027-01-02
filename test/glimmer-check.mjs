@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Checks the display, input and sound self-test, `glimmer --test` (the
-// guest program guest/src/glimmer.c; its header documents the pattern,
+// guest program distros/src/glimmer.c; its header documents the pattern,
 // the test signal and the output lines).
 //
 //   node test/glimmer-check.mjs FRAME.ppm [--size WxH]
@@ -58,7 +58,7 @@ const parseSize = (s) => {
 	return m ? { w: Number(m[1]), h: Number(m[2]) } : undefined;
 };
 
-/** The pattern's colour (0xRRGGBB) at x, y for a w x h mode; guest/src/glimmer.c test_pixel(). */
+/** The pattern's colour (0xRRGGBB) at x, y for a w x h mode; distros/src/glimmer.c test_pixel(). */
 export function testPixel(x, y, w, h) {
 	const bars = [0xffffff, 0xffff00, 0x00ffff, 0x00ff00, 0xff00ff, 0xff0000, 0x0000ff, 0x000000];
 	const div = (a, b) => Math.floor(a / b);
@@ -116,7 +116,7 @@ const hex = (c) => `#${c.toString(16).padStart(6, "0")}`;
 
 // ---- the test signal --------------------------------------------------------
 
-/** The test signal: rate, and per second the frequency and which channels carry it; guest/src/glimmer.c test_signal(). */
+/** The test signal: rate, and per second the frequency and which channels carry it; distros/src/glimmer.c test_signal(). */
 export const SIGNAL = { rate: 22050, channels: 2, segments: [{ hz: 440, on: [1, 1] }, { hz: 660, on: [1, 0] }, { hz: 880, on: [0, 1] }] };
 
 /** The sample the guest writes at frame f on channel c (0.5 * sin, times 32767, rounded half away from zero). */

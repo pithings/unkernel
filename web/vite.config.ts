@@ -15,7 +15,8 @@
 // KW_DISTROS give the base bundle and the images; else a local build
 // (vendor/build) when there is one and it may be used (not where CI or
 // VERCEL is set, unless KW_LOCAL=1; KW_LOCAL=0 never); else the newest
-// GitHub release (KW_KERNEL_RELEASE=<tag>: that one), whose files the page
+// base, distros and graphics releases (KW_KERNEL_RELEASE=<tag>: that SDK
+// release), whose files the page
 // loads from the release mirror (KW_MIRROR); GITHUB_TOKEN for the API.
 // KW_WISP=<url>[,<url>...]: the page's default Wisp servers (__KW_WISP__,
 // src/net.ts) instead of the project's, which refuses other origins; a

@@ -3,7 +3,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // The launcher's Windows folder (web/src/apps/windows/, .agents/wine.md) in
 // headless Chromium: starts the page's Vite dev server (web/), which
-// builds guest/wine/programs.sh's programs, opens the page (Debian, an empty
+// builds web/wine/programs.sh's programs, opens the page (Debian, an empty
 // data disk) and clicks the folder's tiles, each installing what it misses
 // (apt over the page's network, and for the first one Wine from the upstream
 // releases: this needs the internet). For each:

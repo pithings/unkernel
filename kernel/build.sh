@@ -5,13 +5,17 @@
 # and their 32-bit-memory variants (the ones the page and the bundle use):
 # the UP kernel and the SMP kernel (CONFIG_SMP, one wasm instance per CPU on
 # a shared memory) from the same tree; the data disk template; the base
-# initramfs (guest/build.sh base) and the single-file bundle unkernel.wasm
+# initramfs (base/build.sh) and the single-file bundle unkernel.wasm
 # (the UP kernel, the base initramfs, the data disk template and a patch
 # from the UP to the SMP kernel); and the distro images with their index
-# distros.json (guest/build.sh distro).
+# distros.json (distros/build.sh distro, with the graphics layer's guest files
+# built from this checkout, graphics/guest/build.sh, unless KW_GRAPHICS names others).
 # ./setup.sh at the repository root checks the prerequisites and runs `all`.
 #
-#   kernel/build.sh [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|all]  (default: all)
+#   kernel/build.sh [toolchain|binaryen|tree|kernel|smp|lower|datadisk|base|distro|stats|patches|all]  (default: all)
+#
+# `tree` only makes the kernel tree when it is missing, as `kernel` and `smp`
+# do first (prepare_kernel_tree).
 #
 # `patches` exports the commits of the kernel tree ($KSRC, what it has
 # checked out) on $LINUX_BASE to kernel/patches/linux
@@ -24,7 +28,7 @@
 # `kernel` builds the UP kernel only (the quick loop for kernel work), `smp`
 # the SMP kernel only (vendor/build/kernel-smp, with kwemu built with atomics
 # in vendor/build/kwemu-smp); each refreshes the bundle (when the base
-# initramfs exists) and distros.json. The bundle carries the patch to the
+# initramfs exists). The bundle carries the patch to the
 # SMP kernel when that kernel was built from the same tree as the UP one
 # (the kernels' banners, kernel/tools/bundle.mjs --smp), and otherwise
 # leaves it out with a warning (run `smp` after `kernel`).
@@ -42,10 +46,11 @@
 # banner (linux_banner, `uname -v`) has fixed stamps instead of the user,
 # host, build count and time: (unkernel@unkernel), the build id as the build
 # "number" (#<12 hex digits>: a hash of the kernel tree with its uncommitted
-# changes, the kwemu sources, the wasm-ld patches and the zig version, so
-# every other build of the kernel module has another banner, which is what a
-# snapshot is matched against), and the date of the newest commit (author
-# date) on the kernel tree. KBUILD_BUILD_USER, _HOST, _VERSION and
+# changes, the kwemu sources, the wasm-ld patches and the zig version, or
+# KWEMU_ID in place of the kwemu sources and the zig version, so every other
+# build of the kernel module has another banner, which is what a snapshot is
+# matched against), and the date of the newest commit (author date) on the
+# kernel tree. KBUILD_BUILD_USER, _HOST, _VERSION and
 # _TIMESTAMP in the environment take precedence.
 #
 # Everything large lives under vendor/ (gitignored):
@@ -63,8 +68,9 @@
 #   vendor/build/disk/kwdata.kwsparse.gz  empty ext4 "kwdata" data disk template (`datadisk`)
 #   vendor/build/initramfs/         base.cpio (also holds /usr/bin/kwtest, abitest and kwbench;
 #                                   with KW_RELEASE=1 only base-test.cpio does; `base`)
+#   vendor/build/graphics-guest/    the graphics layer's guest files the images take theirs from (`distro`)
 #   vendor/build/distro/            the distro images <name>.erofs, <name>.ext4, their ids
-#                                   <name>.id and the index distros.json (`distro`; guest/README.md)
+#                                   <name>.id and the index distros.json (`distro`; distros/README.md)
 #   vendor/build/bundle/            unkernel.wasm (vmlinux32.wasm + base.cpio + cmdline + the data
 #                                   disk template + the SMP patch in custom sections; `base`): the
 #                                   default of the CLI (js/cli.ts) and the SDK, and copied to
@@ -81,20 +87,25 @@
 #                  reads and writes base.cpio, base-test.cpio and unkernel.wasm there
 #                  instead of vendor/build/initramfs and vendor/build/bundle, and does not
 #                  copy unkernel.wasm to web/kernel/ (a build beside the main outputs);
-#                  KW_DISTRO_OUT=dir does the same for `distro` (guest/README.md)
+#                  KW_DISTRO_OUT=dir does the same for `distro` (distros/README.md)
 #   KW_SMP=1|0     1: the bundle must carry the SMP patch (fail otherwise); 0: no SMP
 #                  kernel in `all` and no patch in the bundle. Default: `all` builds
 #                  both and requires it, every other step adds it when it matches
 #   KWEMU=path     wasm64 kwemu static library for the UP kernel (default:
-#                  zig-out/lib/libkwemu.a, rebuilt with `zig build` on every run;
+#                  kwemu/zig-out/lib/libkwemu.a, rebuilt with `zig build` (in kwemu/) on every run;
 #                  set KWEMU=none for the stub)
 #   KWEMU_SMP=path the same for the SMP kernel, built with -Dkwemu-atomics=true
 #                  (default: vendor/build/kwemu-smp/lib/libkwemu.a, rebuilt on every run).
 #                  Libraries given here count as built from this checkout with the
-#                  default options (the build id hashes the sources, not the library).
+#                  default options (the build id hashes the sources, not the library)
+#                  unless KWEMU_ID says what they are.
 #                  A kernel configured without CONFIG_WASM_X86 gets its default library
 #                  built with -Dkwemu-x86=false, under the same prefix with -nox86
-#                  (zig-out's becomes vendor/build/kwemu-nox86)
+#                  (kwemu/zig-out's becomes vendor/build/kwemu-nox86)
+#   KWEMU_ID=text  what identifies the libraries of KWEMU and KWEMU_SMP when they are
+#                  not this checkout's: the build id hashes it instead of the kwemu
+#                  sources, the zig version, KWEMU_JIT and KWEMU_STATS. The same for both
+#                  kernels (kernel/release.sh: a kwemu release and its checksums).
 #   KWEMU_JIT=0    build those libraries without the JIT tier (-Dkwemu-jit=false; the
 #                  kernel then imports no unkernel.kw_host_jit_*; ignored with KWEMU=).
 #                  Default 1
@@ -116,7 +127,7 @@ use_real_host_tools
 
 # Kernel base: Linux v7.4 from kernel.org, fetched by exact commit (shallow).
 # arch/wasm is based on Joel Severin's linux-wasm (joelseverin/linux, branch
-# wasm-7.0); see .agents/kernel.md.
+# wasm-7.0); see kernel/.agents/kernel.md.
 LINUX_REPO="${LINUX_REPO:-https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git}"
 LINUX_BASE=87b69755cfd30f028f8f8822a7f1ea88036f7d88
 LLVM_REPO=https://github.com/llvm/llvm-project.git
@@ -128,9 +139,8 @@ BINARYEN_SHA256_aarch64=9dee1c7735f4aaff2a18bd62b6087147f49dff66e709de436ffa7560
 
 ksrc="${KSRC:-$vendor/src/linux-wasm-kernel}"
 kout="${KOUT:-$build/kernel}"
-# The base initramfs and its bundle (guest/lib/env.sh), the distro images.
+# The base initramfs and its bundle (base/build.sh, distros/lib/env.sh).
 base_out="$(realpath -m "${KW_BASE_OUT:-$build/initramfs}")"
-distro_out="$(realpath -m "${KW_DISTRO_OUT:-$build/distro}")"
 kout_smp="${KOUT_SMP:-$build/kernel-smp}"
 toolchain="$vendor/toolchain/bin"
 
@@ -235,30 +245,30 @@ prepare_kernel_tree() {
 		echo "warning: $ksrc has $ncommit commits on $LINUX_BASE, kernel/patches/linux has $npatch patches;" >&2
 		echo "  export your commits (kernel/build.sh patches), or rename the branch (git -C $ksrc branch -m kw-arm64-user old) to re-apply the series" >&2
 	fi
-	# The emulator contract (include/kw_emu.h) is the source of truth; the
+	# The emulator contract (kwemu/include/kw_emu.h) is the source of truth; the
 	# kernel tree has a copy (arch/wasm/include/asm/kw_emu.h). Keep the build consistent if they
 	# drift, and say so: the kernel patch needs updating.
-	if ! cmp -s "$root/include/kw_emu.h" "$ksrc/arch/wasm/include/asm/kw_emu.h"; then
-		echo "warning: include/kw_emu.h differs from the kernel tree's arch/wasm/include/asm/kw_emu.h;" >&2
+	if ! cmp -s "$root/kwemu/include/kw_emu.h" "$ksrc/arch/wasm/include/asm/kw_emu.h"; then
+		echo "warning: kwemu/include/kw_emu.h differs from the kernel tree's arch/wasm/include/asm/kw_emu.h;" >&2
 		echo "  copying it (commit it on kw-arm64-user and run kernel/build.sh patches)" >&2
-		cp "$root/include/kw_emu.h" "$ksrc/arch/wasm/include/asm/kw_emu.h"
+		cp "$root/kwemu/include/kw_emu.h" "$ksrc/arch/wasm/include/asm/kw_emu.h"
 	fi
 }
 
-# The zig build option for the kwemu JIT tier (src/emu/jitcore.zig, A64:
-# src/a64/jit/; .agents/a64/jit.md), on unless KWEMU_JIT=0. Hosts without
+# The zig build option for the kwemu JIT tier (kwemu/emu/jitcore.zig, A64:
+# kwemu/a64/jit/; kwemu/.agents/a64/jit.md), on unless KWEMU_JIT=0. Hosts without
 # the JIT simply answer kw_host_jit_caps() with 0.
 kwemu_jit_flag() {
 	if [ "${KWEMU_JIT:-1}" = 0 ]; then echo -Dkwemu-jit=false; else echo -Dkwemu-jit=true; fi
 }
 
 # kwemu_obj up|smp CONFIG: the kwemu library to link into that kernel (empty
-# for the stub). The SMP kernel's is built with atomics (kernel.md, SMP), into
-# its own prefix, as a stats library is, so zig-out keeps the normal one. A
+# for the stub). The SMP kernel's is built with atomics (kernel/.agents/kernel.md, SMP), into
+# its own prefix, as a stats library is, so kwemu/zig-out keeps the normal one. A
 # kernel whose CONFIG has no CONFIG_WASM_X86 gets one without the x86 front
 # end (-Dkwemu-x86=false), in a prefix of its own too.
 kwemu_obj() {
-	local prefix="$root/zig-out" flags=() k="${KWEMU:-}"
+	local prefix="$root/kwemu/zig-out" flags=() k="${KWEMU:-}"
 	if [ "$1" = smp ]; then
 		prefix="$build/kwemu-smp"
 		flags=(-Dkwemu-atomics=true)
@@ -268,7 +278,7 @@ kwemu_obj() {
 		flags=(-Dkwemu-stats=true)
 	fi
 	if ! grep -q '^CONFIG_WASM_X86=y' "$2"; then
-		[ "$prefix" = "$root/zig-out" ] && prefix="$build/kwemu"
+		[ "$prefix" = "$root/kwemu/zig-out" ] && prefix="$build/kwemu"
 		prefix="$prefix-nox86"
 		flags+=(-Dkwemu-x86=false)
 	fi
@@ -280,7 +290,7 @@ kwemu_obj() {
 		# Always run it: zig build is incremental and keeps libkwemu.a current
 		# (also after a `zig build` or `zig build test` without the JIT option).
 		need_zig
-		(cd "$root" && "$zig" build "$(kwemu_jit_flag)" "${flags[@]}" --prefix "$prefix" >&2) || return 1
+		(cd "$root/kwemu" && "$zig" build "$(kwemu_jit_flag)" "${flags[@]}" --prefix "$prefix" >&2) || return 1
 		k="$prefix/lib/libkwemu.a"
 	fi
 	if [ ! -f "$k" ]; then
@@ -291,7 +301,8 @@ kwemu_obj() {
 }
 
 # digest_files DIR PATH...: sha256 lines of the files under PATH (tracked or
-# untracked but not ignored, when DIR is a git checkout).
+# untracked but not ignored, when DIR is a git checkout; there a PATH may be
+# a git pathspec, as ":!kwemu/test", which elsewhere leaves nothing out).
 digest_files() {
 	local dir="$1"
 	shift
@@ -300,7 +311,7 @@ digest_files() {
 		if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 			git --no-optional-locks ls-files -z -co --exclude-standard -- "$@"
 		else
-			find "$@" -type f ! -path '*/__pycache__/*' -print0 2>/dev/null | sort -z
+			find "$@" -type f ! -path '*/__pycache__/*' ! -path '*/.zig-cache/*' ! -path '*/zig-out/*' -print0 2>/dev/null | sort -z
 		fi | xargs -0r sha256sum 2>/dev/null || true
 	)
 }
@@ -311,14 +322,19 @@ digest_files() {
 kernel_stamps() {
 	[ -z "${stamps_done:-}" ] || return 0
 	stamps_done=1
-	local id when
+	local id when kwemu=(kwemu ':!kwemu/test' ':!kwemu/*.md' ':!kwemu/release.sh')
+	[ -z "${KWEMU_ID:-}" ] || kwemu=()
 	id="$(
 		{
 			echo "tree $(git -C "$ksrc" rev-parse 'HEAD^{tree}')"
 			git -C "$ksrc" --no-optional-locks diff --binary HEAD
 			(cd "$ksrc" && git --no-optional-locks ls-files -z -o --exclude-standard | xargs -0r sha256sum)
-			digest_files "$root" src include build.zig build.zig.zon kernel/patches/llvm kernel/tools/fake-llvm
-			echo "zig $("$zig" version 2>/dev/null || echo "$ZIG_VERSION") jit ${KWEMU_JIT:-1} stats ${KWEMU_STATS:-0}"
+			digest_files "$root" "${kwemu[@]}" kernel/patches/llvm kernel/tools/fake-llvm
+			if [ -n "${KWEMU_ID:-}" ]; then
+				echo "kwemu $KWEMU_ID"
+			else
+				echo "zig $("$zig" version 2>/dev/null || echo "$ZIG_VERSION") jit ${KWEMU_JIT:-1} stats ${KWEMU_STATS:-0}"
+			fi
 		} | sha256sum | cut -c1-12
 	)"
 	when="$({
@@ -456,8 +472,12 @@ lower_kernel() {
 	# (which lowers both); giving both is harmless (identical output) and also
 	# covers releases where they were separate passes. -O2 then optimizes
 	# the lowered module (about 4% smaller and as much faster on shell
-	# commands; -O3 was no faster).
-	"$wasm_opt" "$k/vmlinux" -g --strip-dwarf --memory64-lowering --table64-lowering -O2 -o "$k/vmlinux32.wasm.tmp"
+	# commands; -O3 was no faster). It inlines any function with one caller:
+	# not the x86 run loop (100 KB), which would end up beside the arm64 one
+	# in user_mode_loop(), for the engine to compile in every boot (17 ms of
+	# a 1-CPU boot, 2027-01-02).
+	"$wasm_opt" "$k/vmlinux" -g --strip-dwarf --memory64-lowering --table64-lowering \
+		--no-inline=kw_x64_run -O2 -o "$k/vmlinux32.wasm.tmp"
 	mv "$k/vmlinux32.wasm.tmp" "$k/vmlinux32.wasm"
 	echo "kernel (32-bit memory): $k/vmlinux32.wasm ($("$wasm_opt" --version))"
 }
@@ -559,30 +579,28 @@ build_datadisk() {
 	node "$root/kernel/tools/kwsparse.mjs" encode "$img" -o "$out/kwdata.kwsparse.gz"
 	rm -f "$img" "$conf"
 }
+# build_distros [NAME...]: the images carry the graphics layer's files of
+# this checkout, not of a graphics release.
+build_distros() {
+	if [ -z "${KW_GRAPHICS:-}" ]; then
+		export KW_GRAPHICS="$build/graphics-guest"
+		"$root/graphics/guest/build.sh" "$KW_GRAPHICS"
+	fi
+	"$root/distros/build.sh" distro "$@"
+}
+
 # After a kernel rebuild: keep the bundle (the default of the CLI, the SDK
-# and the page) in step when the base initramfs exists, and with it the
-# ABI and base id in distros.json when there are distro images.
+# and the page) in step when the base initramfs exists.
 refresh_bundle() {
 	[ -f "$base_out/base.cpio" ] && [ -f "$kout/vmlinux32.wasm" ] || return 0
 	bundle_base
-	refresh_index
-}
-
-# distros.json (guest/build.sh index), when there are distro images and the
-# bundle and the images are both the main outputs or both elsewhere
-# (KW_BASE_OUT and KW_DISTRO_OUT), so a build beside the main outputs does
-# not rewrite the main index.
-refresh_index() {
-	[ -z "${KW_BASE_OUT:-}" ] && [ -z "${KW_DISTRO_OUT:-}" ] ||
-		{ [ -n "${KW_BASE_OUT:-}" ] && [ -n "${KW_DISTRO_OUT:-}" ]; } || return 0
-	compgen -G "$distro_out/*.id" >/dev/null || return 0
-	"$root/guest/build.sh" index || echo "warning: distros.json in $distro_out not updated" >&2
 }
 
 case "$what" in
 patches) "$root/kernel/tools/export-patches.sh" "$ksrc" "$LINUX_BASE..HEAD" "$root/kernel/patches/linux" ;;
 toolchain) build_toolchain ;;
 binaryen) fetch_binaryen ;;
+tree) prepare_kernel_tree ;;
 kernel) build_kernel up; refresh_bundle ;;
 smp) build_kernel smp; refresh_bundle ;;
 lower)
@@ -591,8 +609,8 @@ lower)
 	refresh_bundle
 	;;
 datadisk) build_datadisk; refresh_bundle ;;
-base) "$root/guest/build.sh" base; bundle_base; refresh_index ;;
-distro) shift; "$root/guest/build.sh" distro "$@" ;;   # <name>.{erofs,ext4,id}, distros.json
+base) "$root/base/build.sh"; bundle_base ;;
+distro) shift; build_distros "$@" ;;   # <name>.{erofs,ext4,id}, distros.json
 stats)
 	KWEMU_STATS=1
 	kout="${KOUT:-$build/kernel-stats}"
@@ -606,9 +624,9 @@ all)
 		KW_SMP=1   # so the bundle must carry the patch
 	fi
 	build_datadisk || true   # without mke2fs: a bundle without the data disk
-	"$root/guest/build.sh" base
+	"$root/base/build.sh"
 	bundle_base
-	"$root/guest/build.sh" distro   # every distro, then distros.json
+	build_distros   # every distro, then distros.json
 	;;
-*) echo "usage: $0 [toolchain|binaryen|kernel|smp|lower|datadisk|base|distro|stats|patches|all]" >&2; exit 2 ;;
+*) echo "usage: $0 [toolchain|binaryen|tree|kernel|smp|lower|datadisk|base|distro|stats|patches|all]" >&2; exit 2 ;;
 esac

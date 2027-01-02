@@ -3,7 +3,7 @@
 // Claude Code: Anthropic's coding agent, its native linux-arm64 build
 // (musl on Alpine, glibc on Debian). Every distro image has the kw layer's
 // shim /usr/lib/kw/bin/claude, which installs the newest release into
-// ~/.local/bin on its first call and runs it (.agents/kernel/guest.md,
+// ~/.local/bin on its first call and runs it (kernel/.agents/kernel/guest.md,
 // Shims), so this demo only runs `claude`. The first call downloads about
 // 130 MB and unpacks it to about 360 MB, so it needs the data disk (or
 // 1 GiB of memory); the shim says so when there is too little space.

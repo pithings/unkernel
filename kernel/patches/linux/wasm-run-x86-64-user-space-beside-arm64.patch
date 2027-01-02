@@ -164,7 +164,7 @@ diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
 +	select ARCH_BINFMT_ELF_STATE
 +	help
 +	  Run x86-64 and i386 Linux ELF programs too, on kwemu's x86 front end
-+	  (kw_x64_run in include/kw_emu.h): each task runs arm64, x86-64
++	  (kw_x64_run in kwemu/include/kw_emu.h): each task runs arm64, x86-64
 +	  or i386 code, picked at exec from the ELF header. x86 tasks get
 +	  the syscall table, signal frames and registers for their ABI;
 +	  arm64 tasks are unchanged.
@@ -614,7 +614,7 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
   *
 - * Guest ISA: AArch64, A64 instruction set, ARMv8.0-A user mode (EL0),
 + * Guest ISAs: AArch64 (struct kw_regs, kw_run and the functions without
-+ * an x64 in their name) and, in a build with the x86 front end (src/x64),
++ * an x64 in their name) and, in a build with the x86 front end (kwemu/x64),
 + * x86-64 and i386 (struct kw_x64_regs, kw_x64_run; "x86 user mode",
 + * below). One struct kw_cpu runs either: the kernel picks the entry point
 + * per task, and blocks of the two ISAs never share a cache entry.
@@ -664,7 +664,7 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
  
 +/*
 + * x86 user mode (x86-64 and i386 user mode on the same struct kw_cpu, the
-+ * same page tables and the same block cache; src/x64). A kwemu built
++ * same page tables and the same block cache; kwemu/x64). A kwemu built
 + * without it (zig build -Dkwemu-x86=false) has no kw_x64_* function, for a
 + * kernel without x86 tasks; a kernel that finds kw_x64_isa_supported() 0
 + * runs no x86 task.
@@ -807,7 +807,7 @@ diff --git a/arch/wasm/include/asm/kw_emu.h b/arch/wasm/include/asm/kw_emu.h
 +
  /*
   * Optional JIT tier (-Dkwemu-jit; not part of the ABI version): hot decoded
-  * blocks are compiled to wasm (src/a64/jit on the ISA-neutral core in
+  * blocks are compiled to wasm (kwemu/a64/jit on the ISA-neutral core in
 diff --git a/arch/wasm/include/asm/ldt.h b/arch/wasm/include/asm/ldt.h
 new file mode 100644
 --- /dev/null
@@ -6822,7 +6822,7 @@ diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
  	return 0;
  }
  
-@@ -415,6 +425,10 @@ static int __init kw_cpu_setup(void)
+@@ -425,6 +435,10 @@ static int __init kw_cpu_setup(void)
  		kw_cache_lend();
  	cpu->cache_hold = !!kw_cache_cma[0];
  	kw_isa_init(cpu);
@@ -6833,7 +6833,7 @@ diff --git a/arch/wasm/mm/tlb.c b/arch/wasm/mm/tlb.c
  	cpu->phys_base = 0;
  	cpu->irq_pending = &wasm_host_irqs;
  	kw_ctx_alloc();
-@@ -434,6 +448,10 @@ void kw_cpu_start(void)
+@@ -444,6 +458,10 @@ void kw_cpu_start(void)
  	kw_cpu_init(cpu, kw_cpu_size);
  	cpu->cache_hold = !!kw_cache_cma[smp_processor_id()];
  	kw_set_isa(cpu, kw_isa_enabled());

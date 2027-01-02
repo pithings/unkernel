@@ -130,11 +130,11 @@ export async function gunzipBytes(bytes: Uint8Array): Promise<Uint8Array> {
 
 /**
  * `r` with its body gunzipped if it starts with gzip's magic (streamed),
- * else as it is; with `headers`. It reads the first chunk to tell, and
- * rejects with htmlPageError() for a page.
+ * else as it is; with `headers`. Also whether it was gzip. It reads the
+ * first chunk to tell, and rejects with htmlPageError() for a page.
  */
-async function gunzipBody(r: Response, headers: HeadersInit, url: string): Promise<Response> {
-	if (!r.body) return new Response(r.body, { status: r.status, headers });
+async function gunzipBody(r: Response, headers: HeadersInit, url: string): Promise<[Response, boolean]> {
+	if (!r.body) return [new Response(r.body, { status: r.status, headers }), false];
 	const reader = r.body.getReader();
 	let head = new Uint8Array(0);
 	while (head.length < 2) {
@@ -147,7 +147,8 @@ async function gunzipBody(r: Response, headers: HeadersInit, url: string): Promi
 	}
 	const page = htmlPageError(head, url);
 	if (page) {
-		await reader.cancel(page).catch(() => {});
+		// Not awaited: the cancel of a clone() settles only once its original is cancelled too.
+		reader.cancel(page).catch(() => {});
 		throw page;
 	}
 	const body = new ReadableStream<Uint8Array>({
@@ -159,8 +160,9 @@ async function gunzipBody(r: Response, headers: HeadersInit, url: string): Promi
 		},
 		cancel(reason) { return reader.cancel(reason); },
 	});
-	const out = isGzip(head) ? body.pipeThrough(new DecompressionStream("gzip") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>) : body;
-	return new Response(out, { status: r.status, headers });
+	const gzip = isGzip(head);
+	const out = gzip ? body.pipeThrough(new DecompressionStream("gzip") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>) : body;
+	return [new Response(out, { status: r.status, headers }), gzip];
 }
 
 /** Expected size of a response body: x-decoded-length (if a server sends it), else content-length if not compressed. */
@@ -204,7 +206,8 @@ function withProgress(r: Response, url: string, opts: LoadOptions, headers?: Hea
 				return;
 			}
 			if (chunk.done) {
-				report(loaded, true);
+				// An abort can end a body instead of failing it.
+				if (!opts.signal?.aborted) report(loaded, true);
 				c.close();
 				return;
 			}
@@ -253,9 +256,23 @@ export async function loadBytes(src: BytesSource, opts: LoadOptions = {}): Promi
 	return download(src, opts);
 }
 
+/** Read `r` to its end and drop the bytes. */
+async function drain(r: Response): Promise<void> {
+	const reader = r.body!.getReader();
+	while (!(await reader.read()).done);
+}
+
 /**
  * Compile a kernel from any KernelSource. URLs and Responses are compiled
  * while they download (WebAssembly.compileStreaming) when the engine has it.
+ *
+ * Chrome keeps the compiled code for the next visit, but not that of a
+ * Response rebuilt around another's body. So a URL's Response goes to
+ * compileStreaming() as fetch() gave it, and a clone() of it tells the
+ * progress and the first bytes. A gzipped kernel, one whose content type
+ * compileStreaming() refuses, and a caller's Response (whose download an
+ * abort could not cancel while it compiles) still take a rebuilt Response
+ * and compile on every visit.
  */
 export async function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {
 	if (src instanceof WebAssembly.Module) return src;
@@ -289,23 +306,35 @@ export async function loadKernelModule(src: KernelSource, opts: LoadOptions = {}
 	};
 	if (isBufferSource(src)) return compile(toU8(src));
 	let r: Response;
+	const stop = new AbortController();
 	if (isLocation(src)) {
 		const local = opts.readFile?.(src);
 		if (local) return compile(await local, String(src));
-		r = await fetchOk(src, opts.signal, opts.fetch);
+		r = await fetchOk(src, opts.signal ? AbortSignal.any([opts.signal, stop.signal]) : stop.signal, opts.fetch);
 	} else {
 		r = src;
 	}
 	const url = r.url || (isLocation(src) ? String(src) : "");
 	if (opts.smp || typeof WebAssembly.compileStreaming !== "function" || !r.body) return compile(await readResponse(r, url, { ...opts, what: "kernel" }), url);
+	const asFetched = isLocation(src) && r.headers.get("content-type") === WASM_HEADERS["content-type"];
 	// Progress counts the bytes as they arrive (a .wasm.gz's, against its Content-Length).
-	const [counted, readError] = withProgress(r, url, { ...opts, what: "kernel" });
+	const [counted, readError] = withProgress(asFetched ? r.clone() : r, url, { ...opts, what: "kernel" });
+	let counting: Promise<void> | undefined;
 	try {
-		return await WebAssembly.compileStreaming(await gunzipBody(counted, WASM_HEADERS, url));
+		const [body, gzip] = await gunzipBody(counted, WASM_HEADERS, url);
+		if (asFetched && !gzip) {
+			counting = drain(body);
+			return (await Promise.all([WebAssembly.compileStreaming(r), counting]))[0];
+		}
+		if (asFetched) r.body.cancel().catch(() => {});
+		return await WebAssembly.compileStreaming(body);
 	} catch (e) {
+		// The compiler may learn of a cut download before the clone does.
+		if (!(e instanceof WebAssembly.CompileError)) await counting?.catch(() => {});
+		const re = readError();
+		stop.abort();
 		if (e instanceof BootError) throw e;
 		if (opts.signal?.aborted) throw new BootError("download", "aborted", { cause: opts.signal.reason });
-		const re = readError();
 		if (re !== undefined)
 			throw new BootError("download", `Fetching ${url} failed: ${(re as Error)?.message ?? (e as Error).message}`, { cause: re ?? e });
 		throw new BootError("compile", `Compiling the kernel failed: ${(e as Error).message}`, { cause: e });

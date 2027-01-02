@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 #
 # The guest side of test/work-bench.mjs (Perl, Python, a C build, shell and
-# dpkg, Node, Bun and Claude Code on the work disk; .agents/a64/performance.md,
+# dpkg, Node, Bun and Claude Code on the work disk; kwemu/.agents/a64/performance.md,
 # Measuring). test/ is mounted at /t and the host's generated inputs (a C
 # project, a TypeScript file) at /w.
 #   sh /t/work-bench.sh prep        copy the inputs to /tmp/wb, set ASLR

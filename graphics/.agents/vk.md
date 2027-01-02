@@ -3,7 +3,10 @@
 `createKernel({ vk: true })` in a browser with WebGPU gives the guest a
 Vulkan 1.2 device, "kwvk (WebGPU)". The contract between the three parts is
 `kwvk/PROTOCOL.md` (framing, messages, shader rules, and its Amendments,
-which override the body); read it before changing any of them. The page's
+which override the body); read it before changing any of them. The ICD may
+be older than the host, so they agree on a protocol version in the hello,
+and a change an older peer would misread bumps it (kwvk/PROTOCOL.md,
+"Versions"). The page's
 Guest Vulkan option is in ../.agents/web.md (Guest Vulkan). State as of 2026-11-24.
 
 ```
@@ -48,15 +51,16 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   glibc, `$KW_BUILD/vk/libvulkan_kw.so`, `kw_icd.json`, the test programs
   `test/kwvk/guest/vk-*.c`) or `kwvk/icd/build.sh native` (this host,
   `$KW_BUILD/vk/native/`, for `test/kwvk/relay.mjs`), against the Vulkan
-  headers pinned in `kwvk/pins.sh` (Khronos 1.4.309, trixie's loader;
+  headers pinned in `kwvk/pins.sh` (Khronos 1.4.372; trixie's loader is 1.4.309;
   fetched into `../vendor/downloads` by `kwvk/headers.sh`).
-- **In the guest**: the base's kw layer carries the ICD and its manifest
+- **In the guest**: the Debian image carries the ICD and its manifest
   (`/usr/share/vulkan/icd.d/kw_icd.json`, the loader's default path: no
-  environment variables); `guest/build.sh`, which the base build runs,
-  runs `kwvk/icd/build.sh` (`KW_VK=0` leaves the ICDs out; 158,624 bytes of
-  the layer, 487,160 with the two below, 2026-12-30). ../.agents/kernel/guest.md,
-  The kw layer. Debian only (it links glibc); programs need `libvulkan1`.
-  The layer also carries the ICD built for x86-64 and i386 glibc
+  environment variables), from the tree that `guest/build.sh` stages
+  (`KW_VK=0` leaves the ICDs out) or a graphics release packs
+  (../distros/README.md). An image may be older than the SDK, hence the
+  versions in the hello. ../kernel/.agents/kernel/guest.md, Distro images. Debian
+  only (it links glibc); programs need `libvulkan1`.
+  The image also carries the ICD built for x86-64 and i386 glibc
   (`kwvk/icd/build.sh x86_64` and `i386`, `libvulkan_kw.so` and `kw_icd.json`
   in `/usr/lib/kw/x86_64` and `/usr/lib/kw/i386`, outside the loader's
   search path) for x86 programs on the x86 front end with an amd64 or i386
@@ -178,7 +182,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   `wasm32-unknown-unknown` target (else a message, and the SDK has no guest
   Vulkan). `../setup.sh` checks cargo as optional and runs `kwvk/build.sh naga`
   after `../kernel/build.sh all`; `pnpm build` copies the translator (a
-  warning without it); the base build includes the ICD.
+  warning without it); `../kernel/build.sh distro` puts the ICD into the Debian image.
 
 ## Testing
 
@@ -188,9 +192,14 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   ends closed only after its last frame, a lost device and a new one for
   the next program), `prepareVk`'s refusals, distinct host vsock
   ports (9p, GL, commands, WASI exec, tty, Vulkan, the page's Wayland),
-  the renderer's frame parsing in any chunking (`Conn.feed`), and
+  the renderer's frame parsing in any chunking (`Conn.feed`), the hello of
+  each protocol version served and the refusal of others, and
   the translator on `test/kwvk/guest/double.comp` (skipped without
   `kwvk-naga.wasm`).
+- `node test/kwvk/icd-hello.mjs` (no browser or GPU; the native ICD, the
+  host's Vulkan loader and headers): the ICD's side of the version
+  negotiation against stand-in hosts: what vkCreateInstance returns and
+  what the ICD prints.
 - `node test/kwvk/host/check.mjs`: the host renderer alone in headless Chrome
   with a fake client (261 cases, the failures that must reach the guest
   included: refused and unusable pipelines, lost devices; a pipeline made
@@ -256,7 +265,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   naga's WGSL front end under WebGPU's capabilities, as Firefox does (2026-11-24: every translated ggml-vulkan variant of
   llama.cpp's b12674 release and source builds, with and without
   `shader-f16`, and the corpus pass; subgroup variants are skipped,
-  naga 30 refuses `enable subgroups`, which gated_delta_net and ssm_scan,
+  naga 31 refuses `enable subgroups`, which gated_delta_net and ssm_scan,
   subgroup builtins without operations, no longer have: they pass).
 - `node test/kwvk/relay.mjs -- CMD` runs CMD (e.g. `vulkaninfo --summary`,
   `../vendor/build/vk/native/vk-compute`) on this host against the renderer
@@ -267,7 +276,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
   its sources, no `pnpm build`): Debian in headless Chrome with `vk: true`
   and the prepared disk `$KW_BUILD/vk/debian-vk.img` (`test/kwvk/debian-disk.mjs`:
   libvulkan1, vulkan-tools, libwayland-client0, wayland-utils, weston;
-  139 s, 605 MiB); pushes the ICD under test (`--no-push`: the base's;
+  139 s, 605 MiB); pushes the ICD under test (`--no-push`: the image's;
   `--kernel FILE`: another bundle). Steps: h (a raw hello over `kwbox
   vsock`), a (`vulkaninfo --summary` names kwvk), b (every
   `$KW_BUILD/vk/vk-*` test program exits 0: compute, triangle, headless,
@@ -320,7 +329,7 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (kwvk/ic
 - `node test/kwvk/page-check.mjs`: the page's option (../.agents/web.md, Guest Vulkan).
 - `node test/kwvk/x86-game-check.mjs --kernel BUNDLE -- PROGRAM ARGS...`: an
   x86-64 Vulkan program (an Unreal Engine game) on guest Vulkan. BUNDLE
-  must have the x86 front end (../.agents/x64.md); it boots the base
+  must have the x86 front end (../kwemu/.agents/x64.md); it boots the base
   shell, mounts `$KW_BUILD/vk/x86-root.ext4` (`--disk`) and runs PROGRAM
   chrooted there as uid 1000 with `KWVK_DEBUG=1` for `--secs` seconds
   (default 600), the SDK from its sources; prints the renderer's stats and
@@ -931,6 +940,9 @@ a line on the guest's stderr (`kwvk: ...`) and on the host's log
 (`[vk] kwvk: ...`, counted in `stats.renderer.errors`); kwvk/PROTOCOL.md,
 Amendments, "Loud failures", is the contract.
 
+- At vkCreateInstance: VK_ERROR_INCOMPATIBLE_DRIVER without a host, or when
+  the two have no protocol version in common (the line names both sides'
+  and what to update; kwvk/PROTOCOL.md, "Versions").
 - At the call: pipelines are requests whose reply waits for WGSL
   compilation and WebGPU's validation, so vkCreate{Compute,Graphics}Pipelines
   returns VK_ERROR_INVALID_SHADER_NV (translation or Tint errors, e.g. a

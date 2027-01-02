@@ -17,7 +17,7 @@
 //   1  the page offers the camera (KW.config.cam), the guest has
 //      /dev/video0 (kwcam), and nothing asked for the camera at boot (no
 //      "[camera]" line before the first stream but the H.264 probe's)
-//   2  kwcap (guest/src/test/kwcap.c: V4L2 MMAP streaming, as v4l2-ctl
+//   2  kwcap (base/src/test/kwcap.c: V4L2 MMAP streaming, as v4l2-ctl
 //      --stream-mmap) streams 45 frames of 640x480 YUYV at 30 fps: after
 //      the black frames until the camera runs, at least 15 are not black,
 //      most of them differ from the one before (the fake camera moves), the

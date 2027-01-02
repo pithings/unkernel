@@ -31,6 +31,7 @@ import { diskState, type DeviceRegistry, type DiskState } from "./devices.ts";
 import { bootWorkerKernel, type InstanceStats, type KernelInstance, type Platform } from "./instance.ts";
 import type { ExitResult, Kernel } from "./kernel.ts";
 import { CowDisk, type BlockDevice } from "./block.ts";
+import type { DiskExport } from "./disk-export.ts";
 import { OpfsDisk } from "./opfs-disk.ts";
 import { BootError } from "./load.ts";
 import { RemoteTunnel } from "./net-tunnel.ts";
@@ -49,7 +50,7 @@ import { btTransfer, type BtDown } from "./bluetooth.ts";
 import { usbTransfer, type UsbBackend, type UsbDeviceKey } from "./usb.ts";
 import { GxWorker } from "./gx.ts";
 import { SnapshotCommitError, awakeTimeout, receivedSnapshot, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotHoldDecision, type SnapshotOptions } from "./snapshot.ts";
-import { type FromWorker, type ToWorker, type WorkerBootSpec, type WorkerExit, type WorkerPort } from "./worker-protocol.ts";
+import { type DiskOp, type FromWorker, type ToWorker, type WorkerBootSpec, type WorkerExit, type WorkerPort } from "./worker-protocol.ts";
 
 export interface ServeKernelOptions {
 	/** Reads file: URLs (and paths) without fetch; see Platform.readFile. */
@@ -551,16 +552,37 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		});
 	};
 
-	const diskOp = async (index: number, op: "detach" | "export"): Promise<unknown> => {
+	/** The exports being read, by disk index. */
+	const exports = new Map<number, DiskExport>();
+	const diskOp = async (index: number, op: DiskOp): Promise<unknown> => {
 		const d = byIndex.get(index);
+		if (op === "export-read" || op === "export-cancel") {
+			const e = exports.get(index);
+			if (!e) throw new Error(`disk ${index} is not being exported`);
+			if (op === "export-cancel") {
+				exports.delete(index);
+				e.cancel();
+				return undefined;
+			}
+			let chunk: Uint8Array | undefined;
+			try {
+				return chunk = await e.read();
+			} finally {
+				if (!chunk) exports.delete(index);
+			}
+		}
+		if (op === "export") {
+			if (!(d instanceof CowDisk) && !(d instanceof OpfsDisk)) throw new Error(`disk ${index} is ${d ? "not a CowDisk or an OpfsDisk" : "not attached"}`);
+			const e = await d.openExport();
+			exports.set(index, e);
+			return { size: e.size, blocks: e.blocks };
+		}
 		if (d instanceof OpfsDisk) {
 			// Detach: the requests in flight finish, the files are flushed and closed (the lock too).
-			if (op === "export") return d.exportParts();
 			await d.detach();
 			return undefined;
 		}
 		if (!(d instanceof CowDisk)) throw new Error(`disk ${index} is ${d ? "not a CowDisk or an OpfsDisk" : "not attached"}`);
-		if (op === "export") return d.exportParts();
 		d.detach();
 		await d.saving?.catch(() => {});
 		await d.store?.close?.();
@@ -596,7 +618,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		case "disk": {
 			const { id } = msg;
 			diskOp(msg.index, msg.op).then(
-				(value) => post({ t: "disk-result", id, ok: true, value }),
+				(value) => post({ t: "disk-result", id, ok: true, value }, value instanceof Uint8Array ? [value.buffer as ArrayBuffer] : undefined),
 				(e) => post({ t: "disk-result", id, ok: false, error: (e as Error)?.message ?? String(e) }));
 			break;
 		}

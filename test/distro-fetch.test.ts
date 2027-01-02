@@ -88,6 +88,16 @@ const fetchWith = async (name: string, opts: Parameters<typeof fetchDistroFrom>[
 };
 const leftovers = (dir: string) => fs.readdirSync(dir).filter((f) => /\.tmp-|\.part/.test(f));
 
+test("an older release's index, with its bundle's abi and base", async (t) => {
+	const rel = await new Release().start();
+	t.after(() => rel.stop());
+	const img = rel.put("alpine");
+	const ixFile = path.join(rel.dir, "distros.json");
+	fs.writeFileSync(ixFile, JSON.stringify({ abi: 7, base: "base-0123456789abcdef", ...JSON.parse(fs.readFileSync(ixFile, "utf8")) }));
+	const { file } = await fetchWith("alpine", { releaseUrl: rel.url, cacheDir: fs.mkdtempSync(path.join(tmp, "cache-")) });
+	assert.deepEqual(fs.readFileSync(file), img);
+});
+
 test("versioned release: downloads once, then the cache without the network", async (t) => {
 	const rel = await new Release().start();
 	t.after(() => rel.stop());

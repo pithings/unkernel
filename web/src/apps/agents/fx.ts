@@ -4,7 +4,7 @@
 // distro image has the kw layer's shim /usr/lib/kw/bin/fx, which installs
 // the newest release into ~/.local/bin on its first call (a 4.5 MB
 // download, about 2 s under the Node CLI, 2026-11-18) and runs it
-// (.agents/kernel/guest.md, Shims), so this demo only runs `fx`.
+// (kernel/.agents/kernel/guest.md, Shims), so this demo only runs `fx`.
 import type { TerminalApp } from "../types.ts";
 
 export default {

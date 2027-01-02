@@ -13,7 +13,7 @@
 //   n workers as kwemu's JIT does (js/core/jit.ts), and GC churn with the
 //   large shared memory attached or not.
 // - B, kernel experiments: the page's kernel on 1, 2, 4 (8) CPUs in worker
-//   mode, with the JIT off, and with the wait parameters (kernel/smp.md,
+//   mode, with the JIT off, and with the wait parameters (kernel/.agents/kernel/smp.md,
 //   Waiting for another CPU) written to /sys/module/kernel/parameters/ in
 //   one boot, running one copy of a workload per CPU of the widest
 //   configuration (user compute, syscalls, fork+exec), with /proc/kwmove,

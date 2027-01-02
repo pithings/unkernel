@@ -3,7 +3,7 @@
 // Bun: the JavaScript runtime's REPL. Every distro image has the kw layer's
 // shim /usr/lib/kw/bin/bun, which installs the newest release into
 // ~/.local/bin on its first call (about 50 MB to download; on Alpine with
-// libstdc++ first) and runs it (.agents/kernel/guest.md, Shims), so this
+// libstdc++ first) and runs it (kernel/.agents/kernel/guest.md, Shims), so this
 // demo only starts `bun repl`.
 import type { TerminalApp } from "../types.ts";
 

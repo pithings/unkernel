@@ -70,7 +70,7 @@ new file mode 100644
 +# on one host thread. Kernel tasks are separate Wasm stacks switched with JSPI
 +# (JavaScript Promise Integration). User mode is not Wasm: unmodified arm64
 +# (AArch64) Linux ELF programs run on a software CPU ("kwemu", see
-+# include/kw_emu.h in the unkernel repository) that walks the kernel's
++# kwemu/include/kw_emu.h in the unkernel repository) that walks the kernel's
 +# Sv48-format page tables.
 +#
 +
@@ -250,7 +250,7 @@ new file mode 100644
 +libs-y += arch/wasm/lib/
 +
 +# Prebuilt guest CPU emulator (wasm64 static library or relocatable object
-+# from unkernel's `zig build`: zig-out/lib/libkwemu.a or kwemu.o).
++# from `zig build` in unkernel's kwemu/: zig-out/lib/libkwemu.a or kwemu.o).
 +ifneq ($(KWEMU),)
 +libs-y += $(KWEMU)
 +endif

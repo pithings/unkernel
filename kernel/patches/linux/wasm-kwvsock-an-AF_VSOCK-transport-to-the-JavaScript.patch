@@ -58,8 +58,8 @@ another CPU's packets wait in the tx queue.
 ---
  net/vmw_vsock/Kconfig   |  13 ++
  net/vmw_vsock/Makefile  |   1 +
- net/vmw_vsock/kwvsock.c | 463 ++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 477 insertions(+)
+ net/vmw_vsock/kwvsock.c | 466 ++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 480 insertions(+)
  create mode 100644 net/vmw_vsock/kwvsock.c
 
 diff --git a/net/vmw_vsock/Kconfig b/net/vmw_vsock/Kconfig
@@ -100,7 +100,7 @@ diff --git a/net/vmw_vsock/kwvsock.c b/net/vmw_vsock/kwvsock.c
 new file mode 100644
 --- /dev/null
 +++ b/net/vmw_vsock/kwvsock.c
-@@ -0,0 +1,463 @@
+@@ -0,0 +1,466 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * kwvsock: an AF_VSOCK transport to the JavaScript host (unkernel).
@@ -135,8 +135,10 @@ new file mode 100644
 + * It never waits for memory, since the memory may only come back with the
 + * help of a packet that waits here (host file systems run over this device):
 + * a packet whose skb cannot be allocated stays with the host and is retried
-+ * a little later. The host keeps each packet within the size given at init,
-+ * for a linear skb of at most PAGE_ALLOC_COSTLY_ORDER.
++ * a little later. Nor does it wait for a socket in use, whose owner may be in
++ * a page fault on such a file system while it copies: the packet goes on the
++ * socket's backlog (rx_backlog). The host keeps each packet within the size
++ * given at init, for a linear skb of at most PAGE_ALLOC_COSTLY_ORDER.
 + *
 + * After a snapshot is restored into a new host instance, the host has none
 + * of the old connections except those it took over from the snapshot (a
@@ -211,7 +213,7 @@ new file mode 100644
 +	 * more than one CPU SCHED_FIFO at the priority of threaded interrupt
 +	 * handlers (sched_set_fifo()): they preempt the default policy's
 +	 * tasks and real-time tasks of a lower priority. Two threads, so that
-+	 * a send does not wait while the receive work sleeps (lock_sock()).
++	 * a send does not wait while the receive work sleeps.
 +	 */
 +	struct kthread_worker *rx_worker, *tx_worker;
 +	struct kthread_work tx_work;
@@ -372,6 +374,7 @@ new file mode 100644
 +	},
 +
 +	.send_pkt = kwvsock_send_pkt,
++	.rx_backlog = true,
 +};
 +
 +/*

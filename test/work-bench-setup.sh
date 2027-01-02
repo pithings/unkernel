@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 #
 # Prepares the work disk of test/work-bench.mjs: a copy of the profile disk
-# (Node, npm, Bun, Claude Code; .agents/a64/performance.md, Measuring) with
+# (Node, npm, Bun, Claude Code; kwemu/.agents/a64/performance.md, Measuring) with
 # what the Perl, Python, C build and shell rows need, from Debian's mirrors
 # (the guest needs the network once):
 #   cp --sparse=always vendor/build/profile/debian-node.img WORK.img

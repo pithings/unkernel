@@ -30,9 +30,9 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
  arch/wasm/include/asm/smp.h      |  73 +++++++
  arch/wasm/include/asm/spinlock.h | 102 ++++++++++
- arch/wasm/kernel/smp.c           | 317 +++++++++++++++++++++++++++++++
- arch/wasm/kernel/wait.c          | 272 ++++++++++++++++++++++++++
- 4 files changed, 764 insertions(+)
+ arch/wasm/kernel/smp.c           | 335 +++++++++++++++++++++++++++++++
+ arch/wasm/kernel/wait.c          | 272 +++++++++++++++++++++++++
+ 4 files changed, 782 insertions(+)
  create mode 100644 arch/wasm/include/asm/smp.h
  create mode 100644 arch/wasm/include/asm/spinlock.h
  create mode 100644 arch/wasm/kernel/smp.c
@@ -227,7 +227,7 @@ diff --git a/arch/wasm/kernel/smp.c b/arch/wasm/kernel/smp.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/smp.c
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,335 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * SMP: one instance of the kernel module per CPU, each in its own host
@@ -251,6 +251,7 @@ new file mode 100644
 +#include <linux/delay.h>
 +#include <linux/interrupt.h>
 +#include <linux/memblock.h>
++#include <linux/moduleparam.h>
 +#include <linux/sched/mm.h>
 +#include <linux/sched/task_stack.h>
 +#include <linux/smp.h>
@@ -370,6 +371,23 @@ new file mode 100644
 +	schedule_work(&kw_smp_work);
 +	flush_work(&kw_smp_work);
 +}
++
++/*
++ * Userspace (kwtty serve) writes to /sys/module/kernel/parameters/kw_smp_bringup
++ * once boot is done to bring the deferred CPUs up at once instead of waiting
++ * for the idle heuristic.
++ */
++static int kw_smp_bringup_set(const char *val, const struct kernel_param *kp)
++{
++	if (system_state == SYSTEM_RUNNING)
++		kw_smp_bringup_sync();
++	return 0;
++}
++
++static const struct kernel_param_ops kw_smp_bringup_ops = {
++	.set = kw_smp_bringup_set,
++};
++__module_param_call("", kw_smp_bringup, &kw_smp_bringup_ops, NULL, 0200, -1, 0);
 +
 +void __init kw_smp_init_cpus(void)
 +{

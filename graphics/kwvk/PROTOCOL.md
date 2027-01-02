@@ -16,7 +16,9 @@ as a silently wrong result where avoidable (Amendments, "Loud failures").
 
 This file is the contract between the ICD, the host and the shader
 translator. If you must deviate, change this file in the same edit and add
-a line under Amendments (bottom) so the other side sees it.
+a line under Amendments (bottom) so the other side sees it. The ICD and the
+host need not be of the same build: a change an older peer would misread
+takes a new protocol version ("Versions").
 
 ## Link
 
@@ -58,9 +60,9 @@ processes requests strictly in order.
 
 ## Hello
 
-`{"op":"hello","r":1,"version":1,"subgroupSize":N,"engineName":"..."}` ->
+`{"op":"hello","r":1,"version":2,"subgroupSize":N,"engineName":"..."}` ->
 ```
-{"r":1,"version":1,
+{"r":1,"version":2,"minVersion":1,"maxVersion":2,   ("Versions"; to version 1: "version":1 and no range)
  "adapter":{"vendor":"","architecture":"","device":"","description":""},
  "limits":{ every GPUSupportedLimits member of the device },
  "features":[ GPUFeatureName of the device ],
@@ -83,6 +85,52 @@ Only formats the host can map are listed; the ICD derives
 VkFormatProperties, VkPhysicalDeviceLimits and features from this reply
 alone (it has no format table of its own). One queue family (graphics,
 compute, transfer), one queue.
+
+## Versions
+
+| Version | Protocol |
+| --- | --- |
+| 1 | everything in this file but the negotiation: the host reads no version and answers `"version":1` without a range |
+| 2 | 1 plus the negotiated hello, below; every other message is the same |
+
+The newest version is `VK_VERSION` in graphics/js/vk-host.ts and
+`KWVK_VERSION` in graphics/kwvk/icd/kwvk.h, both 2. The oldest one each
+side works with is `VK_VERSION_MIN` and `KWVK_VERSION_MIN`, both 1.
+
+- The hello's `version` is the version the ICD asks for. The host serves
+  any from its oldest to its newest, as that version says, and its reply
+  has the `version` of the connection (the one asked for) and, from
+  version 2, its range as `minVersion` and `maxVersion`.
+- A version outside the range, or none (not an integer), is refused:
+  `{"r":N,"err":"the ICD speaks protocol version 3, the host speaks 1 to 2:
+  update the SDK","minVersion":1,"maxVersion":2}`, then `{"r":0,"lost":...}`
+  with the same text and the close (a hello without `r` gets only these).
+  Nothing else on the connection is served, and the host logs one line.
+- The ICD asks for its newest. Refused by a host whose newest is lower but
+  not below the ICD's oldest, it asks for that one on a new connection. A
+  reply without an error whose `version` is from the ICD's oldest to the
+  one asked for is taken, so a host of version 1, which does not look at
+  the hello's version, is spoken to in version 1. Otherwise there is no
+  common version: vkCreateInstance returns VK_ERROR_INCOMPATIBLE_DRIVER and
+  the ICD prints, whatever `KWVK_DEBUG` says, `kwvk: the host speaks
+  protocol versions 3 to 4, this ICD 1 to 2: update the distro image` (or
+  `the SDK`, when the host is the older one). An ICD of version 1 returns
+  the same error and prints the reason with `KWVK_DEBUG` only.
+
+When to bump:
+
+- A change an older peer would misread takes a new version: a new message
+  or field the other side must understand, a changed encoding or meaning, a
+  removed one. An optional field whose absence has a defined meaning does
+  not (`subgroupSize`, `submitReadback`), nor does a field the other side
+  may ignore.
+- `VK_VERSION` and `KWVK_VERSION` go up together, with a row in the table
+  above and an amendment that says what differs.
+- An image's ICD is as old as the SDK's host or older, so the host serves
+  every version from `VK_VERSION_MIN` up: code for the new version is
+  conditional on the connection's. `VK_VERSION_MIN` goes up only to drop
+  the ICDs of existing images, on purpose and stated here;
+  `KWVK_VERSION_MIN` when the ICD can no longer work with a host that old.
 
 ## Memory and buffers
 

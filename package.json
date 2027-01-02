@@ -1,6 +1,6 @@
 {
   "name": "unkernel",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Linux on WebAssembly: boot Alpine, Debian or your own aarch64 Linux userland in Node or the browser",
   "license": "MIT AND GPL-2.0-only",
   "author": "Pooya Parsa <pooya@pi0.io>",
@@ -52,7 +52,7 @@
     "build": "obuild",
     "typecheck": "tsc -p .",
     "test": "pnpm typecheck && pnpm test:jit && pnpm test:block && pnpm test:net && pnpm test:tty && pnpm test:http && pnpm test:ws && pnpm test:9p && pnpm test:distro-fetch && pnpm test:distro && pnpm test:cli && pnpm test:gl-gpu && pnpm test:vk && pnpm test:va && pnpm test:audio && pnpm test:display && pnpm test:virtio-gpu && pnpm test:output && pnpm test:worker-shared && pnpm test:simd && pnpm test:serial-host && pnpm test:bluetooth-host && pnpm test:usb-host && pnpm test:web-wasi",
-    "test:block": "node --test test/block.test.ts test/opfs-disk.test.ts",
+    "test:block": "node --test test/block.test.ts test/opfs-disk.test.ts test/disk-export.test.ts",
     "test:net": "node --test test/net.test.ts test/net-policy.test.ts",
     "test:tty": "node --test test/tty.test.ts test/guest-files.test.ts",
     "test:9p": "node --test test/9p.test.ts",
@@ -83,6 +83,7 @@
     "test:bluetooth-host": "node --test test/bluetooth-host.test.ts",
     "test:bluetooth": "node --test test/bluetooth-host.test.ts test/bluetooth.test.ts",
     "test:usb-host": "node --test test/usb-host.test.ts",
+    "test:vsock": "node --test test/vsock.test.ts",
     "test:usb": "node --test test/usb-host.test.ts test/usb.test.ts",
     "unkernel": "node js/cli.ts",
     "dev": "pnpm -C web dev",
@@ -92,9 +93,9 @@
     "test:web": "node web/test/headless.mjs"
   },
   "devDependencies": {
-    "@types/node": "^24.19.2",
-    "obuild": "^0.4.45",
-    "typescript": "^7.0.2"
+    "@types/node": "^24.19.5",
+    "obuild": "^0.4.46",
+    "typescript": "^7.1.2"
   },
-  "packageManager": "pnpm@12.14.0"
+  "packageManager": "pnpm@12.31.0"
 }

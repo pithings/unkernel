@@ -47,7 +47,7 @@ and its checksums in env.sh) into `vendor/toolchain/zig`. A `$ZIG` of
 another version is an error.
 
 The API differs from 0.13-0.15. Examples of all of these are in
-`src/emu/harness_native.zig` and `build.zig`:
+`kwemu/emu/harness_native.zig` and `kwemu/build.zig`:
 
 - `pub fn main(init: std.process.Init)` provides `init.io`, `init.gpa` and
   `init.arena`.
@@ -56,7 +56,7 @@ The API differs from 0.13-0.15. Examples of all of these are in
   `std.Io.Clock`.
 - `std.ArrayList(T)` is unmanaged: initialise it with `.empty` and pass the
   allocator to each call.
-- build.zig uses `root_module = b.createModule(...)`,
+- kwemu/build.zig uses `root_module = b.createModule(...)`,
   `b.addLibrary(.{ .linkage })` and `b.addTranslateC`.
 - kwemu is built for wasm64 with cpu `mvp` plus bulk memory, sign-ext,
   nontrapping-fptoint and mutable globals, which the kernel's C objects
@@ -65,7 +65,7 @@ The API differs from 0.13-0.15. Examples of all of these are in
 - The guest programs (kwtest, kwbench, glimmer, kwtty, kw9p, kwvsock,
   kwshm) are built with `zig cc` (`aarch64-linux-musl`, `-mcpu=generic`,
   static); abitest freestanding (`aarch64-linux-none`, `-nostdlib`).
-- `zig build test` compares the A64 test guests with `qemu-aarch64`
+- `zig build test` (in `kwemu/`) compares the A64 test guests with `qemu-aarch64`
   (`QEMU_AARCH64=` names another binary) and skips the comparison, with a
   note, when it is missing; `setup.sh --check` reports it as optional.
 
@@ -88,15 +88,15 @@ The API differs from 0.13-0.15. Examples of all of these are in
 ## Pinned downloads
 
 The kernel base commit and the LLVM tag and commit are in build.sh, and
-so is the SHA-256 sum for Binaryen 134.a; the guest's (the Alpine 3.24.4 aarch64
+so is the SHA-256 sum for Binaryen 134.a; the guest's (the Alpine 3.25.1 aarch64
 minirootfs, Debian, busybox-static, erofs-utils, lz4, zstd) in
-`guest/**/pins.sh` (erofs-utils is patched: `guest/tools/erofs-utils-patches/`,
+`base/pins.sh` and `distros/**/pins.sh` (erofs-utils is patched: `distros/tools/erofs-utils-patches/`,
 data in tar order and the metadata zone in front, for the distro images'
-layout; guest/README.md) (`ALPINE_TARBALL=file` overrides the download);
+layout; distros/README.md) (`ALPINE_TARBALL=file` overrides the download);
 the Vulkan headers guest Vulkan's ICD builds against in `graphics/kwvk/pins.sh`, and
-so are shaderc 2026.4 and its glslang, SPIRV-Tools and SPIRV-Headers
+so are shaderc 2026.5 and its glslang, SPIRV-Tools and SPIRV-Headers
 commits, from which `graphics/kwvk/glslc.sh` builds a host glslc (and installs the
 SPIR-V headers) into `vendor/toolchain/glslc` for
 `graphics/test/kwvk/guest/build-llama.sh` (`GLSLC=` names another). wterm (`@wterm/dom`
-0.5.10, Apache-2.0) is an npm dependency of `web/`, pinned exactly and
+0.6.2, Apache-2.0) is an npm dependency of `web/`, pinned exactly and
 locked in `pnpm-lock.yaml` (see web.md).

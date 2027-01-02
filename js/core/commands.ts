@@ -11,7 +11,7 @@
 //   await vm.exec("sh", ["-c", "hello world | upper"]);   // spawn() and exec() wait for the commands
 //
 // In the guest each command is a link /run/kw/bin/NAME to kwbox, which runs
-// kwcmd under any name but its own (guest/src/kwcmd.c, kwbox.c; the
+// kwcmd under any name but its own (base/src/kwcmd.c, kwbox.c; the
 // directory is first on PATH), made by `kwbox cmd sync NAME...`, which
 // this runs through kwtty whenever the commands change. A guest process
 // that runs NAME is kwcmd under that name: a normal process
@@ -35,7 +35,7 @@ import { PtyError, TTY_FLAG_CRITICAL, TTY_SIGNALS, TtyFrameParser, encodeTtyFram
 import type { Vsock, VsockConnection, VsockListener } from "./vsock.ts";
 import { errorText } from "./output.ts";
 
-/** The host port kwcmd connects to (guest/src/kwcmd.c KWCMD_PORT). */
+/** The host port kwcmd connects to (base/src/kwcmd.c KWCMD_PORT). */
 export const CMD_PORT = 1020;
 /** The protocol version this host speaks. */
 export const CMD_VERSION = 1;

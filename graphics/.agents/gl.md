@@ -446,8 +446,7 @@ Weston's BGRA client buffers come out right.
 
 Extensions: `glGetString(GL_EXTENSIONS)` has only those that emscripten
 lists. Of the others, `kw_gl_extension` (`kw_gl.js`, asked by `epoxy.c`)
-reports and turns on `OES_draw_buffers_indexed` and
-`EXT_texture_mirror_clamp_to_edge`. Left off:
+reports and turns on `OES_draw_buffers_indexed`. Left unused:
 `EXT_disjoint_timer_query_webgl2` (vrend looks for
 `GL_EXT_disjoint_timer_query`; the entry points are aliased already),
 `WEBGL_stencil_texturing` (vrend wants GLES 3.1), `WEBGL_multi_draw`.
@@ -703,7 +702,7 @@ GPU). One run each, on the shared host:
   (Loading on first use). Node: ignored with a log line (no
   OffscreenCanvas), unless `gl.renderer` gives a renderer object (the
   relay works there).
-- **Guest** (`kwbox vtest`, ../.agents/kernel/guest.md): the bridge
+- **Guest** (`kwbox vtest`, ../kernel/.agents/kernel/guest.md): the bridge
   built stream-only, in the base's kw layer (in the bundle, so it always
   matches the SDK that speaks its link; 12 KB of the layer's kwbox,
   RAM-resident for every distro, Alpine included, which cannot use it;
@@ -730,14 +729,14 @@ GPU). One run each, on the shared host:
 
 A real `/dev/dri` now exists: the stock virtio_gpu driver runs over
 kwvirtio, a virtio transport whose registers are host imports
-(../.agents/kernel/devices.md), against the SDK's device model
+(../kernel/.agents/kernel/devices.md), against the SDK's device model
 (`js/virtio-gpu.ts`, `createKernel({ gpu })`, CLI `--gpu`). With
 `gl` too, in a browser, the device has 3D: stock Debian Mesa picks its
 `virtio_gpu` (virgl) driver on `renderD128` and `card0` with no
 environment variables, and renders through the same wasm renderer and
 WebGL2 context as the vtest path (../.agents/js.md, virtio-gpu 3D, has the SDK side).
 The kernel side is the stage 1 driver with nothing added; the base's rc
-gives the DRM nodes udev's groups and modes (../.agents/kernel/guest.md).
+gives the DRM nodes udev's groups and modes (../kernel/.agents/kernel/guest.md).
 
 - **Discovery**: libdrm's `drmGetDevice2()` takes the platform device
   `kwvirtio.0` without an OF node (bus type platform, name from the
@@ -817,7 +816,7 @@ gives the DRM nodes udev's groups and modes (../.agents/kernel/guest.md).
   display option's size (the page: its Display window's box), from the device's EDID.
   `vm.updateDisplaySize()` (the page calls it 300 ms after that box last
   changed) gives a running guest a hotplug with the new mode
-  (../.agents/kernel/devices.md, ../.agents/js.md); the display and the page's canvas follow
+  (../kernel/.agents/kernel/devices.md, ../.agents/js.md); the display and the page's canvas follow
   the mode a client sets, never the size asked. Who switches: KMS
   clients that read netlink uevents themselves (`test/gpu/kms-hotplug.c`);
   kmscube and glmark2-es2-drm at their next start; X only by `xrandr`
@@ -1183,10 +1182,10 @@ otherwise the option is disabled with the reason. `?gpu=0` (this load
 only; also `?display=0`) leaves the device out: the vtest link alone, for
 comparison; `?glload=eager` loads the renderer before the boot. The page builds with `virgl.mjs` and `virgl.wasm` from
 `../vendor/build/gl-wasm/` (with a local kernel), `KW_GL=<dir>`, or the
-release's assets of those names (release.yml attaches them); the dev
+release's assets of those names (sdk-release.yml attaches them); the dev
 server answers `/_gl/virgl.*`, a build emits both into
 `/assets/virgl-<hash>/`; only the guest's first GL use fetches them. With GL on
-the page adds `kw.gl=1` to the command line, for which the base's
+the page adds `kw.gl=1` to the command line, for which the image's
 `/etc/profile.d/kw-gl.sh` exports `GALLIUM_DRIVER=virpipe
 LIBGL_ALWAYS_SOFTWARE=1` in the guest's shells only where there is no DRM
 render node, so plain `eglinfo` or `glmark2-es2` uses virgl: through

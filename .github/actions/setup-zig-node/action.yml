@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# The Zig that tools/env.sh pins (ZIG_VERSION), with setup-zig's own cache
+# of Zig and its build cache (one per job name and zig-cache-key), and Node.
+name: Set up Zig and Node
+description: Install the pinned Zig and Node
+inputs:
+  zig-cache-key:
+    description: Tells apart the Zig build caches of jobs with the same name
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Zig version
+      id: zig
+      shell: bash
+      run: |
+        version="$(sed -n 's/^ZIG_VERSION=//p' tools/env.sh)"
+        [ -n "$version" ]
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      with:
+        version: ${{ steps.zig.outputs.version }}
+        cache-key: ${{ inputs.zig-cache-key }}
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 26
+        package-manager-cache: false

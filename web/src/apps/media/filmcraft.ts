@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // FilmCraft: the video editor (pure Rust, wgpu and egui) as a window on the
 // page's Wayland desktop, its renderer and its effects (wgpu compute
-// shaders) on guest Vulkan, which here is this browser's WebGPU (the base's
+// shaders) on guest Vulkan, which here is this browser's WebGPU (the image's
 // ICD, graphics/.agents/vk.md) (Debian).
 //
 // Nothing of FilmCraft is in the page or in Debian. The page fetches its
-// aarch64 AppImage (98 MiB, the version and SHA-256 below are this app's
+// aarch64 AppImage (106 MiB, the version and SHA-256 below are this app's
 // pin) from its mirror's copy of the GitHub release, which sends CORS
 // headers (github.com and release-assets.githubusercontent.com send none),
 // and pushes it into this directory; filmcraft.sh extracts it once into
@@ -21,14 +21,14 @@
 // are the .deb's dependencies and the Wayland libraries winit loads (#57).
 import type { TerminalApp } from "../types.ts";
 
-const VER = "0.20.1";
+const VER = "0.21.1";
 const NAME = `filmcraft-${VER}-linux-aarch64.AppImage`;
 const REL = `storytold/filmcraft/releases/download/v${VER}/${NAME}`;
 const RELEASE_URL = `https://github.com/${REL}`;
 /** The page's own fetch: the mirror's copy of the release file, with CORS headers. */
 const MIRROR = `https://mirror.unkernel.dev/github/${REL}`;
-const SHA256 = "487c1750281285de67f68752e1154332b08993c95aee2b4271e4164ec3c33365";
-const SIZE = 102885896;
+const SHA256 = "3d96acd64d25f8d61690eb72398c55a79d947ef41a67c35d121d1bec9eea71f0";
+const SIZE = 110737928;
 const APP = `$HOME/.local/filmcraft-${VER}`;
 
 const FILMCRAFT_SH = String.raw`#!/bin/sh
@@ -48,7 +48,7 @@ if [ ! -x "$APP/AppRun" ]; then
 	free=$(df -Pk "$HOME" | awk 'NR == 2 { print int($4 / 1024) }')
 	[ "$free" -ge 500 ] || die "FilmCraft needs 500 MiB on the disk, $free MiB free."
 	if ! echo "$SHA  $NAME" | sha256sum -c --quiet 2>/dev/null; then
-		printf "$B%s$N\n" "Fetching FilmCraft ${VER} (aarch64 AppImage, 98 MiB)"
+		printf "$B%s$N\n" "Fetching FilmCraft ${VER} (aarch64 AppImage, 106 MiB)"
 		rm -f "$NAME"
 		# The page's mirror first (plain HTTP, answered by the page's fetch()), then GitHub.
 		curl -fsL -o "$NAME" "http://mirror.unkernel.dev/github/${REL}" 2>/dev/null || curl -fL# -o "$NAME" "${RELEASE_URL}"
@@ -69,7 +69,7 @@ exec "$APP/AppRun" --graphics default "$@"
 export default {
 	id: "filmcraft",
 	title: "FilmCraft",
-	desc: "The FilmCraft video editor in a window on the page, its effects on this browser's WebGPU (guest Vulkan); its AppImage (98 MiB) is fetched on first run",
+	desc: "The FilmCraft video editor in a window on the page, its effects on this browser's WebGPU (guest Vulkan); its AppImage (106 MiB) is fetched on first run",
 	// Crafted: a clapperboard.
 	icon: { svg: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3.5 10h17v9.5a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1Z"/><path d="m3.2 9.6-.5-2.9a1 1 0 0 1 .8-1.2l14.8-2.6a1 1 0 0 1 1.2.8l.5 2.9Z"/><path d="m8 4.8 2.6 3.6M13.4 3.9l2.6 3.6" stroke-linecap="round"/></g>' },
 	colors: ["#f97316", "#431407"],

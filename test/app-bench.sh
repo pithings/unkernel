@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 #
-# Node, Bun and Claude Code timings (.agents/a64/performance.md, Measuring):
+# Node, Bun and Claude Code timings (kwemu/.agents/a64/performance.md, Measuring):
 # each command RUNS times in a row (default 3), timed in the guest. Run it in
 # Debian on the profile disk with test/ mounted; test/app-bench.mjs does that
 # for several bundles and prints medians:

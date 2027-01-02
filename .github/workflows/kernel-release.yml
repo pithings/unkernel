@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# Kernel release, a part of release.yml: build the UP and SMP
+# kernels with the libraries of a kwemu release, test and pack them
+# (kernel/release.sh), and publish them, tagged kernel-v<version>. The packed
+# files are the run's artifact "kernel-release".
+#
+# The kwemu release is the input kwemu-tag's, else the newest one.
+#
+# The caches of the patched wasm-ld, the kernel tree and the kernel builds are
+# sdk-release.yml's (.github/actions), so each workflow starts from what the other
+# saved. The pinned downloads (Binaryen, the kwemu release, the test
+# initramfs's busybox) have a key of their own, so sdk-release.yml's downloads
+# cache is never saved without the rest of its files.
+name: Kernel release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version to build, without the tag's prefix
+        type: string
+        required: true
+      release:
+        description: Publish it (else build and test only)
+        type: boolean
+        required: true
+      kwemu-tag:
+        description: The kwemu release to link (empty = the newest)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build, test and pack
+    # The repository variable RELEASE_RUNNER names a larger runner, as in
+    # sdk-release.yml.
+    runs-on: ${{ vars.RELEASE_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-clang
+        with:
+          packages: cmake ninja-build flex bison bc m4
+
+      # Zig is for the test initramfs's programs only: kwemu is a release's.
+      - uses: ./.github/actions/setup-zig-node
+
+      - uses: ./.github/actions/wasm-ld
+
+      - name: Restore downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: kernel-downloads-${{ hashFiles('tools/env.sh', 'kernel/build.sh', 'base/pins.sh') }}
+          restore-keys: |
+            kernel-downloads-
+            downloads-
+
+      - uses: ./.github/actions/kernel-cache-restore
+        id: kernel-cache
+
+      - name: Build and pack the kernels
+        env:
+          KERNEL_VERSION: ${{ inputs.version }}
+          KWEMU_TAG: ${{ inputs.kwemu-tag }}
+        run: |
+          kernel/release.sh --build out
+          [ "$(jq -r .commit out/kernel.json)" = "$GITHUB_SHA" ]
+
+      - uses: ./.github/actions/kernel-cache-save
+        with:
+          linux-src-hit: ${{ steps.kernel-cache.outputs.linux-src-hit }}
+          linux-src-key: ${{ steps.kernel-cache.outputs.linux-src-key }}
+          kernel-out-hit: ${{ steps.kernel-cache.outputs.kernel-out-hit }}
+          kernel-out-key: ${{ steps.kernel-cache.outputs.kernel-out-key }}
+
+      # Builds the test initramfs (zig cc and the pinned busybox) and boots the
+      # packed kernels on it with the SDK's sources, which need no npm packages.
+      - name: Test the kernels
+        run: kernel/release.sh --test out
+
+      - name: Save downloads
+        if: steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-release
+          path: out/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [build]
+    if: ${{ !cancelled() && inputs.release && needs.build.result == 'success' }}
+    permissions:
+      contents: write # the tag and the GitHub release
+    uses: ./.github/workflows/publish-component.yml
+    with:
+      component: kernel

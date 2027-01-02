@@ -2,9 +2,9 @@
 
 The data disk, the overlay root on it, safe mode, image updates and
 cut-off apk runs: what they do and what a change must preserve. The base
-initramfs (`guest/base/`) implements them. The template is built by
-`kernel/build.sh datadisk` (kernel/guest.md), the block device is kwblk
-(kernel/devices.md), the host side `js/core/block.ts` (js.md, Disks).
+initramfs (`base/`) implements them. The template is built by
+`kernel/build.sh datadisk` (kernel/.agents/kernel/guest.md), the block device is kwblk
+(kernel/.agents/kernel/devices.md), the host side `js/core/block.ts` (js.md, Disks).
 
 The template, `vendor/build/disk/kwdata.kwsparse.gz` (`kernel/build.sh
 datadisk`), is reproducible (fixed UUID, hash seed and timestamps) and is
@@ -16,10 +16,12 @@ template if missing).
 
 ## The overlay root
 
-- The base's `/init` (`guest/base/initramfs/init`, its header has the
+- The base's `/init` (`base/initramfs/init`, its header has the
   sequence) mounts the data disk (ext4 labelled `kwdata`, found by its
-  label, never by device name) at `/data` with `noatime,commit=1`,
-  `discard` if the device has it, and 1 s dirty expiry; then the distro
+  label, never by device name) at `/data` with
+  `noatime,commit=1,buffered_iomap`, `discard` if the device has it, and
+  1 s dirty expiry (a mount that fails is tried again without
+  `buffered_iomap`, with a `kw-data:` line on the console); then the distro
   image (label `kwroot`) read-only at `/kw/distro`, named by its
   `/usr/lib/kw-distro`. The root is the overlay
   `lowerdir=/kw/layer:/kw/distro` (the kw layer on top) with the upper
@@ -31,7 +33,7 @@ template if missing).
   the upper was last used with), `history` (image changes),
   `discard` (a pending discard), `discarded-TIME/` (set-aside changes),
   and on Debian `docker` (Docker's data root, which the docker shim puts
-  there; kernel/guest.md).
+  there; kernel/.agents/kernel/guest.md).
   Nothing else on `/data` is read (a disk written by an earlier guest, with
   `/data/overlay`, keeps it untouched and starts with no changes).
   `/run/kw-base` describes the boot (`name=`, `image=`,
@@ -41,13 +43,13 @@ template if missing).
   merged root is checked (its `/bin/sh` runs under `chroot`, its init,
   `/usr/local/sbin/kw-init` or else `/sbin/init`, is executable and does
   not run `/usr/bin/kwtty`: an inittab or kw-init changed before kwbox,
-  kernel/guest.md, Guest tools). If that fails, or the overlay does not mount, this boot
+  kernel/.agents/kernel/guest.md, Guest tools). If that fails, or the overlay does not mount, this boot
   runs the image on a tmpfs upper with `/data` mounted and the data upper
   untouched, and says `kw-overlay: SAFE MODE: <reason>`; the next boot
   checks again, so a repair in `/data/distros/NAME/upper` (from the safe
   boot) takes effect at once. There is no attempt counter, no boot watch
   and no sticky state. An image that cannot boot even on a tmpfs upper,
-  or none at all, gives the base shell (kernel/guest.md).
+  or none at all, gives the base shell (kernel/.agents/kernel/guest.md).
 - `kw.root=initramfs` (the name is kept; the page's `?root=initramfs`)
   boots the plain image on a tmpfs upper with `/data` mounted;
   `kw.root=base` the base shell.
@@ -75,7 +77,7 @@ template if missing).
   mounted it stops every process, then `/usr/lib/kw/data-stop` remounts
   `/` and `/data` read-only on a data upper (else unmounts `/data`), so
   ext4 is clean (`e2fsck -fn`). A swap file there (`kw.swapfile=`,
-  kernel/guest.md) is swapped off first; when it holds more than memory
+  kernel/.agents/kernel/guest.md) is swapped off first; when it holds more than memory
   has room for, it stays on, and `/data` stays busy: synced, its journal
   replayed at the next mount.
 - Tested by `test/distro.test.ts` on both distros: changes (in the user's
@@ -124,7 +126,7 @@ base root is remounted read-only before the switch.
 ## Numbers
 
 overlayfs adds 116 KiB (43 KiB gzip) to the kernel. Boot times are in
-kernel/guest.md (Distro images).
+kernel/.agents/kernel/guest.md (Distro images).
 
 ## Persistence in the browser
 
@@ -304,7 +306,17 @@ http); `?datastore=idb|opfs` overrides it for one load (`web/src/config.ts`).
   hides the new image's until the package manager upgrades (above).
 - Set-aside directories (`discarded-*`) are never deleted automatically.
 - There is no e2fsck in the base. After an unclean stop, the journal is
-  replayed on the next mount.
-- An export or import of the data disk is held in memory as a whole.
+  replayed on the next mount. Writes of about the last second are lost. A
+  file that was growing keeps a size whose data is on the disk only through
+  `buffered_iomap`: ext4's other write path journals the new size first,
+  and the file then ends in zeros. ext4 uses that other path, without a
+  word, for a disk with inline data, encryption or fs-verity turned on; the
+  template has none of them.
+- An import of the data disk is held in memory as a whole. An export is
+  not (`openExport()` of CowDisk and OpfsDisk, `js/core/disk-export.ts`):
+  the disk is read a piece at a time as the page compresses it, twice,
+  since the image starts with the list of its blocks, and is the disk as it
+  was at the start, so the blocks the guest overwrites meanwhile are kept
+  until they were read. The page holds the compressed file as a Blob.
 - Without a data disk the changes are in RAM (a tmpfs upper), so `apk
   add` must fit in it.

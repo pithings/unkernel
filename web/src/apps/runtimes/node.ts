@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Node.js: the REPL of the official aarch64 Node.js build. Nothing to
-// install: `node` is the kw layer's shim on every distro (guest/base,
+// install: `node` is the kw layer's shim on every distro (base,
 // /usr/lib/kw/shim), which fetches the newest LTS on first use (about 63 MB).
 import type { TerminalApp } from "../types.ts";
 

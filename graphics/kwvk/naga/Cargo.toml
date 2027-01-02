@@ -16,7 +16,7 @@ path = "src/lib.rs"
 [dependencies]
 # glsl-out only for naga::back::pipeline_constants (baking spec constants);
 # the GLSL writer itself is dead code that LTO drops.
-naga = { version = "=30.0.2", default-features = false, features = ["spv-in", "wgsl-out", "glsl-out"] }
+naga = { version = "=31.0.1", default-features = false, features = ["spv-in", "wgsl-out", "glsl-out"] }
 
 [features]
 # The native WGSL checker (examples/check.rs): naga's WGSL

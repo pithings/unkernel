@@ -9,9 +9,9 @@
 // one, a directory in ~/.local/share/kw-wine that wine.sh binds to /opt/wine.
 // WINE_TREE has the page make it (../picked.ts) out of GE-Proton's and DXVK's
 // own releases, of which it downloads the parts it needs (127 of 660 MiB)
-// through the release mirror, by wine/recipe.json (guest/wine/recipe.sh makes
+// through the release mirror, by wine/recipe.json (web/wine/recipe.sh makes
 // it and lists what is in the tree), and unpack our programs into it
-// (sdk.ts winePrograms: guest/wine/programs.sh builds them). A page built
+// (sdk.ts winePrograms: web/wine/programs.sh builds them). A page built
 // without those has the apps that need none of them (no
 // needs.winPrograms). About 430 MiB on the data disk.
 //

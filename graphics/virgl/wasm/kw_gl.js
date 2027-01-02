@@ -54,6 +54,7 @@
 //                     the WebGL implementation.
 
 addToLibrary({
+  $kwgl__deps: ['$GL'],
   $kwgl: {
     ELEMENT: 0x8893, COPY_READ: 0x8F36, COPY_WRITE: 0x8F37,
     maps: {}, // target -> the mapped range: { ptr, offset, length, access }
@@ -61,14 +62,18 @@ addToLibrary({
     ntwins: 0,
     stale: 0, // twins marked stale
     said: {},
+    // The current WebGL2 context. Emscripten's own shorthand for it, the
+    // variable GLctx, is internal to its libraries: the link warns about it.
+    gl: () => GL.currentContext.GLctx,
     once(what) {
       if (kwgl.said[what]) return;
       kwgl.said[what] = 1;
       err(`kw_gl: ${what}`);
     },
     ext(name) {
-      const cache = (GLctx.kwExt ??= {});
-      if (!(name in cache)) cache[name] = GLctx.getExtension(name);
+      const gl = kwgl.gl();
+      const cache = (gl.kwExt ??= {});
+      if (!(name in cache)) cache[name] = gl.getExtension(name);
       return cache[name];
     },
     binding(target) {
@@ -87,28 +92,28 @@ addToLibrary({
     // The buffer vrend has bound to TARGET (for ELEMENT_ARRAY_BUFFER: the
     // buffer whose twin is bound), or null.
     bound(target) {
-      const b = GLctx.getParameter(kwgl.binding(target));
+      const b = kwgl.gl().getParameter(kwgl.binding(target));
       return b && b.kwOrig ? GL.buffers[b.kwOrig] : b;
     },
     // What a data call on TARGET reaches: { buf, twin }, vrend's buffer and
     // its element twin if it has one.
     reach(target) {
       if (target === kwgl.ELEMENT) {
-        const t = GLctx.getParameter(0x8895);
+        const t = kwgl.gl().getParameter(0x8895);
         return t && t.kwOrig ? { buf: GL.buffers[t.kwOrig], twin: t } : { buf: t, twin: null };
       }
       const e = kwgl.ntwins && kwgl.binding(target);
-      const b = e ? GLctx.getParameter(e) : null;
+      const b = e ? kwgl.gl().getParameter(e) : null;
       return { buf: b, twin: b ? kwgl.twins[b.name] : null };
     },
     // Run FN with BUF bound to the copy target TARGET, then put that back.
     withCopy(target, buf, fn) {
-      const old = GLctx.getParameter(target);
-      GLctx.bindBuffer(target, buf);
+      const old = kwgl.gl().getParameter(target);
+      kwgl.gl().bindBuffer(target, buf);
       try {
         return fn();
       } finally {
-        GLctx.bindBuffer(target, old);
+        kwgl.gl().bindBuffer(target, old);
       }
     },
     setStale(twin, stale) {
@@ -119,18 +124,18 @@ addToLibrary({
     // Load TWIN from its buffer, by reading that back.
     reload(twin) {
       const bytes = kwgl.withCopy(kwgl.COPY_READ, GL.buffers[twin.kwOrig], () => {
-        const n = GLctx.getBufferParameter(kwgl.COPY_READ, 0x8764 /* BUFFER_SIZE */);
+        const n = kwgl.gl().getBufferParameter(kwgl.COPY_READ, 0x8764 /* BUFFER_SIZE */);
         const b = new Uint8Array(n);
-        if (n) GLctx.getBufferSubData(kwgl.COPY_READ, 0, b);
+        if (n) kwgl.gl().getBufferSubData(kwgl.COPY_READ, 0, b);
         return b;
       });
-      kwgl.withCopy(kwgl.COPY_WRITE, twin, () => GLctx.bufferData(kwgl.COPY_WRITE, bytes, 0x88E8 /* DYNAMIC_DRAW */));
+      kwgl.withCopy(kwgl.COPY_WRITE, twin, () => kwgl.gl().bufferData(kwgl.COPY_WRITE, bytes, 0x88E8 /* DYNAMIC_DRAW */));
       kwgl.setStale(twin, false);
     },
     // The element buffer now bound: reload it if the GPU changed its buffer.
     syncElements() {
       if (!kwgl.stale) return;
-      const twin = GLctx.getParameter(0x8895);
+      const twin = kwgl.gl().getParameter(0x8895);
       if (!twin || !twin.kwStale) return;
       kwgl.reload(twin);
     },
@@ -146,7 +151,7 @@ addToLibrary({
     // Run DRAW with the enabled array attributes moved BASEVERTEX elements
     // on (BASEINSTANCE for instanced ones), as a base-vertex draw reads them.
     shifted(basevertex, baseinstance, draw) {
-      const gl = GLctx;
+      const gl = kwgl.gl();
       const n = (kwgl.maxAttribs ??= gl.getParameter(0x8869 /* MAX_VERTEX_ATTRIBS */));
       const moved = [];
       const bound = gl.getParameter(0x8894 /* ARRAY_BUFFER_BINDING */);
@@ -178,7 +183,7 @@ addToLibrary({
       if (moved.length) gl.bindBuffer(0x8892 /* ARRAY_BUFFER */, bound);
     },
     point(a, offset) {
-      const gl = GLctx;
+      const gl = kwgl.gl();
       gl.bindBuffer(0x8892, a.buf);
       if (a.integer) gl.vertexAttribIPointer(a.i, a.size, a.type, a.stride, offset);
       else gl.vertexAttribPointer(a.i, a.size, a.type, a.norm, a.stride, offset);
@@ -190,7 +195,7 @@ addToLibrary({
         x.drawElementsInstancedBaseVertexBaseInstanceWEBGL(mode, count, type, indices, instances, basevertex, baseinstance);
         return;
       }
-      kwgl.shifted(basevertex, baseinstance, () => GLctx.drawElementsInstanced(mode, count, type, indices, instances));
+      kwgl.shifted(basevertex, baseinstance, () => kwgl.gl().drawElementsInstanced(mode, count, type, indices, instances));
     },
     // After the GPU wrote to BUF (a WebGLBuffer of vrend's): its twin is stale.
     written(buf) {
@@ -205,7 +210,7 @@ addToLibrary({
     if (name === 0x1F01) { // GL_RENDERER
       if (kwgl.renderer === undefined) {
         const info = kwgl.ext('WEBGL_debug_renderer_info');
-        const s = info && GLctx.getParameter(info.UNMASKED_RENDERER_WEBGL);
+        const s = info && kwgl.gl().getParameter(info.UNMASKED_RENDERER_WEBGL);
         kwgl.renderer = s ? stringToNewUTF8(String(s)) : 0;
       }
       if (kwgl.renderer) return kwgl.renderer;
@@ -218,12 +223,12 @@ addToLibrary({
     if (target !== kwgl.ELEMENT || !buffer) return _glBindBuffer(target, buffer);
     let twin = kwgl.twins[buffer];
     if (!twin) {
-      twin = kwgl.twins[buffer] = GLctx.createBuffer();
+      twin = kwgl.twins[buffer] = kwgl.gl().createBuffer();
       twin.kwOrig = buffer;
       kwgl.ntwins++;
       kwgl.setStale(twin, true); // loaded from the buffer at its first draw
     }
-    GLctx.bindBuffer(kwgl.ELEMENT, twin);
+    kwgl.gl().bindBuffer(kwgl.ELEMENT, twin);
   },
 
   // On vrend's buffer (through a copy target when it is named by its
@@ -262,7 +267,7 @@ addToLibrary({
     const src = kwgl.bound(readTarget), dst = kwgl.bound(writeTarget);
     // through the copy targets, which take any buffer
     kwgl.withCopy(kwgl.COPY_READ, src, () => kwgl.withCopy(kwgl.COPY_WRITE, dst, () =>
-      GLctx.copyBufferSubData(kwgl.COPY_READ, kwgl.COPY_WRITE, readOffset, writeOffset, size)));
+      kwgl.gl().copyBufferSubData(kwgl.COPY_READ, kwgl.COPY_WRITE, readOffset, writeOffset, size)));
     kwgl.written(dst);
   },
 
@@ -275,7 +280,7 @@ addToLibrary({
       kwgl.setStale(twin, false);
       delete kwgl.twins[id];
       kwgl.ntwins--;
-      GLctx.deleteBuffer(twin);
+      kwgl.gl().deleteBuffer(twin);
     }
     _glDeleteBuffers(n, buffers);
   },
@@ -291,8 +296,8 @@ addToLibrary({
   // transform feedback wrote to its buffers
   $kwglFeedbackWritten__deps: ['$kwgl'],
   $kwglFeedbackWritten: () => {
-    const n = (kwgl.maxFeedback ??= GLctx.getParameter(0x8C8B /* MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS */));
-    for (let i = 0; i < n; i++) kwgl.written(GLctx.getIndexedParameter(0x8C8F /* TRANSFORM_FEEDBACK_BUFFER_BINDING */, i));
+    const n = (kwgl.maxFeedback ??= kwgl.gl().getParameter(0x8C8B /* MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS */));
+    for (let i = 0; i < n; i++) kwgl.written(kwgl.gl().getIndexedParameter(0x8C8F /* TRANSFORM_FEEDBACK_BUFFER_BINDING */, i));
   },
   kw_glEndTransformFeedback__deps: ['$kwglFeedbackWritten', 'glEndTransformFeedback'],
   kw_glEndTransformFeedback: () => {
@@ -367,12 +372,12 @@ addToLibrary({
 
   // --- extensions ---
 
-  // glGetString(GL_EXTENSIONS) has only what emscripten knows. These the
-  // renderer uses too (epoxy.c asks); asking for one turns it on.
-  kw_gl_extension__deps: ['$UTF8ToString'],
+  // glGetString(GL_EXTENSIONS) has only what emscripten knows. This one the
+  // renderer uses too (epoxy.c asks); asking for it turns it on.
+  kw_gl_extension__deps: ['$kwgl', '$UTF8ToString'],
   kw_gl_extension: (ext) => {
     const e = UTF8ToString(ext).replace(/^GL_/, '');
-    return ['OES_draw_buffers_indexed', 'EXT_texture_mirror_clamp_to_edge'].includes(e) && GLctx.getExtension(e) ? 1 : 0;
+    return e === 'OES_draw_buffers_indexed' && kwgl.gl().getExtension(e) ? 1 : 0;
   },
 
   // --- indexed blend ---
@@ -414,19 +419,21 @@ addToLibrary({
   glDrawArraysInstancedBaseInstance: (mode, first, count, instances, baseinstance) => {
     const x = kwgl.ext('WEBGL_draw_instanced_base_vertex_base_instance');
     if (x) x.drawArraysInstancedBaseInstanceWEBGL(mode, first, count, instances, baseinstance);
-    else kwgl.shifted(0, baseinstance, () => GLctx.drawArraysInstanced(mode, first, count, instances));
+    else kwgl.shifted(0, baseinstance, () => kwgl.gl().drawArraysInstanced(mode, first, count, instances));
   },
 
   // --- framebuffers ---
 
   // a layer of a 3D texture (GL_OES_texture_3D, desktop GL 3.0)
+  glFramebufferTexture3DOES__deps: ['$kwgl'],
   glFramebufferTexture3DOES: (target, attachment, textarget, texture, level, zoffset) =>
-    GLctx.framebufferTextureLayer(target, attachment, GL.textures[texture], level, zoffset),
+    kwgl.gl().framebufferTextureLayer(target, attachment, GL.textures[texture], level, zoffset),
   glFramebufferTexture3D: 'glFramebufferTexture3DOES',
 
   // --- rasterizer ---
 
-  glPolygonMode: (face, mode) => GLctx.webglPolygonMode?.polygonModeWEBGL(face, mode),
+  glPolygonMode__deps: ['$kwgl'],
+  glPolygonMode: (face, mode) => kwgl.gl().webglPolygonMode?.polygonModeWEBGL(face, mode),
 
   // --- queries ---
 

@@ -1,0 +1,1270 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+//! A64 JIT, branch family (emit.zig; stream "branches and regions").
+//! Semantics: opexec.zig. Every kind is translated: side exits (bcond_x,
+//! cbz_x, tbz_x), conditional terminators (bcond, cbz, tbz), followed
+//! branches (b_f, bl_f), b, bl, goto, and the indirect ones (br, blr).
+//!
+//! How each kind leaves (the core's Emit, jitcore.zig):
+//!  - side exits: taken -> outside a region `e.exit(target, jc.code_side +
+//!    at.k)` + `e.brExit()` (`run` refunds the rest of the block); in a
+//!    region (`e.rg != null`) `e.regionSide(rg, target, at.k, at.b)`, which
+//!    refunds the rest of the member and continues at a member (through its
+//!    checked entry: poll, budget, decode and generation checks) or leaves;
+//!  - terminators set l_npc and the code (`e.exit(target, jc.code_done)`, or
+//!    a `select` between the target and b.end_pc for a conditional one, the
+//!    register for br/blr) and fall through to the block's end; in a region
+//!    the core then calls `memberTail`, which branches to the members the
+//!    terminator may reach (br/blr compare l_npc with every member's pc; a
+//!    target that is no member, misaligned or not,
+//!    leaves to `run`, which raises what the interpreter would);
+//!  - a terminator whose target is the block's start (`at.self_loop`; a
+//!    block compiled on its own, or such a block as a region's guest) is
+//!    `e.backEdge(at.b)`: poll (*irqp, and the code epoch where several CPUs
+//!    exist), budget, charge, loop (in a region: the member's own loop); a
+//!    conditional one only on the taken path, then it leaves to b.end_pc
+//!    (in a region: `memberTail`);
+//!  - mov_sp writes SP and goes on, or is handed back before it if SP
+//!    would be misaligned (tier.zig, SP alignment);
+//!  - b_f emits nothing, bl_f and bl set x30, blr sets x30 after reading
+//!    its target (BLR X30 jumps to the old x30).
+//! Conditions come from alu.zig's NZCV model, only through `alu.cond(e,
+//! mask)` (a64/jit.md, NZCV); every exit path syncs it first
+//! (`e.exit`, `e.backEdge`, `e.toMember` do; the select path calls
+//! `jit.sync` itself).
+//!
+//! The region hooks below (`selfLoop`, `targets`, `memberTail`, `indirect`)
+//! only describe where a block may continue.
+
+const std = @import("std");
+const ops = @import("../ops.zig");
+const kwemu = @import("../../emu/kwemu.zig");
+const jc = @import("../../emu/jitcore.zig");
+const jit = @import("emit.zig");
+const cm = @import("common.zig");
+const Op = ops.Op;
+const Use = jit.Use;
+const Emit = jit.Emit;
+const At = jit.At;
+const Block = kwemu.Block;
+const Region = jc.Region;
+const W = jc.W;
+const alu = @import("alu.zig");
+const tier = @import("../tier.zig");
+
+pub const kinds = [_]ops.H{
+    .bcond_x, .cbz_x, .tbz_x, .b_f, .bl_f, .bcond, .cbz, .tbz, .b, .bl, .br, .blr, .goto, .mov_sp,
+};
+
+/// This family's part of the module's emission state (`e.x.branch`).
+pub const Ext = struct {
+    /// Block-table index of the active tenured static TLSDESC resolver, or `maxInt(u32)`.
+    tls_idx: u32 = std.math.maxInt(u32),
+};
+
+/// Whether a block's ops `o` end in an AArch64 TLSDESC call (`blr xR` where
+/// `xR` was loaded from `[x0, #off]` and `x0` was formed as `x0 + #off` or
+/// `adr x0` + `ldr xR, [x0]`).
+fn isTlsdescCall(o: []const Op) bool {
+    if (o.len < 3) return false;
+    const last = o[o.len - 1];
+    if (last.h != .blr) return false;
+    const r = last.b;
+    if (r == 0 or r >= 31) return false;
+    const rbit = @as(u32, 1) << @intCast(r);
+    // Scan backwards at most 6 ops before `blr xR`.
+    var i: usize = o.len - 1;
+    const lo: usize = if (o.len > 7) o.len - 7 else 0;
+    var add_off: ?u64 = null;
+    var ldr_off: ?u64 = null;
+    var x0_dead = false;
+    while (i > lo) {
+        i -= 1;
+        const op = o[i];
+        // Small model: `ldr xR, [x0, #off]; ...; add x0, x0, #off; ...; blr xR`
+        if (add_off == null and !x0_dead and op.h == .add_i and op.a == 0 and op.b == 0 and op.d == 0) {
+            add_off = op.imm;
+            continue;
+        }
+        if (ldr_off == null and op.h == .ldr64_i and op.a == r and op.b == 0 and op.d == 0 and op.g == 0) {
+            if (add_off) |off| {
+                if (op.imm == off) return true;
+                return false;
+            }
+            if (!x0_dead and op.imm == 0) {
+                ldr_off = 0;
+                continue;
+            }
+            return false;
+        }
+        // Tiny/pre-added model: `movi x0, ...` or `add x0, x0, ...` feeding `ldr xR, [x0]`
+        if (ldr_off != null and !x0_dead and ((op.h == .movi and op.a == 0) or (op.h == .add_i and op.a == 0 and op.d == 0))) {
+            return true;
+        }
+        const u = jit.usage(op);
+        if (u.write & rbit != 0) return false;
+        if (u.write & 1 != 0) x0_dead = true;
+    }
+    return false;
+}
+
+/// If the CPU has a valid decoded static TLSDESC block still in the nursery and
+/// any block in `rg` has a TLSDESC call site, tenure the resolver block so the
+/// module can guard it by its permanent tenured op number.
+pub fn prepareRegion(cpu: *kwemu.Cpu, rg: *const Region) void {
+    const idx = cpu.priv.a64.tlsdesc_idx;
+    const blks = cpu.blocks();
+    if (idx >= blks.len) return;
+    const tb = &blks[idx];
+    if (tb.op == kwemu.op_gone or tb.op >= cpu.priv.nursery) return;
+    if (tb.tgen == 0 or tb.tgen != cpu.execGenOf(tb.pc)) return;
+    if (!tier.isStaticTlsdesc(jit.ops(cpu, tb))) return;
+    for (0..rg.n) |m| {
+        if (isTlsdescCall(jit.ops(cpu, rg.block(m)))) {
+            cpu.tenure(tb, jit.slots(tb));
+            return;
+        }
+    }
+}
+
+pub fn beginModule(e: *Emit, cpu: *kwemu.Cpu, b: *const Block, rg: ?*const Region) void {
+    _ = .{ b, rg };
+    e.x.branch = .{};
+    const idx = cpu.priv.a64.tlsdesc_idx;
+    const blks = cpu.blocks();
+    if (idx >= blks.len) return;
+    const tb = &blks[idx];
+    if (tb.op == kwemu.op_gone or tb.op < cpu.priv.nursery) return;
+    if (tb.tgen == 0 or tb.tgen != cpu.execGenOf(tb.pc)) return;
+    if (!tier.isStaticTlsdesc(jit.ops(cpu, tb))) return;
+    e.x.branch.tls_idx = idx;
+}
+
+pub fn supported(o: Op) bool {
+    return switch (o.h) {
+        .bcond_x, .cbz_x, .tbz_x, .b_f, .bl_f, .bcond, .cbz, .tbz, .b, .bl, .br, .blr, .goto, .mov_sp => true,
+        else => false,
+    };
+}
+
+pub fn usage(o: Op) Use {
+    return switch (o.h) {
+        .bcond_x, .bcond => .{ .flags_read = true },
+        .cbz_x, .tbz_x, .cbz, .tbz => cm.rd(o.a),
+        .b_f, .b, .goto => .{},
+        .bl_f, .bl => cm.wr(30),
+        .br => cm.rd(o.b),
+        .blr => cm.rd(o.b).with(cm.wr(30)),
+        .mov_sp => cm.rd(o.b).with(cm.wr(ops.sp)),
+        else => unreachable,
+    };
+}
+
+/// x30 of a followed BL: (imm & ~0xfff) + d:e (tier.zig, decode).
+fn link(o: Op) u64 {
+    return (o.imm & ~@as(u64, 0xfff)) +% (@as(u64, o.d) | (@as(u64, o.e) << 8));
+}
+
+/// B.cond's condition mask (ops.condMask), in d:e.
+fn mask(o: Op) u16 {
+    return @as(u16, o.d) | (@as(u16, o.e) << 8);
+}
+
+/// Push an i32, nonzero when conditional branch o (either form) is taken
+/// (opexec.zig: B.cond, CBZ/CBNZ, TBZ/TBNZ).
+fn taken(e: *Emit, o: Op) void {
+    switch (o.h) {
+        .bcond, .bcond_x => {
+            // AL and NV (all 16 bits): taken whatever the flags.
+            if (mask(o) == 0xffff) e.k32(1) else alu.cond(e, mask(o));
+        },
+        .cbz, .cbz_x => {
+            // taken = (a & (~0 >> e)) == 0, inverted by d (CBNZ); e = 32: W
+            cm.get(e, o.a);
+            if (o.e == 32) {
+                e.op(W.i32_wrap);
+                e.op(W.i32_eqz);
+            } else e.op(W.i64_eqz);
+            if (o.d != 0) e.op(W.i32_eqz);
+        },
+        .tbz, .tbz_x => {
+            // taken = bit d of a == e (TBZ: 0, TBNZ: 1)
+            cm.get(e, o.a);
+            e.k64(@as(u64, 1) << @intCast(o.d & 63));
+            e.op(W.i64_and);
+            e.op(W.i64_eqz);
+            if (o.e != 0) e.op(W.i32_eqz);
+        },
+        else => unreachable,
+    }
+}
+
+pub fn emit(e: *Emit, o: Op, at: At) void {
+    switch (o.h) {
+        .bcond_x, .cbz_x, .tbz_x => {
+            taken(e, o);
+            e.open(W.@"if", W.void_t);
+            if (e.rg) |rg| e.regionSide(rg, o.imm, at.k, at.b) else {
+                e.exit(o.imm, jc.code_side + at.k);
+                e.brExit();
+            }
+            e.close();
+        },
+        .bcond, .cbz, .tbz => {
+            if (at.self_loop) {
+                taken(e, o);
+                e.open(W.@"if", W.void_t);
+                e.backEdge(at.b);
+                e.close();
+                if (e.rg) |rg| {
+                    if (rg.memberAt(at.b.end_pc)) |t| {
+                        e.toMember(rg, t);
+                    } else {
+                        e.exit(at.b.end_pc, jc.code_done);
+                    }
+                } else {
+                    e.exit(at.b.end_pc, jc.code_done);
+                }
+            } else if (e.rg) |rg| {
+                const t_taken = rg.memberAt(o.imm);
+                const t_fall = rg.memberAt(at.b.end_pc);
+                if (t_taken == null and t_fall == null) {
+                    jit.sync(e);
+                    e.k64(o.imm);
+                    e.k64(at.b.end_pc);
+                    taken(e, o);
+                    e.op(W.select);
+                    e.set(cm.l_npc);
+                    e.k64(jc.code_done);
+                    e.set(cm.l_code);
+                } else if (t_taken != null and t_fall != null) {
+                    // Put the immediately-next member (cur + 1) on the fall-through
+                    // arm so V8 lowers its forward `br` to a zero-instruction fall-through.
+                    const pos_cur: usize = if (e.v2) rg.pos[rg.cur] else rg.cur;
+                    const pos_tk: usize = if (e.v2) rg.pos[t_taken.?] else t_taken.?;
+                    const same_cl_tk = !e.v2 or rg.cl[t_taken.?] == rg.cl[rg.cur];
+                    if (same_cl_tk and pos_tk == pos_cur + 1) {
+                        taken(e, o);
+                        e.op(W.i32_eqz);
+                        e.open(W.@"if", W.void_t);
+                        e.toMember(rg, t_fall.?);
+                        e.close();
+                        e.toMember(rg, t_taken.?);
+                    } else {
+                        taken(e, o);
+                        e.open(W.@"if", W.void_t);
+                        e.toMember(rg, t_taken.?);
+                        e.close();
+                        e.toMember(rg, t_fall.?);
+                    }
+                } else if (t_taken) |t| {
+                    taken(e, o);
+                    e.open(W.@"if", W.void_t);
+                    e.toMember(rg, t);
+                    e.close();
+                    e.exit(at.b.end_pc, jc.code_done);
+                } else {
+                    taken(e, o);
+                    e.op(W.i32_eqz);
+                    e.open(W.@"if", W.void_t);
+                    e.toMember(rg, t_fall.?);
+                    e.close();
+                    e.exit(o.imm, jc.code_done);
+                }
+            } else {
+                jit.sync(e);
+                e.k64(o.imm);
+                e.k64(at.b.end_pc);
+                taken(e, o);
+                e.op(W.select);
+                e.set(cm.l_npc);
+                e.k64(jc.code_done);
+                e.set(cm.l_code);
+            }
+        },
+        .b_f => {},
+        .bl_f => {
+            e.k64(link(o));
+            cm.set(e, 30);
+        },
+        .b, .bl, .goto => {
+            if (o.h == .bl) {
+                e.k64(at.b.end_pc);
+                cm.set(e, 30);
+            }
+            if (o.h == .goto and o.a != 0) {
+                // The instruction before it may have left SP misaligned:
+                // no compiled code runs then (tier.zig, SP alignment).
+                std.debug.assert(at.k < jc.code_done); // (`decode`)
+                const u = e.use.?.*;
+                if ((u.read | u.write) >> ops.sp & 1 != 0) cm.get(e, ops.sp) else {
+                    e.get(jc.l_x);
+                    e.addr();
+                    e.mem(W.i64_load, 3, cm.off(ops.sp));
+                }
+                e.op(W.i32_wrap);
+                e.k32(15);
+                e.op(W.i32_and);
+                e.open(W.@"if", W.void_t);
+                e.handBack(at.k, at.pc);
+                e.close();
+            }
+            if (at.self_loop) {
+                e.backEdge(at.b);
+            } else if (e.rg) |rg| {
+                if (rg.memberAt(o.imm)) |t| e.toMember(rg, t) else e.exit(o.imm, jc.code_done);
+            } else {
+                e.exit(o.imm, jc.code_done);
+            }
+        },
+        .mov_sp => {
+            // SP = (b + imm) & (~0 >> d); one that misaligns SP is handed
+            // back before it writes: no compiled code runs then.
+            cm.get(e, o.b);
+            if (o.imm != 0) {
+                e.k64(o.imm);
+                e.op(W.i64_add);
+            }
+            if (o.d != 0) {
+                e.k64(~@as(u64, 0) >> @intCast(o.d));
+                e.op(W.i64_and);
+            }
+            e.tee(cm.l_t);
+            e.k64(15);
+            e.op(W.i64_and);
+            e.k64(0);
+            e.op(W.i64_ne);
+            e.hintUnlikely();
+            e.open(W.@"if", W.void_t);
+            e.handBack(at.k, at.pc);
+            e.close();
+            e.get(cm.l_t);
+            cm.set(e, ops.sp);
+        },
+        .br, .blr => {
+            jit.sync(e);
+            alu.exactNow(e);
+            // The target first: BLR X30 jumps to the old x30.
+            cm.get(e, o.b);
+            // c.untag: the target and its bit 55 copied over the top byte.
+            e.tee(cm.l_npc);
+            e.k64(8);
+            e.op(W.i64_shl);
+            e.k64(8);
+            e.op(W.i64_shr_s);
+            e.get(cm.l_npc);
+            e.op(W.i64_and);
+            e.set(cm.l_npc);
+            if (o.h == .blr) {
+                e.k64(at.b.end_pc);
+                cm.set(e, 30);
+                // Inline static TLSDESC (`ldr x0, [x0, #8]; ret`) on matching sites:
+                // avoids cross-page indirect hops and resolver region growth.
+                if (e.x.branch.tls_idx != std.math.maxInt(u32) and isTlsdescCall(e.x.member) and
+                    (e.use.?.read & 1) != 0 and (e.use.?.write & 1) != 0)
+                {
+                    const idx = e.x.branch.tls_idx;
+                    const tb = &e.cpu().blocks()[idx];
+                    const tls_pc = tb.pc;
+                    const tls_op = tb.op;
+                    const tls_ninsn: u8 = @intCast(tb.ninsn);
+                    e.get(cm.l_npc);
+                    e.k64(tls_pc);
+                    e.op(W.i64_eq);
+                    e.open(W.@"if", W.void_t);
+                    // l_g bits 0..15 belong to region members and 16..19 to mem.zig's rg_hoist.
+                    const g_bit: u64 = @as(u64, 1) << (jc.max_members + cm.n_hoist);
+                    e.checkExternalBlock(idx, tls_pc, tls_op, tls_ninsn, g_bit);
+                    // Data-TLB read check for [x0 + 8] before mutating x0 or charging jl.
+                    cm.get(e, 0);
+                    e.k64(8);
+                    e.op(W.i64_add);
+                    e.set(cm.l_va);
+                    e.tlbProbe(jc.tlb_r_off, 8);
+                    e.hintUnlikely();
+                    e.open(W.@"if", W.void_t);
+                    e.exit(tls_pc, jc.code_done_stop);
+                    e.brExit();
+                    e.close();
+                    e.tlbHost(jc.tlb_r_off);
+                    e.mem(W.i64_load, 3, 0);
+                    cm.set(e, 0);
+                    e.get(jc.l_jl);
+                    e.k64(tls_ninsn);
+                    e.op(W.i64_sub);
+                    e.set(jc.l_jl);
+                    if (e.rg) |rg| {
+                        if (rg.memberAt(at.b.end_pc)) |ret_m| {
+                            e.toMember(rg, ret_m);
+                        } else {
+                            e.exit(at.b.end_pc, jc.code_done);
+                            e.brExit();
+                        }
+                    } else {
+                        e.exit(at.b.end_pc, jc.code_done);
+                        e.brExit();
+                    }
+                    e.close();
+                }
+            }
+            e.k64(jc.code_done);
+            e.set(cm.l_code);
+        },
+        else => unreachable,
+    }
+}
+
+pub fn beginMember(e: *Emit, o: []const Op) void {
+    _ = .{ e, o };
+}
+
+pub fn sync(e: *Emit) void {
+    _ = e;
+}
+
+// ---- region hooks (jitcore.zig, `Jit`) --------------------------------------------
+
+/// b's terminator `last` branches to b's own start (the block keeps a module
+/// of its own and becomes a wasm loop when compiled whole).
+pub fn selfLoop(last: Op, b: *const Block) bool {
+    return switch (last.h) {
+        .bcond, .cbz, .tbz, .b, .bl, .goto => last.imm == b.pc,
+        else => false,
+    };
+}
+
+/// Where op o of block b may continue that could join b's region: branch
+/// targets, the fall-through of a conditional terminator, call return sites.
+pub fn targets(o: Op, b: *const Block) [2]?u64 {
+    return switch (o.h) {
+        .bcond_x, .cbz_x, .tbz_x, .b, .goto => .{ o.imm, null },
+        .bcond, .cbz, .tbz, .bl => .{ o.imm, b.end_pc },
+        .bl_f => .{ link(o), null },
+        .blr => .{ b.end_pc, null },
+        else => .{ null, null },
+    };
+}
+
+/// Where op o of member b continues, for grouping a v2 region's members into
+/// functions (jitcore.zig, `emitRegionV2`): branch targets, side exits, the
+/// fall-through of a conditional terminator, a call's return site (where
+/// the code goes on after the call), and every member after an indirect
+/// jump (an interpreter's dispatch). Not a call's target and not a return
+/// (BR X30): those are calls and returns between functions, not loops.
+pub const Edges = struct { t: [2]?u64 = .{ null, null }, all: bool = false };
+pub fn clusterEdges(o: Op, b: *const Block) Edges {
+    return switch (o.h) {
+        .bcond_x, .cbz_x, .tbz_x, .b, .goto => .{ .t = .{ o.imm, null } },
+        .bcond, .cbz, .tbz => .{ .t = .{ o.imm, b.end_pc } },
+        .bl => .{ .t = .{ b.end_pc, o.imm } },
+        .blr => .{ .t = .{ b.end_pc, null } },
+        .br => .{ .all = true },
+        else => .{},
+    };
+}
+
+/// Whether block `tb` starts immediately after a BL or BLR (a plausible RET
+/// return site). Page-start blocks (offset 0) return true conservatively.
+fn isCallReturnSite(tb: *const Block) bool {
+    if (tb.pc & 0xfff == 0) return true;
+    const prev = kwemu.Cpu.hostRead(u32, tb.host - 4);
+    return (prev & 0xfc00_0000 == 0x9400_0000) or (prev & 0xffff_fc1f == 0xd63f_0000);
+}
+
+/// After member b's terminator `last`: handle indirect jumps (comparing l_npc
+/// with every member; RET only compares with call return sites) and report
+/// whether `branch.emit` already left on every path (so `emitMember` can omit
+/// the trailing `region_out` + `brExit`).
+pub fn memberTail(e: *Emit, rg: *Region, b: *const Block, last: Op) bool {
+    switch (last.h) {
+        .b, .bl, .goto => return last.imm == b.pc or rg.memberAt(last.imm) != null,
+        .bcond, .cbz, .tbz => {
+            if (last.imm == b.pc) return rg.memberAt(b.end_pc) != null;
+            return rg.memberAt(last.imm) != null and rg.memberAt(b.end_pc) != null;
+        },
+        .br => {
+            if (last.d != 0) {
+                for (0..rg.n) |t| if (isCallReturnSite(rg.block(t))) e.targetIf(rg, t);
+            } else {
+                for (0..rg.n) |t| e.targetIf(rg, t);
+            }
+            return false;
+        },
+        .blr => {
+            for (0..rg.n) |t| e.targetIf(rg, t);
+            return false;
+        },
+        else => return false,
+    }
+}
+
+/// Statistics: an indirect-jump terminator.
+pub fn indirect(last: Op) bool {
+    return last.h == .br or last.h == .blr;
+}
+
+// ---- tests (kindtest.zig) -----------------------------------------------------------
+
+const kt = @import("kindtest.zig");
+
+/// B or BL (`bl`) from pc to a random word of the second code page (all SVC):
+/// a terminator.
+fn far(r: std.Random, pc: u64, bl: bool) u32 {
+    const t = kt.code_va + 4096 + 4 * r.uintLessThan(u64, 1024);
+    const off: u32 = @truncate((t -% pc) >> 2);
+    return (if (bl) @as(u32, 0x9400_0000) else 0x1400_0000) | (off & 0x3ff_ffff);
+}
+/// B or BL a few words forward in the same page: followed (b_f, bl_f).
+fn near(r: std.Random, bl: bool) u32 {
+    return (if (bl) @as(u32, 0x9400_0000) else 0x1400_0000) | (1 + r.uintLessThan(u32, 3));
+}
+
+test "a64 jit branch: b_f" {
+    try kt.kind(.b_f, struct {
+        fn g(r: std.Random, out: []u32, pc: u64) usize {
+            _ = pc;
+            out[0] = if (r.boolean()) near(r, false) else kt.movi(r);
+            return 1;
+        }
+    }.g, .{});
+}
+test "a64 jit branch: bl_f" {
+    try kt.kind(.bl_f, struct {
+        fn g(r: std.Random, out: []u32, pc: u64) usize {
+            _ = pc;
+            out[0] = if (r.boolean()) near(r, true) else kt.movi(r);
+            return 1;
+        }
+    }.g, .{});
+}
+test "a64 jit branch: b" {
+    try kt.kind(.b, struct {
+        fn g(r: std.Random, out: []u32, pc: u64) usize {
+            out[0] = if (r.uintLessThan(u32, 8) == 0) far(r, pc, false) else kt.movi(r);
+            return 1;
+        }
+    }.g, .{});
+}
+test "a64 jit branch: bl" {
+    try kt.kind(.bl, struct {
+        fn g(r: std.Random, out: []u32, pc: u64) usize {
+            out[0] = if (r.uintLessThan(u32, 8) == 0) far(r, pc, true) else kt.movi(r);
+            return 1;
+        }
+    }.g, .{});
+}
+test "a64 jit branch: goto (blocks cut at max_block instructions)" {
+    try kt.kind(.goto, struct {
+        fn g(r: std.Random, out: []u32, pc: u64) usize {
+            _ = pc;
+            out[0] = kt.movi(r);
+            return 1;
+        }
+    }.g, .{ .words = 150 });
+}
+test "a64 jit branch: mov_sp" {
+    try kt.kind(.mov_sp, struct {
+        fn g(r: std.Random, out: []u32, pc: u64) usize {
+            _ = pc;
+            // ADD/SUB (immediate) into SP, from SP or a base off by 0..15
+            const n: u32 = switch (r.uintLessThan(u32, 4)) {
+                0 => 31,
+                1 => kt.anyReg(r),
+                else => 20 + r.uintLessThan(u32, 3),
+            };
+            const imm: u32 = if (r.uintLessThan(u32, 3) != 0) 16 * r.uintLessThan(u32, 8) else r.uintLessThan(u32, 4096);
+            out[0] = 0x1100_001f | (if (r.uintLessThan(u32, 8) != 0) @as(u32, 1) << 31 else 0) | (r.uintLessThan(u32, 2) << 30) |
+                (@as(u32, @intFromBool(r.uintLessThan(u32, 8) == 0)) << 22) | (imm << 10) | (n << 5);
+            out[1] = 0xf940_03e0 | (r.uintLessThan(u32, 4) << 10) | kt.dst(r); // ldr xd, [sp, #..]
+            out[2] = 0xf100_001f | (r.uintLessThan(u32, 16) << 10) | (kt.anyReg(r) << 5); // cmp: flags live across a hand-back
+            return 3;
+        }
+    }.g, .{ .words = 36 });
+}
+
+// ---- encodings (tests) ----------------------------------------------------------------
+
+fn off19(pc: u64, t: u64) u32 {
+    return @as(u32, @truncate((t -% pc) >> 2)) & 0x7ffff;
+}
+fn encBcond(cond: u32, pc: u64, t: u64) u32 {
+    return 0x5400_0000 | (off19(pc, t) << 5) | cond;
+}
+fn encCbz(sf: bool, nz: bool, rt: u32, pc: u64, t: u64) u32 {
+    return (@as(u32, @intFromBool(sf)) << 31) | 0x3400_0000 | (@as(u32, @intFromBool(nz)) << 24) | (off19(pc, t) << 5) | rt;
+}
+fn encTbz(bit: u32, nz: bool, rt: u32, pc: u64, t: u64) u32 {
+    const off14 = @as(u32, @truncate((t -% pc) >> 2)) & 0x3fff;
+    return ((bit >> 5) << 31) | 0x3600_0000 | (@as(u32, @intFromBool(nz)) << 24) | ((bit & 31) << 19) | (off14 << 5) | rt;
+}
+fn encAdr(rd: u32, pc: u64, t: u64) u32 {
+    const d: u32 = @truncate(t -% pc);
+    return 0x1000_0000 | ((d & 3) << 29) | (((d >> 2) & 0x7ffff) << 5) | rd;
+}
+fn encB(pc: u64, t: u64) u32 {
+    return 0x1400_0000 | (@as(u32, @truncate((t -% pc) >> 2)) & 0x3ff_ffff);
+}
+fn encBl(pc: u64, t: u64) u32 {
+    return 0x9400_0000 | (@as(u32, @truncate((t -% pc) >> 2)) & 0x3ff_ffff);
+}
+fn encBr(rn: u32) u32 {
+    return 0xd61f_0000 | (rn << 5);
+}
+fn encBlr(rn: u32) u32 {
+    return 0xd63f_0000 | (rn << 5);
+}
+fn encRet(rn: u32) u32 {
+    return 0xd65f_0000 | (rn << 5);
+}
+fn movz(rd: u32, imm: u32) u32 {
+    return 0xd280_0000 | ((imm & 0xffff) << 5) | rd;
+}
+const svc = @import("../machine.zig").svc0;
+
+// ---- per-kind tests -----------------------------------------------------------------
+
+/// ADDS/SUBS (immediate), CMP/CMN among them: changes NZCV inside a program
+/// (handed back while alu.zig does not translate it).
+fn flagsWord(r: std.Random) u32 {
+    const rd: u32 = if (r.boolean()) 31 else kt.dst(r);
+    return 0x3100_0000 | kt.sf(r) | (r.uintLessThan(u32, 2) << 30) | (r.uintLessThan(u32, 4096) << 10) | (kt.anyReg(r) << 5) | rd;
+}
+/// Mostly movi; nop, a flag-setting op, a followed BL now and then.
+fn filler(r: std.Random) u32 {
+    return switch (r.uintLessThan(u32, 16)) {
+        0 => flagsWord(r),
+        1 => kt.nop(r),
+        2 => near(r, true),
+        else => kt.movi(r),
+    };
+}
+/// Target of a conditional branch at pc: the program start (a loop: the
+/// first block's terminator), a few words ahead or back, the second code
+/// page (all SVC). Side exits and terminators both occur.
+fn condTarget(r: std.Random, pc: u64) u64 {
+    return switch (r.uintLessThan(u32, 8)) {
+        0, 1 => kt.code_va,
+        2, 3, 4 => pc +% 4 * (1 + r.uintLessThan(u64, 8)),
+        5 => if (pc >= kt.code_va + 16) pc - 4 * (1 + r.uintLessThan(u64, 4)) else pc + 8,
+        else => kt.code_va + 4096 + 4 * r.uintLessThan(u64, 1024),
+    };
+}
+/// One conditional branch of family f (0 B.cond, 1 CBZ/CBNZ, 2 TBZ/TBNZ)
+/// in four words, else filler.
+fn CondGen(comptime f: u2) kt.Gen {
+    return struct {
+        fn g(r: std.Random, out: []u32, pc: u64) usize {
+            if (r.uintLessThan(u32, 4) != 0) {
+                out[0] = filler(r);
+                return 1;
+            }
+            const t = condTarget(r, pc);
+            out[0] = switch (f) {
+                0 => encBcond(r.uintLessThan(u32, 16), pc, t),
+                1 => encCbz(r.boolean(), r.boolean(), kt.anyReg(r), pc, t),
+                else => encTbz(r.uintLessThan(u32, 64), r.boolean(), kt.anyReg(r), pc, t),
+            };
+            return 1;
+        }
+    }.g;
+}
+
+test "a64 jit branch: bcond_x" {
+    try kt.kind(.bcond_x, CondGen(0), .{ .budget = 20_000 });
+}
+test "a64 jit branch: bcond" {
+    try kt.kind(.bcond, CondGen(0), .{ .budget = 20_000 });
+}
+test "a64 jit branch: cbz_x" {
+    try kt.kind(.cbz_x, CondGen(1), .{ .budget = 20_000 });
+}
+test "a64 jit branch: cbz" {
+    try kt.kind(.cbz, CondGen(1), .{ .budget = 20_000 });
+}
+test "a64 jit branch: tbz_x" {
+    try kt.kind(.tbz_x, CondGen(2), .{ .budget = 20_000 });
+}
+test "a64 jit branch: tbz" {
+    try kt.kind(.tbz, CondGen(2), .{ .budget = 20_000 });
+}
+
+/// Target of an indirect branch whose ADR is at pc: the program start, any
+/// word of the program, ahead, the second page, a misaligned address.
+fn indTarget(r: std.Random, pc: u64) u64 {
+    return switch (r.uintLessThan(u32, 8)) {
+        0 => kt.code_va,
+        1, 2 => kt.code_va + 4 * r.uintLessThan(u64, 24),
+        3, 4 => pc + 8 + 4 * r.uintLessThan(u64, 8),
+        5 => kt.code_va + 4096 + 4 * r.uintLessThan(u64, 1024),
+        6 => pc + 9 + r.uintLessThan(u64, 3), // misaligned
+        else => if (pc >= kt.code_va + 16) pc - 4 * (1 + r.uintLessThan(u64, 4)) else pc + 8,
+    };
+}
+/// `orr xN, xN, #M` with M one of bit 60 (OCaml 5's mark of a scanned
+/// return address), the whole top byte, or bit 55, which keeps the top
+/// byte and faults.
+fn encTag(r: std.Random, rn: u32) u32 {
+    const masks = [_]u32{ 0xb244_0000, 0xb248_1c00, 0xb249_0000 };
+    return masks[r.uintLessThan(usize, masks.len)] | (rn << 5) | rn;
+}
+/// `adr xN, T; [orr xN, xN, #tag;] br/blr xN` (x16, or x30: BLR X30 jumps to the old x30), RET
+/// (x30 random or a link), BR to an unmapped page (x23) or to XZR, else
+/// filler (which has followed BLs, so RET also returns to links).
+fn genIndirect(r: std.Random, out: []u32, pc: u64) usize {
+    switch (r.uintLessThan(u32, 16)) {
+        0...3 => {
+            const rn: u32 = if (r.boolean()) 16 else 30;
+            out[0] = encAdr(rn, pc, indTarget(r, pc));
+            var n: usize = 1;
+            if (r.boolean()) {
+                out[n] = encTag(r, rn);
+                n += 1;
+            }
+            out[n] = if (r.boolean()) encBr(rn) else encBlr(rn);
+            return n + 1;
+        },
+        4 => out[0] = encRet(30),
+        5 => out[0] = if (r.boolean()) encBr(23) else encBlr(31),
+        else => out[0] = filler(r),
+    }
+    return 1;
+}
+
+test "a64 jit branch: br" {
+    try kt.kind(.br, genIndirect, .{ .budget = 20_000 });
+}
+test "a64 jit branch: blr" {
+    try kt.kind(.blr, genIndirect, .{ .budget = 20_000 });
+}
+
+// ---- exhaustive conditions, loops, budgets, interrupts, the code epoch ---------------
+
+const mach = @import("../machine.zig");
+const Machine = mach.Machine;
+const Regs = mach.Regs;
+const jt = @import("tests.zig");
+const tt = std.testing;
+const R: u64 = 2;
+const Wr: u64 = 4;
+const X: u64 = 8;
+
+/// Two machines, one running kw_run (the JIT with an eager host in the
+/// wasm64 unit tests), one the reference loop; code pages at 0x10000 and
+/// 0x20000 (unused words SVC), a data page at 0x40000.
+const Pair = struct {
+    m: [2]Machine,
+
+    fn init() !Pair {
+        var p: Pair = .{ .m = .{ try Machine.init(tt.allocator), try Machine.init(tt.allocator) } };
+        for (&p.m) |*m| {
+            m.map(0x10000, m.frame(), R | X);
+            m.map(0x20000, m.frame(), R | X);
+            m.mapData(0x40000, 1);
+            // Regions grow along the first exit towards another page.
+            if (jc.enabled) m.cpu.priv.jit.grow_threshold = 1;
+        }
+        return p;
+    }
+    fn deinit(p: *Pair) void {
+        for (&p.m) |*m| m.deinit();
+    }
+    /// New code at 0x10000 and 0x20000 (the rest SVC); drops what was
+    /// decoded and compiled.
+    fn load(p: *Pair, page0: []const u32, page1: []const u32) void {
+        for (&p.m) |*m| {
+            for ([_]u64{ 0x10000, 0x20000 }, [_][]const u32{ page0, page1 }) |va, w| {
+                const words: []align(1) u32 = std.mem.bytesAsSlice(u32, m.at(va)[0..4096]);
+                @memset(words, svc);
+                @memcpy(words[0..w.len], w);
+            }
+            m.cpu.resetCache();
+            m.cpu.flushAll();
+        }
+    }
+    /// Run both from `regs`; event, icount, registers, event details and
+    /// memory must match. Returns the event.
+    fn go(p: *Pair, regs: Regs, budget: u64) !u32 {
+        for (&p.m) |*m| {
+            m.regs = regs;
+            m.cpu.icount = 0;
+        }
+        const T = &p.m[0];
+        const Rf = &p.m[1];
+        const et = T.run(budget);
+        const er = Rf.runRef(budget);
+        var bad = et != er or T.cpu.icount != Rf.cpu.icount or !std.mem.eql(u8, std.mem.asBytes(&T.regs), std.mem.asBytes(&Rf.regs));
+        if (et != mach.EV_BUDGET and !std.mem.eql(u8, std.mem.asBytes(&T.cpu.ev), std.mem.asBytes(&Rf.cpu.ev))) bad = true;
+        if (!std.mem.eql(u8, T.mem[0..@intCast(T.next)], Rf.mem[0..@intCast(Rf.next)])) bad = true;
+        if (bad) {
+            std.debug.print("budget {d}: kw_run event {d} icount {d} pc 0x{x}, reference {d} icount {d} pc 0x{x}\n", .{ budget, et, T.cpu.icount, T.regs.pc, er, Rf.cpu.icount, Rf.regs.pc });
+            for (0..31) |k| if (T.regs.x[k] != Rf.regs.x[k]) std.debug.print("  x{d}: 0x{x} vs 0x{x}\n", .{ k, T.regs.x[k], Rf.regs.x[k] });
+            if (T.regs.nzcv != Rf.regs.nzcv) std.debug.print("  nzcv: 0x{x} vs 0x{x}\n", .{ T.regs.nzcv, Rf.regs.nzcv });
+            return error.TestUnexpectedResult;
+        }
+        return et;
+    }
+};
+
+/// Whether some module of m's CPU holds a region of several members.
+fn regionFormed(m: *Machine) bool {
+    if (!jc.enabled) return false;
+    for (jc.pool(m.cpu)) |e| {
+        if (e.owner != 0 and e.members[1] != 0) return true;
+    }
+    return false;
+}
+
+/// A conditional branch for `forms`: B.cond `cond`, CB(N)Z `sf` `rt`, or
+/// TB(N)Z bit `bit` of `rt`.
+const CondB = struct {
+    h: enum { bcond, cbz, tbz },
+    cond: u32 = 0,
+    sf: bool = true,
+    nz: bool = false,
+    rt: u32 = 5,
+    bit: u32 = 0,
+
+    fn at(c: CondB, pc: u64, t: u64) u32 {
+        return switch (c.h) {
+            .bcond => encBcond(c.cond, pc, t),
+            .cbz => encCbz(c.sf, c.nz, c.rt, pc, t),
+            .tbz => encTbz(c.bit, c.nz, c.rt, pc, t),
+        };
+    }
+};
+
+/// Run conditional branch `c` from `regs` (taken or not: `taken`) in every
+/// shape the JIT emits: a side exit, a self-loop's terminator, a terminator
+/// that is a block's last instruction (`max_block`; the select), a side
+/// exit and a last-instruction terminator in a region on one page (A: movz;
+/// br x20 -> B, which branches back to A when taken, else on to C: svc),
+/// each against the reference and the expected outcome.
+fn forms(p: *Pair, c: CondB, regs0: Regs, is_taken: bool) !void {
+    var regs = regs0;
+    regs.pc = 0x10000;
+    regs.x[20] = 0x10100;
+    regs.x[21] = 0x10200;
+    var w: [80]u32 = undefined;
+    // 0: side exit: taken -> x0 = 2, else x0 = 1.
+    p.load(&.{ c.at(0x10000, 0x1000c), movz(0, 1), svc, movz(0, 2), svc }, &.{});
+    try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(regs, 1000));
+    try tt.expectEqual(@as(u64, if (is_taken) 2 else 1), p.m[0].regs.x[0]);
+    // 1: a self-loop: L: movz x1, #3; cond L; movz x0, #1; svc.
+    p.load(&.{ movz(1, 3), c.at(0x10004, 0x10000), movz(0, 1), svc }, &.{});
+    try tt.expectEqual(@as(u32, if (is_taken) mach.EV_BUDGET else mach.EV_SYSCALL), try p.go(regs, 101));
+    // 2: max_block - 1 movz, then the branch as the block's last
+    // instruction (a terminator that is no loop) to 0x10200: taken -> x0 = 2.
+    const last = tier.max_block - 1;
+    for (0..last) |k| w[k] = movz(1, @intCast(k));
+    w[last] = c.at(0x10000 + last * 4, 0x10200);
+    w[last + 1] = movz(0, 1);
+    w[last + 2] = svc;
+    var page: [0x90]u32 = @splat(svc);
+    @memcpy(page[0 .. last + 3], w[0 .. last + 3]);
+    page[0x80] = movz(0, 2);
+    p.load(&page, &.{});
+    try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(regs, 1000));
+    try tt.expectEqual(@as(u64, if (is_taken) 2 else 1), p.m[0].regs.x[0]);
+    // 3: a region: A (0x10000): movz x1, #1; br x20. B (0x10100): cond A
+    // (a side exit); br x21. C (0x10200): svc.
+    page = @splat(svc);
+    page[0] = movz(1, 1);
+    page[1] = encBr(20);
+    page[0x40] = c.at(0x10100, 0x10000);
+    page[0x41] = encBr(21);
+    p.load(&page, &.{});
+    try tt.expectEqual(@as(u32, if (is_taken) mach.EV_BUDGET else mach.EV_SYSCALL), try p.go(regs, 301));
+    if (is_taken and jc.enabled) try tt.expect(regionFormed(&p.m[0]));
+    // 4: the same with B = max_block - 1 movz, then the branch to A as its
+    // last instruction (a terminator in a region, through memberTail).
+    var big: [0x90]u32 = @splat(svc);
+    big[0] = movz(1, 1);
+    big[1] = encBr(20);
+    for (0..last) |k| big[0x40 + k] = movz(2, @intCast(k));
+    big[0x40 + last] = c.at(0x10100 + last * 4, 0x10000);
+    p.load(&big, &.{});
+    try tt.expectEqual(@as(u32, if (is_taken) mach.EV_BUDGET else mach.EV_SYSCALL), try p.go(regs, 1001));
+    if (is_taken and jc.enabled) try tt.expect(regionFormed(&p.m[0]));
+}
+
+test "a64 jit branch: indirect targets ignore their top byte" {
+    var p = try Pair.init();
+    defer p.deinit();
+    // BR, BLR and RET to 0x20010 with a tag in the top byte, as OCaml 5
+    // marks a scanned return address with bit 60; SVC there.
+    for ([_]u32{ encBr(20), encBlr(20), encRet(20), encBlr(30) }) |inst| {
+        p.load(&.{inst}, &.{});
+        for ([_]u64{ 0x1000_0000_0002_0010, 0xff00_0000_0002_0010 }) |t| {
+            var regs: Regs = .{};
+            regs.pc = 0x10000;
+            regs.x[20] = t;
+            regs.x[30] = t;
+            try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(regs, 1000));
+            try tt.expectEqual(@as(u64, 0x20014), p.m[0].regs.pc);
+        }
+        // Bit 55 set: the address is kept whole (TBI1 is clear) and faults,
+        // or is misaligned, there.
+        for ([_]u64{ 0x1080_0000_0002_0010, 0x0080_0000_0002_0010, 0x0080_0000_0002_0012 }) |t| {
+            var regs: Regs = .{};
+            regs.pc = 0x10000;
+            regs.x[20] = t;
+            regs.x[30] = t;
+            _ = try p.go(regs, 1000);
+            try tt.expectEqual(t, p.m[0].regs.pc);
+            try tt.expectEqual(t, p.m[0].cpu.ev.addr);
+        }
+    }
+}
+
+test "a64 jit branch: tagged returns and branches inside a compiled region" {
+    var p = try Pair.init();
+    defer p.deinit();
+    // As OCaml 5 code runs after a minor GC: A calls B, which marks its
+    // return address with bit 60 and returns through it; A then loops
+    // through a tagged BR in x20 until x1 is 0.
+    //   A: 0x10000 subs x1, x1, #1; b.eq C; bl B; br x20     C: svc
+    //   B: 0x20000 orr x30, x30, #1 << 60; ret
+    const a = [_]u32{
+        0xf100_0421, // subs x1, x1, #1
+        encBcond(0, 0x10004, 0x10010), // b.eq C
+        encBl(0x10008, 0x20000),
+        encBr(20),
+    };
+    p.load(&a, &.{ 0xb244_03de, encRet(30) });
+    var regs: Regs = .{};
+    regs.pc = 0x10000;
+    regs.x[1] = 2000;
+    regs.x[20] = 0x0100_0000_0001_0000;
+    try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(regs, 100_000));
+    try tt.expectEqual(@as(u64, 0x10014), p.m[0].regs.pc);
+    if (jc.enabled) try tt.expect(regionFormed(&p.m[0]));
+}
+
+test "a64 jit branch: B.cond, every condition against every NZCV value" {
+    var p = try Pair.init();
+    defer p.deinit();
+    for (0..16) |cond| {
+        const m = ops.condMask(@intCast(cond));
+        for (0..16) |f| {
+            var regs: Regs = .{};
+            regs.nzcv = @as(u32, @intCast(f)) << 28;
+            try forms(&p, .{ .h = .bcond, .cond = @intCast(cond) }, regs, (m >> @intCast(f)) & 1 != 0);
+        }
+    }
+}
+
+test "a64 jit branch: CBZ/CBNZ, W and X, on edge values" {
+    var p = try Pair.init();
+    defer p.deinit();
+    const vals = [_]u64{ 0, 1, 0x8000_0000, 0xffff_ffff, 1 << 32, 0xffff_ffff_0000_0000, 1 << 63, ~@as(u64, 0) };
+    for ([_]bool{ false, true }) |sf| for ([_]bool{ false, true }) |nz| {
+        for (vals) |v| {
+            var regs: Regs = .{};
+            regs.x[5] = v;
+            const zero = (if (sf) v else v & 0xffff_ffff) == 0;
+            try forms(&p, .{ .h = .cbz, .sf = sf, .nz = nz }, regs, zero != nz);
+        }
+        // XZR: always zero.
+        try forms(&p, .{ .h = .cbz, .sf = sf, .nz = nz, .rt = 31 }, .{}, !nz);
+    };
+}
+
+test "a64 jit branch: TBZ/TBNZ, every bit index" {
+    var p = try Pair.init();
+    defer p.deinit();
+    for (0..64) |bit| for ([_]bool{ false, true }) |nz| {
+        const one = @as(u64, 1) << @intCast(bit);
+        for ([_]u64{ one, ~one, 0, ~@as(u64, 0) }) |v| {
+            var regs: Regs = .{};
+            regs.x[5] = v;
+            try forms(&p, .{ .h = .tbz, .bit = @intCast(bit), .nz = nz }, regs, (v & one != 0) == nz);
+        }
+        if (bit % 16 == 0) try forms(&p, .{ .h = .tbz, .bit = @intCast(bit), .nz = nz, .rt = 31 }, .{}, !nz);
+    };
+}
+
+/// Loops for the budget, interrupt and epoch tests: page 0, page 1, the
+/// registers they start from.
+const Loop = struct { p0: []const u32, p1: []const u32, regs: Regs };
+
+/// A self-loop with a side exit that is not taken: L: movz x0, #1; tbnz
+/// x5, #0, out; movz x1, #2; cbz x9, L (x5 = x9 = 0).
+const self_loop: Loop = .{ .p0 = &.{ movz(0, 1), encTbz(0, true, 5, 0x10004, 0x10100), movz(1, 2), encCbz(true, false, 9, 0x1000c, 0x10000) }, .p1 = &.{}, .regs = .{ .pc = 0x10000 } };
+/// A call loop over two pages: A: movz x0, #0; bl F. C (A's return site):
+/// movz x2, #3; cbz x0, A (a side exit back to A); svc. F (0x20000):
+/// movz x9, #1; ret. A region of A, C and F (BL, RET's member compare, a
+/// side exit to a member).
+const call_loop: Loop = .{ .p0 = &.{ movz(0, 0), encBl(0x10004, 0x20000), movz(2, 3), encCbz(true, false, 0, 0x1000c, 0x10000), svc }, .p1 = &.{ movz(9, 1), encRet(30) }, .regs = .{ .pc = 0x10000 } };
+/// Two blocks on one page that jump to each other: A: movz x1, #1; br x20.
+/// B (0x10100): movz x2, #2; br x21 (x20 = B, x21 = A).
+const br_loop: Loop = .{ .p0 = &(.{ movz(1, 1), encBr(20) } ++ [_]u32{svc} ** 62 ++ .{ movz(2, 2), encBr(21) }), .p1 = &.{}, .regs = blk: {
+    var r: Regs = .{ .pc = 0x10000 };
+    r.x[20] = 0x10100;
+    r.x[21] = 0x10000;
+    break :blk r;
+} };
+
+test "a64 jit branch: the budget ends at every position of compiled loops" {
+    var p = try Pair.init();
+    defer p.deinit();
+    for ([_]Loop{ self_loop, call_loop, br_loop }, 0..) |l, i| {
+        p.load(l.p0, l.p1);
+        // Warm up: compiled, and the regions grown.
+        try tt.expectEqual(@as(u32, mach.EV_BUDGET), try p.go(l.regs, 5000));
+        if (i > 0 and jc.enabled) try tt.expect(regionFormed(&p.m[0]));
+        for (1..100) |budget| _ = try p.go(l.regs, budget);
+        for ([_]u64{ 997, 998, 999, 1000, 1001, 4096 }) |budget| _ = try p.go(l.regs, budget);
+        if (jc.enabled) try tt.expectEqual(@as(u64, 0), p.m[0].cpu.priv.jit.handbacks);
+    }
+}
+
+/// A self-loop entered from a region: A: movz x3, #3; cbz x9, L. L
+/// (0x10100): subs x3, x3, #1; b.ne L. M (L's end): movz x1, #2; cbz x9, A
+/// (x9 = 0). L keeps a module of its own and joins A's region as a guest
+/// along A's exits to it (`noteHot`).
+const guest_loop: Loop = .{ .p0 = &(.{ movz(3, 3), encCbz(true, false, 9, 0x10004, 0x10100) } ++ [_]u32{svc} ** 62 ++
+    .{ 0xf100_0463, encBcond(1, 0x10104, 0x10100), movz(1, 2), encCbz(true, false, 9, 0x1010c, 0x10000) }), .p1 = &.{}, .regs = .{ .pc = 0x10000 } };
+
+/// Whether the block at pc runs as a guest of some region of m's CPU (its
+/// code copied into a module that is not its home).
+fn guestAt(m: *Machine, pc: u64) bool {
+    if (!jc.enabled) return false;
+    for (m.cpu.blocks(), 0..) |*b, i| {
+        if (b.pc != pc or b.jx.st < jc.compiled) continue;
+        const home = b.jx.st & 0xffff;
+        for (jc.pool(m.cpu), 0..) |e, s| {
+            if (e.owner == 0 or s == home) continue;
+            for (e.members) |x| if (x == i + 1) return true;
+        }
+    }
+    return false;
+}
+
+test "a64 jit branch: a self-loop runs inside a region as a guest: exact budgets, epoch stops" {
+    var p = try Pair.init();
+    defer p.deinit();
+    p.load(guest_loop.p0, guest_loop.p1);
+    try tt.expectEqual(@as(u32, mach.EV_BUDGET), try p.go(guest_loop.regs, 5000));
+    if (jc.enabled) try tt.expect(guestAt(&p.m[0], 0x10100));
+    for (1..100) |budget| _ = try p.go(guest_loop.regs, budget);
+    for ([_]u64{ 997, 998, 999, 1000, 1001, 4096 }) |budget| _ = try p.go(guest_loop.regs, budget);
+    if (!jc.enabled) return;
+    try tt.expectEqual(@as(u64, 0), p.m[0].cpu.priv.jit.handbacks);
+    // Most passes stay in the region: few entries per 10000 instructions.
+    const before = p.m[0].cpu.priv.jit.entries;
+    _ = try p.go(guest_loop.regs, 10000);
+    try tt.expect(p.m[0].cpu.priv.jit.entries - before < 50);
+    // A changed code epoch (a stand-in compiled code reads; `run` reads the
+    // real one): every poll stops, and the budget still ends exactly.
+    var fake: u64 = p.m[0].cpu.priv.a64.seen_epoch +% 1;
+    p.m[0].cpu.priv.a64.epoch_ptr = @intFromPtr(&fake);
+    for ([_]u64{ 1, 2, 7, 100, 1000 }) |budget| _ = try p.go(guest_loop.regs, budget);
+}
+
+/// The compile hook's stand-in for another CPU (jt.hook.call): at compile
+/// number `at`, raise the interrupt (irq), or store `word` at `va` and
+/// execute IC IVAU there on CPU `other` (the code epoch).
+const Other = struct {
+    var at: u32 = 0;
+    var irq: u32 = 0;
+    var m: ?*Machine = null;
+    var other: ?*kwemu.Cpu = null;
+    var va: u64 = 0;
+    var word: u32 = 0;
+
+    fn call(n: u32) void {
+        if (n != at) return;
+        if (m) |mm| {
+            const p: *align(1) u32 = @ptrCast(mm.at(va).ptr);
+            p.* = word;
+            tier.icIvau(other.?, va);
+        } else irq = 1;
+    }
+};
+
+test "a64 jit branch: an interrupt raised during a compile stops compiled loops at the next poll" {
+    if (!jc.enabled) return error.SkipZigTest;
+    defer jt.hook = .{};
+    // The self-loop: compile 1 raises it, the first back edge stops.
+    // The BR loop: compile 2 (B, which takes A into its region) raises it:
+    // B runs once, A's checked entry stops.
+    for ([_]Loop{ self_loop, br_loop }, [_]u64{ 4, 4 }) |l, want| {
+        var m = try Machine.init(tt.allocator);
+        defer m.deinit();
+        m.cpu.irq_pending = &Other.irq;
+        m.map(0x10000, m.frame(), R | X);
+        @memcpy(m.at(0x10000)[0 .. l.p0.len * 4], std.mem.sliceAsBytes(l.p0));
+        m.regs = l.regs;
+        Other.irq = 0;
+        Other.m = null;
+        Other.at = if (l.p0.len == 4) 1 else 2;
+        jt.hook = .{ .call = &Other.call };
+        try tt.expectEqual(@as(u32, mach.EV_INTERRUPT), m.run(100_000));
+        try tt.expectEqual(want, m.cpu.icount);
+        try tt.expectEqual(@as(u64, 0x10000), m.regs.pc);
+    }
+    // The call loop: an interrupt raised during any of its compiles is seen
+    // within one member (or by `run`) after it.
+    for (1..8) |at| {
+        var m = try Machine.init(tt.allocator);
+        defer m.deinit();
+        m.cpu.priv.jit.grow_threshold = 1;
+        m.cpu.irq_pending = &Other.irq;
+        m.map(0x10000, m.frame(), R | X);
+        m.map(0x20000, m.frame(), R | X);
+        @memcpy(m.at(0x10000)[0 .. call_loop.p0.len * 4], std.mem.sliceAsBytes(call_loop.p0));
+        @memcpy(m.at(0x20000)[0 .. call_loop.p1.len * 4], std.mem.sliceAsBytes(call_loop.p1));
+        m.regs = call_loop.regs;
+        Other.irq = 0;
+        Other.m = null;
+        Other.at = @intCast(at);
+        jt.hook = .{ .call = &Other.call };
+        const ev = m.run(100_000);
+        if (jt.hook.compiles < at) {
+            try tt.expectEqual(@as(u32, mach.EV_BUDGET), ev);
+            continue;
+        }
+        try tt.expectEqual(@as(u32, mach.EV_INTERRUPT), ev);
+        try tt.expect(m.cpu.icount < 64);
+    }
+}
+
+test "a64 jit branch: compiled loops leave when another CPU rewrites their code (code epoch)" {
+    if (!jc.enabled) return error.SkipZigTest;
+    defer {
+        jt.hook = .{};
+        Other.m = null;
+    }
+    // The other CPU stores SVC over the loop's first instruction and
+    // executes IC IVAU during compile `at`; this CPU is then inside the
+    // compiled loop, which must see the epoch at its next back edge or
+    // checked member entry and leave, so that the SVC runs (pc past it).
+    // Without the poll the loop runs until the budget.
+    const unconditional: Loop = .{ .p0 = &.{ movz(0, 7), encB(0x10004, 0x10000) }, .p1 = &.{}, .regs = .{ .pc = 0x10000 } };
+    for ([_]Loop{ self_loop, unconditional, br_loop }, [_]u32{ 1, 1, 2 }, [_]u64{ 4 + 1, 2 + 1, 4 + 1 }) |l, at, want| {
+        var m = try Machine.init(tt.allocator);
+        defer m.deinit();
+        const other = try m.newCpu();
+        defer m.freeCpu(other);
+        m.map(0x10000, m.frame(), R | X);
+        other.flushAll();
+        @memcpy(m.at(0x10000)[0 .. l.p0.len * 4], std.mem.sliceAsBytes(l.p0));
+        m.regs = l.regs;
+        Other.m = &m;
+        Other.other = other;
+        Other.va = 0x10000;
+        Other.word = svc;
+        Other.at = at;
+        jt.hook = .{ .call = &Other.call };
+        try tt.expectEqual(@as(u32, mach.EV_SYSCALL), m.run(100_000));
+        try tt.expectEqual(want, m.cpu.icount);
+        try tt.expectEqual(@as(u64, 0x10004), m.regs.pc);
+        if (l.p0.len > 4) try tt.expect(regionFormed(&m));
+        // The new SVC runs compiled (jitcore.zig, code_syscall).
+        try tt.expectEqual(@as(u64, 0), m.cpu.priv.jit.handbacks);
+    }
+}
+
+test "a64 jit branch: inlined static TLSDESC calls: budgets, faults, fallback, BTI, and code invalidation" {
+    var p = try Pair.init();
+    defer p.deinit();
+    // Caller on page 0 (0x10000):
+    //   adrp x0, 0x40000        (page delta = 0x30 pages -> immlo=0, immhi=0xc)
+    //   ldr  x1, [x0, #0x10]    (0xf940_0801)
+    //   add  x0, x0, #0x10      (0x9100_4000)
+    //   blr  x1                 (0xd63f_0020)
+    //   ldr  x4, [x3]           (0xf940_0064)
+    //   add  x2, x2, x0         (0x8b00_0042)
+    //   add  x2, x2, x4         (0x8b04_0042)
+    //   b    0x10000
+    const adrp_x0_40000: u32 = 0x9000_0180; // pc=0x10000 -> page 0x10000 + (0x30 << 12) = 0x40000
+    const ldr_x1_x0_10: u32 = 0xf940_0801;
+    const add_x0_x0_10: u32 = 0x9100_4000;
+    const add_x2_x2_x0: u32 = 0x8b00_0042;
+    const ldr_x0_x0_8: u32 = 0xf940_0400;
+    const bti_c: u32 = 0xd503_245f;
+
+    // 1) Plain 2-insn resolver and BTI-prefixed 3-insn resolver at 0x20000;
+    //    alternate ("dynamic") resolver at 0x20020 returning 99.
+    //    Also include a loop-invariant load `ldr x4, [x3]` after the call so
+    //    region hoisting (`l_g` bit 16+) runs in the same region as TLSDESC (`l_g` bit 20).
+    const ldr_x4_x3: u32 = 0xf940_0064; // ldr x4, [x3]
+    const add_x2_x2_x4: u32 = 0x8b04_0042; // add x2, x2, x4
+    const caller_hoist = [_]u32{ adrp_x0_40000, ldr_x1_x0_10, add_x0_x0_10, encBlr(1), ldr_x4_x3, add_x2_x2_x0, add_x2_x2_x4, encB(0x1001c, 0x10000) };
+    const resolvers = [_]struct { words: []const u32, insns: u64 }{
+        .{ .words = &.{ ldr_x0_x0_8, encRet(30), svc, svc, svc, svc, svc, svc, movz(0, 99), encRet(30) }, .insns = 2 },
+        .{ .words = &.{ bti_c, ldr_x0_x0_8, encRet(30), svc, svc, svc, svc, svc, movz(0, 99), encRet(30) }, .insns = 3 },
+    };
+    for (resolvers) |res| {
+        p.load(&caller_hoist, res.words);
+        for (&p.m) |*m| {
+            std.mem.writeInt(u64, m.at(0x40010)[0..8], 0x20000, .little);
+            std.mem.writeInt(u64, m.at(0x40018)[0..8], 0x1234, .little);
+            std.mem.writeInt(u64, m.at(0x40040)[0..8], 7, .little);
+        }
+        var regs0: Regs = .{ .pc = 0x10000 };
+        regs0.x[3] = 0x40040;
+        // Decode/compile the static resolver at 0x20000 first (as ld-musl/ld-linux does
+        // before any individual caller site gets hot; eager mode compiles caller on entry 1).
+        var warm_res: Regs = .{ .pc = 0x20000 };
+        warm_res.x[0] = 0x40010;
+        warm_res.x[30] = 0x10020; // svc
+        try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(warm_res, 100));
+        // Warm up: caller region compiles with static TLSDESC inlined.
+        try tt.expectEqual(@as(u32, mach.EV_BUDGET), try p.go(regs0, 5000));
+        const hb0 = if (jc.enabled) p.m[0].cpu.priv.jit.handbacks else 0;
+        // Exact budget parity at every single instruction boundary.
+        for (1..100) |budget| _ = try p.go(regs0, budget);
+        for ([_]u64{ 997, 998, 999, 1000, 1001, 4096 }) |budget| _ = try p.go(regs0, budget);
+        if (jc.enabled) {
+            try tt.expectEqual(hb0, p.m[0].cpu.priv.jit.handbacks);
+            // Inlined loop stays in one module entry for the entire 10,000-insn run.
+            const before = p.m[0].cpu.priv.jit.entries;
+            _ = try p.go(regs0, 10000);
+            try tt.expectEqual(@as(u64, 1), p.m[0].cpu.priv.jit.entries - before);
+        }
+
+        // Dynamic fallback: point descriptor entry to 0x20020 (2 insns, returns 99 -> 10 insns/iter).
+        for (&p.m) |*m| std.mem.writeInt(u64, m.at(0x40010)[0..8], 0x20020, .little);
+        try tt.expectEqual(@as(u32, mach.EV_BUDGET), try p.go(regs0, 20 * 10));
+        try tt.expectEqual(@as(u64, 99), p.m[0].regs.x[0]);
+        try tt.expectEqual(@as(u64, 20 * (99 + 7)), p.m[0].regs.x[2]);
+
+        // Restore static resolver and verify code invalidation (IC IVAU on another CPU).
+        for (&p.m) |*m| std.mem.writeInt(u64, m.at(0x40010)[0..8], 0x20000, .little);
+        try tt.expectEqual(@as(u32, mach.EV_BUDGET), try p.go(regs0, 20 * (8 + res.insns)));
+        try tt.expectEqual(@as(u64, 0x1234), p.m[0].regs.x[0]);
+        try tt.expectEqual(@as(u64, 20 * (0x1234 + 7)), p.m[0].regs.x[2]);
+        for (&p.m) |*m| {
+            const words: []align(1) u32 = std.mem.bytesAsSlice(u32, m.at(0x20000)[0..16]);
+            words[0] = movz(0, 77);
+            words[1] = encRet(30);
+        }
+        const other = try p.m[0].newCpu();
+        defer p.m[0].freeCpu(other);
+        other.flushAll();
+        tier.icIvau(other, 0x20000);
+        p.m[1].cpu.flushAll();
+        try tt.expectEqual(@as(u32, mach.EV_BUDGET), try p.go(regs0, 20 * 10));
+        try tt.expectEqual(@as(u64, 77), p.m[0].regs.x[0]);
+        try tt.expectEqual(@as(u64, 20 * (77 + 7)), p.m[0].regs.x[2]);
+    }
+
+    // 2) Faulting descriptor load ([x0 + 8] unmapped at 0x41000): exact pc = 0x20000 and icount.
+    const ldr_x1_x0_ff8: u32 = 0xf947_fc01; // ldr x1, [x0, #0xff8]
+    const add_x0_x0_ff8: u32 = 0x913f_e000; // add x0, x0, #0xff8
+    const fault_caller = [_]u32{ adrp_x0_40000, ldr_x1_x0_ff8, add_x0_x0_ff8, encBlr(1), svc };
+    p.load(&fault_caller, &.{ ldr_x0_x0_8, encRet(30) });
+    for (&p.m) |*m| std.mem.writeInt(u64, m.at(0x40ff8)[0..8], 0x20000, .little);
+    // First run the static resolver at 0x20000 with a valid descriptor so it is decoded/tenured.
+    for (&p.m) |*m| std.mem.writeInt(u64, m.at(0x40008)[0..8], 55, .little);
+    var warm: Regs = .{ .pc = 0x20000 };
+    warm.x[0] = 0x40000;
+    warm.x[30] = 0x10010;
+    try tt.expectEqual(@as(u32, mach.EV_SYSCALL), try p.go(warm, 100));
+    // Now run fault_caller: [0x40ff8 + 8] = 0x41000 is unmapped -> EV_FAULT at pc=0x20000.
+    const ev = try p.go(.{ .pc = 0x10000 }, 100);
+    try tt.expectEqual(@as(u32, mach.EV_FAULT), ev);
+    try tt.expectEqual(@as(u64, 0x20000), p.m[0].regs.pc);
+    try tt.expectEqual(@as(u64, 0x10010), p.m[0].regs.x[30]);
+}

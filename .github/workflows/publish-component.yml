@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+#
+# Publish a component's packed files, the run's artifact "<component>-release",
+# as its GitHub release: the last step of each component's workflow.
+# <component>/release.sh --publish refuses a tag that has a release, and checks
+# each file against the component's index before it uploads. Nothing it makes
+# is marked latest (that is sdk-release.yml's release, which the SDK and the page
+# download from), and no tag matches release.yml's v*, so none starts it.
+name: Publish a component
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        description: The component's directory (kwemu, kernel, base, graphics or distros)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    name: Publish on GitHub
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # the tag and the GitHub release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.component }}-release
+          path: out
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMPONENT: ${{ inputs.component }}
+        run: '"$COMPONENT/release.sh" --publish out'

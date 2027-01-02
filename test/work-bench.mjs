@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Workload timings of one or more bundles on the work disk (Perl, Python, a
-// C build, shell and dpkg, Node, Bun and Claude Code; .agents/a64/
+// C build, shell and dpkg, Node, Bun and Claude Code; kwemu/.agents/a64/
 // performance.md, Measuring), built like test/app-bench.mjs: one boot per
 // bundle and round (the order rotates per round), each row RUNS times in a
 // row, timed in the guest by test/work-bench.sh; it prints per row the
@@ -243,7 +243,7 @@ function boot(cfg) {
 	});
 }
 
-// Layout of KwemuStats.words (src/emu/kwemu.zig Stats; js/cli.ts printKwemuStats).
+// Layout of KwemuStats.words (kwemu/emu/kwemu.zig Stats; js/cli.ts printKwemuStats).
 const NK = 192, OH = 11, JI = OH + NK, HB = JI + 1, HG = HB + 1 + NK, JX = HG + 40, AR = OH + 150;
 
 /** The counters of one window (b - a) that explain a row's time. */

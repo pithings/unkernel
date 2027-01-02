@@ -20,6 +20,7 @@ import {
 	AUTO_SUSPEND_HOLD_MS, AUTO_SUSPEND_RETRY_MS, AUTO_SUSPEND_SAVE_FAILURES, AUTO_SUSPEND_TRIES, AutoSuspend, LEAVE_OFFER_MS, LEAVE_STAYED_MS, Pause, RESUME_AUTO, RESUME_BY_HAND, RESUME_FRESH, quietStart, resumeAskedFor, resumeChoice, resumeRequestKind, resumedNote, AutoSuspendSkip, SuspendSaveError, allowLeave, autoSuspendBlocker, autoSuspendLabel, pageLeaving,
 	parseAutoSuspend, sessionRoom, wantLeavePrompt, type SuspendFacts,
 } from "../src/autosuspend.ts";
+import { CODE_CACHE_MIB, codeCacheOf } from "../../js/core/kernel.ts";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -65,7 +66,15 @@ test("parseAutoSuspend: at once on phones, off on desktops, else as given", () =
 	assert.equal(autoSuspendLabel("now"), "At once");
 	assert.equal(autoSuspendLabel("300"), "After 5 min");
 	assert.equal(autoSuspendLabel("45"), "After 45 s");
-	assert.ok(sessionRoom(1) >= 2 * 28 * 1048576 && sessionRoom(8) >= 2 * 90 * 1048576);
+});
+
+test("sessionRoom: twice a usual session and the code caches' growth; codeCacheOf: the kw.cache= the kernel takes", () => {
+	const MiB = 1048576;
+	assert.equal(sessionRoom(1, CODE_CACHE_MIB), 97 * MiB);
+	assert.equal(sessionRoom(4, CODE_CACHE_MIB), 196 * MiB);
+	assert.equal(sessionRoom(4, { min: 9, max: 9 }), 136 * MiB);
+	assert.equal(codeCacheOf("console=hvc0 rdinit=/init"), undefined);
+	assert.equal(codeCacheOf("kw.cache=12 kw.cache=16 kw.cache=99 kw.cache=x -- kw.cache=9"), 16);
 });
 
 const F = (o: Partial<SuspendFacts> = {}): SuspendFacts => ({ running: true, suspending: false, interacted: true, hidden: true, ...o });

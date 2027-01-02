@@ -57,7 +57,7 @@ fn candidates(module: &Module) -> Vec<(Handle<GlobalVariable>, u32)> {
 				let i = match f.expressions[*value] {
 					Expression::FunctionArgument(i) => i,
 					// a builtin the module declares signed, through i32(): no candidate, nor the end of them
-					Expression::As { expr, .. } if matches!(f.expressions[expr], Expression::FunctionArgument(_)) => continue,
+					Expression::As { expr, .. } | Expression::Bitcast { expr, .. } if matches!(f.expressions[expr], Expression::FunctionArgument(_)) => continue,
 					_ => break,
 				};
 				match f.expressions[*pointer] {

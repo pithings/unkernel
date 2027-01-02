@@ -14,7 +14,7 @@ recompiles. Not yet run on the aarch64 guest (Alpine has qemu-system-i386
 and qemu-ui-curses 11.0.3 for aarch64).
 
 WASI programs on the host's engine (prototype; js.md, WASI programs):
-`guest/src/kwwasi.c` is a binfmt_misc
+`base/src/kwwasi.c` is a binfmt_misc
 interpreter for `\0asm\1\0\0\0` that sends argv, environment, the preopen
 and the module's identity over vsock port 1021 (the module only when the
 host has not compiled it for that identity) and then does the program's
@@ -133,7 +133,7 @@ Open:
   owner's packets go to the kernel's worker as messages, handled only
   while it is suspended, and the guest's packets leave from a microtask
   (worker-serve.ts) unless 64 KiB wait. A busy kernel suspends every 20 ms
-  (kernel.md, IRQs and time). Nothing in kwwasi or the WASI host can reach
+  (kernel/.agents/kernel.md, IRQs and time). Nothing in kwwasi or the WASI host can reach
   it, and no existing wake or flush is per connection. A fix is generic:
   in worker mode, vsock packets through the shared transport's rings
   (worker-shared.ts, worker-serve.ts, worker-host.ts), drained by
@@ -185,7 +185,7 @@ Open:
 
 ## Roadmap
 
-1. **JIT and interpreter** (a64/performance.md, Next levers; kwemu.md,
+1. **JIT and interpreter** (kwemu/.agents/a64/performance.md, Next levers; kwemu/.agents/kwemu.md,
    Next steps). Node, Bun and Claude Code, in order: measure V8's
    worker-thread cycles and the decode share again; more tenured capacity
    or a second-chance ring (mixed sequences still evict compiled code;
@@ -200,12 +200,12 @@ Open:
    all measured and rejected): structured forward branches for hops
    inside a region and a shorter path through the chained exit (in
    progress, unmeasured), then the two causes of run-to-run variance
-   (kwemu.md, Next steps). Apk
+   (kwemu/.agents/kwemu.md, Next steps). Apk
    and shell: `run`'s entry path and region prologues, NZCV
    materialisation. Not worth revisiting: the compile threshold and heat
    policy, the block-table size, the interpreter's dispatch.
 2. **A64 features**: ARMv8.0-A with AES, PMULL, SHA1, SHA2, CRC32, LSE,
-   SHA512, SHA3, DOTPROD, LRCPC2 and FP16 is in (a64/isa.md, What is
+   SHA512, SHA3, DOTPROD, LRCPC2 and FP16 is in (kwemu/.agents/a64/isa.md, What is
    implemented). Not implemented: SVE/SME, SM3 and SM4, RNDR,
    later-architecture encodings (the coverage tool lists what corpora
    use). The interpreter's AES is bitsliced; compiled AES reads
@@ -234,12 +234,12 @@ Open:
    Android, and JSPI inside one. A service worker is unsuitable, since
    browsers stop idle ones.
 6. **glibc distros and systemd**: Debian 13 is a distro image
-   (`--distro debian`, kernel/guest.md) with apt; the page's Ubuntu app
+   (`--distro debian`, kernel/.agents/kernel/guest.md) with apt; the page's Ubuntu app
    runs Ubuntu Base in a chroot on Alpine. systemd (once installed from
    apt) booted Ubuntu Base 26.10 to multi-user.target on 2026-11-18; no
    image ships it. Next: systemd as a distro's init with the kw layer's
    network, BPF, keys, IPv6 and cgroup controllers if a service needs them
-   (costs in kernel/config.md), the ENOSYS and illegal-instruction logging
+   (costs in kernel/.agents/kernel/config.md), the ENOSYS and illegal-instruction logging
    run on Debian.
 7. **Stack switching.** The wasm stack-switching proposal is at Phase 3,
    behind a flag in V8 and missing from WebKit (Node 26:
@@ -247,7 +247,7 @@ Open:
    (or `fd_pread`-backed) kwblk/kwnet imports, that is what a standalone
    WASI runtime still needs. The generic services already use WASI
    preview 1.
-8. **SMP** (experimental; kernel/smp.md; js.md, CPU threads; web.md,
+8. **SMP** (experimental; kernel/.agents/kernel/smp.md; js.md, CPU threads; web.md,
    Several CPUs). The SMP kernel is a second build of the same tree, one
    kernel instance per CPU thread on a shared memory (so cross-origin
    isolation and a secure context in browsers), with per-CPU kwemu state
@@ -255,26 +255,26 @@ Open:
    atomics, and TLB shootdowns through the polled IRQ bits; release
    bundles carry the patch to it. JSPI-suspended stacks cannot move
    between threads, so a task moves only where its stack can be dropped
-   and it can start on a fresh one (kernel/smp.md, Moving tasks); parking
-   and snapshots work (kernel/parking.md, SMP). Measured on the
+   and it can start on a fresh one (kernel/.agents/kernel/smp.md, Moving tasks); parking
+   and snapshots work (kernel/.agents/kernel/parking.md, SMP). Measured on the
    riscv64 guest (2026-11-16 and 17, Node, i7-10700K): on one CPU against
    the UP build, user code, syscalls and copies are unchanged, while
    anonymous faults cost +40% and fork+exit+wait +46% (atomics, spinlocks,
-   per-CPU offsets; kernel/smp.md, Costs); compiled loops scale 1.99x on
-   2 CPUs and 3.9x on 4, gzip/bzip2/awk jobs 1.94x and 3.81x (kwemu.md,
+   per-CPU offsets; kernel/.agents/kernel/smp.md, Costs); compiled loops scale 1.99x on
+   2 CPUs and 3.9x on 4, gzip/bzip2/awk jobs 1.94x and 3.81x (kwemu/.agents/kwemu.md,
    Numbers). The scratch stress tools (kwtlb, kwfork, kwwake and others)
    are in `vendor/smp-deferred/tools`.
    Open, roughly in order:
    - A task preempted in the kernel (`cond_resched()`) or asleep in a
      system call still stays on its CPU until it reaches user mode;
-     only its later placement improved (kernel/smp.md, Placement). A long system call
+     only its later placement improved (kernel/.agents/kernel/smp.md, Placement). A long system call
      beside another task on its CPU therefore shares that CPU while
      another idles, until it returns; nothing measured needed more.
      Ending interruptible sleeps to move the sleeper (as parking does)
      is not done: calls that do not restart would return EINTR at the
      scheduler's whim.
    - Device I/O is serialised on CPU 0 and pays two cross-thread wakeups
-     per request from another CPU (kernel/smp.md, Devices; a synchronous
+     per request from another CPU (kernel/.agents/kernel/smp.md, Devices; a synchronous
      4 KiB O_DIRECT read took 48-65 µs from CPU 1 against 16-19 µs from
      CPU 0, aarch64 guest, 2026-12-01), except reads of a read-only image
      file under Node, which the reading CPU's host serves itself
@@ -283,7 +283,7 @@ Open:
      polling (below) or completing on the submitting CPU would cut that.
    - Snapshots work on SMP with the CPU count they were saved with (a
      park cycle costs 13-15 ms under load, mostly a grace period in
-     flight finishing; kernel/parking.md, SMP), also the page's Suspend
+     flight finishing; kernel/.agents/kernel/parking.md, SMP), also the page's Suspend
      (item 10).
    - Console ring (js.md, CPU threads), paths that never ran: the
      reader's 4 ms polling where the main thread has no
@@ -292,13 +292,13 @@ Open:
      is split into records that another CPU's write can land between.
    - No browser test in `web/test/` covers the CPUs option.
    - JIT on SMP, what is left: TLB flushes no longer wait for a CPU
-     that compiles or yields to its host (kwemu.md, JIT on several
+     that compiles or yields to its host (kwemu/.agents/kwemu.md, JIT on several
      CPUs, and Numbers, Compile stalls), but other IPIs do (`membarrier()`,
      other cross-CPU calls; a wakeup onto a compiling CPU starts after
      the compile), and so does a flush whose IPI was already on its way
      when the compile began; modules are not shared between CPUs, so a
      task that moves compiles its hot code again; exclusive pairs and
-     CASP stay interpreter calls in compiled code (a64/jit.md, Atomics in
+     CASP stay interpreter calls in compiled code (kwemu/.agents/a64/jit.md, Atomics in
      compiled code).
    - Scaling stops near 4x: independent shell loops ran 2.9x on 4 CPUs,
      3.8x on 8 and 3.2x on 16 (Node, i7-10700K, 8 cores), 4.0x on 14
@@ -310,7 +310,7 @@ Open:
      Guest LDAR and LDXR are still wasm atomic loads, which JavaScriptCore
      runs as read-modify-writes: threads that load one shared word in a
      loop may contend there (not measured).
-   - Under host load (kernel/smp.md, Waiting for another CPU): a
+   - Under host load (kernel/.agents/kernel/smp.md, Waiting for another CPU): a
      synchronous TLB shootdown to a
      CPU running user code still waits until that CPU's host thread runs
      again (kwload's `shoot` 2-36 s at 4-8 CPUs beside 24 spinners);
@@ -357,13 +357,13 @@ Open:
        a host core for light guest activity, an idle guest about none)
        for wakeup latency, and on a busy host it makes things worse (a
        polling thread looks busy to the host; alone as bad as without
-       the blocking waits of kernel/smp.md, Waiting for another CPU, with
+       the blocking waits of kernel/.agents/kernel/smp.md, Waiting for another CPU, with
        them pipe ping-pong 1.5-3x slower). Rebased onto the load
        study's patch 1 as `load/load-3-idle-poll.patch`.
      - Rejected: `sched_fork_local=1` (every fork child starts on its
        parent's CPU) made two parallel fork+exec loops on two CPUs take
        0.65 s against 0.39 (the conditional `kw_fork_local=1` of
-       kernel/smp.md, Placement, replaced it); `smp_rmb()`/`smp_wmb()`
+       kernel/.agents/kernel/smp.md, Placement, replaced it); `smp_rmb()`/`smp_wmb()`
        as compiler barriers hold only on x86-64 hosts.
 9. **Listening-port detection** for the preview chip and CLI
    auto-forward: a `kwtty ports` subcommand in C that re-reads
@@ -373,7 +373,7 @@ Open:
    exists without a kernel patch.
 10. **Snapshots** (save and restore the machine). Parking and snapshots
     with the console, disks, display, input, sound, shm, vsock and network
-    are in (kernel/parking.md; js.md; data-disk.md): the SDK's
+    are in (kernel/.agents/kernel/parking.md; js.md; data-disk.md): the SDK's
     `snapshot({ stop })`, `snapshot({ commit })` (stops only once the
     caller stored it) and `restore` (inline and in worker mode), the
     CLI's `{save=FILE}`, `{suspend=FILE}` and `--restore`, and the page's
@@ -405,18 +405,18 @@ Open:
       with a root on a disk (the default root is tmpfs: no gain measured,
       2026-11-15).
     - **SMP**: snapshots work in the SDK, the CLI and the page
-      (kernel/parking.md, SMP; js.md, Snapshots; web.md, Suspend and
+      (kernel/.agents/kernel/parking.md, SMP; js.md, Snapshots; web.md, Suspend and
       resume), restorable only with the CPU count they were saved with
       (each task is held on its CPU). Not yet run in a browser: the
       page's Suspend and resume with several CPUs.
     Known costs: parking makes epoll_wait and socket-timeout waits return
     EINTR once per snapshot; every new kernel thread needs a park point
-    (kernel/parking.md).
+    (kernel/.agents/kernel/parking.md).
 
 ## Host file systems: follow-ups
 
 - The patch `9p: add metatimeout` is not upstream. It refuses
-  write-back cache modes (EINVAL; kernel/devices.md, 9p); making it work with
+  write-back cache modes (EINVAL; kernel/.agents/kernel/devices.md, 9p); making it work with
   them would need a flush of dirty pages before each refresh.
 - An adapter from mountx drivers (MIT) to the `Fs` handler interface is a
   possible follow-up.
@@ -436,14 +436,14 @@ Open:
   unchecked), which shows its time on a hosted runner and whether
   kwtest's timing checks hold there with the A64 JIT.
 - **aarch64: the rest of AdvSIMD FP and system instructions are calls
-  of the interpreter in compiled code.** The A64 JIT (a64/jit.md)
+  of the interpreter in compiled code.** The A64 JIT (kwemu/.agents/a64/jit.md)
   translates every ALU, memory and branch op, the frequent FP moves,
   compares and AdvSIMD moves, scalar FP arithmetic, min/max, FMADD and
   conversions (with a fast path that needs FPCR's defaults and calls the
   interpreter off it; FMADD, and double FMUL, FDIV and FSQRT without a
   zero input, only once FPSR.IXC is set) inline
   (generic.zig), and where the host compiles SIMD the integer AdvSIMD
-  ops, the AdvSIMD FP forms a64/jit.md lists (vector arithmetic, min/max,
+  ops, the AdvSIMD FP forms kwemu/.agents/a64/jit.md lists (vector arithmetic, min/max,
   compares, single-precision FMLA/FMLS (and 2D where the host's relaxed
   multiply-adds are fused) and conversions; a fast path, and
   off it a call that stores only the V registers read), LD1/ST1, LDP/STP
@@ -460,7 +460,7 @@ Open:
   host.** The image's libcrypto now picks its code from HWCAP and the
   kernel enables SHA512 by default, because the JIT translates those
   paths (aes-128-gcm 99 MB/s, sha256 157, sha512 217 against 24, 59, 131
-  on the integer paths; 2026-11-18, a64/performance.md). A host whose
+  on the integer paths; 2026-11-18, kwemu/.agents/a64/performance.md). A host whose
   engine has no SIMD (V8 on an x86-64 without SSE4.1) runs them as
   interpreter calls, 2-13x slower than the integer paths would be; such a
   host could boot with `kw.isa=-sha512` or set `OPENSSL_armcap=0`.
@@ -479,7 +479,7 @@ Open:
   until it returns or calls `cond_resched()`.
 - **Safari on plain http has no JIT** (web.md). The page does not warn.
 - **JavaScriptCore and freed JIT modules**: not confirmed on a phone, and
-  about 50 MiB of growth per long WebKit session is unexplained (kwemu.md,
+  about 50 MiB of growth per long WebKit session is unexplained (kwemu/.agents/kwemu.md,
   Collecting freed modules).
 - The browser keeps every range-fetched root-disk chunk in memory, and data
   disk export and import hold the whole image in memory.
@@ -488,5 +488,5 @@ Open:
   measured 2026-11-14 under Node with a static riscv64 C benchmark as
   `/init` of a cpio, against native x86, `qemu-riscv64` and
   `qemu-system-riscv64 -M virt` with Alpine's linux-lts.
-- Kernel limits are in kernel.md (arm64 user ABI), the data-disk and
+- Kernel limits are in kernel/.agents/kernel.md (arm64 user ABI), the data-disk and
   overlay limits in data-disk.md.
