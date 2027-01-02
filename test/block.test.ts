@@ -18,7 +18,8 @@ import { gzipSync } from "node:zlib";
 import { BaseDisk, CowDisk, DirectBlocks, HttpBase, HttpPartsBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
 import { webDevices } from "../js/web/devices.ts";
 import { decodeSnapshot, encodeSnapshot, restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
-import { decodeKwsparse, encodeKwsparse, isZeroBlock, readKwsparse } from "../js/core/kwsparse.ts";
+import { decodeKwsparse, encodeKwsparse, gzipBlob, isZeroBlock, readKwsparse, type KwsparseImage } from "../js/core/kwsparse.ts";
+import { exportStream, type DiskExport } from "../js/core/disk-export.ts";
 import { createKernel } from "../js/node.ts";
 import { IRQ_SYNC, Kernel } from "../js/core/kernel.ts";
 import { isZeroBytes } from "../js/core/zero-scan.ts";
@@ -498,6 +499,98 @@ test("export: the disk content as kwsparse", async () => {
 	assert.deepEqual(img.block(0), fill(1));
 	assert.deepEqual(img.block(1), fill(3));
 	assert.equal(store.blocks.size, 2, "export does not save");
+});
+
+/** The rest of an export, as one kwsparse image. */
+async function drain(e: DiskExport, first: Uint8Array[] = []): Promise<KwsparseImage> {
+	const chunks = [...first];
+	for (let c; (c = await e.read());) chunks.push(c);
+	return decodeKwsparse(new Uint8Array(Buffer.concat(chunks)));
+}
+
+test("export: the disk as it was at the start, whatever is written, discarded and saved meanwhile", async () => {
+	const { d, store } = await openDisk({ 1: fill(1), 2: fill(2), 3: new Uint8Array(0), 4: fill(4), 5: fill(5), 6: fill(6) });
+	await wr(d, 7 * B, fill(7)); // in memory only
+	await d.discard(2 * B, B);
+	const e = await d.openExport({ batch: 2 });
+	assert.equal(e.blocks, 5);
+	await assert.rejects(d.openExport(), /exported already/);
+	const chunks = [(await e.read())!, (await e.read())!]; // the header, then blocks 1 and 4
+	// Saved over, deleted from and added to the store before the export reads the rest.
+	await wr(d, 5 * B + 8, new Uint8Array(16).fill(0xee));
+	await d.discard(6 * B, B);
+	await wr(d, 7 * B, fill(9));
+	await wr(d, 8 * B, fill(8));
+	await d.flush();
+	assert.equal(store.blocks.has(6), false);
+	await wr(d, 5 * B, fill(0xdd));
+	await d.flush();
+	const img = await drain(e, chunks);
+	assert.deepEqual(img.indices, [1, 4, 5, 6, 7]);
+	img.indices.forEach((b, i) => assert.deepEqual(img.block(i), fill(b), `block ${b}`));
+	assert.deepEqual(await rd(d, 7 * B, B), fill(9));
+	assert.deepEqual((await drain(await d.openExport())).indices, [1, 4, 5, 7, 8], "and then another one");
+});
+
+test("export: a save waits for the store read the export has in flight, and reads what it replaces first", async () => {
+	const { d, store } = await openDisk({ 1: fill(1), 2: fill(2) });
+	const e = await d.openExport({ batch: 1 });
+	const chunks = [(await e.read())!];
+	store.holdReads = true;
+	const r = e.read(); // block 1
+	await tick();
+	await wr(d, B, fill(11));
+	await wr(d, 2 * B, fill(12));
+	const f = d.flush();
+	await tick();
+	assert.equal(store.log.some(([op]) => op === "save"), false);
+	store.releaseRead();
+	chunks.push((await r)!);
+	await tick();
+	assert.equal(store.log.some(([op]) => op === "save"), false, "block 2 is being read");
+	const r2 = e.read();
+	store.releaseRead();
+	await f;
+	chunks.push((await r2)!);
+	store.holdReads = false;
+	const img = await drain(e, chunks);
+	assert.deepEqual([img.block(0), img.block(1)], [fill(1), fill(2)]);
+	assert.deepEqual(store.blocks.get(2), fill(12));
+});
+
+test("export: cancelled or detached, it ends, and a read that fails ends it, not the save", async () => {
+	const { d, store } = await openDisk({ 1: fill(1), 2: fill(2) });
+	const a = await d.openExport();
+	a.cancel();
+	assert.equal(await a.read(), undefined);
+	const b = await d.openExport();
+	const get = store.getBlocks;
+	store.getBlocks = () => Promise.reject(new Error("simulated read failure"));
+	await wr(d, B, fill(3));
+	await d.flush();
+	assert.deepEqual(store.blocks.get(1), fill(3));
+	store.getBlocks = get;
+	await assert.rejects(b.read(), /simulated read failure/);
+	const c = await d.openExport();
+	d.detach();
+	await assert.rejects(c.read(), /detached/);
+});
+
+test("export: a stream reads the disk only as it is consumed, and gzips to what an import reads", async () => {
+	const n = 4096; // 16 MiB
+	const { d, store } = await openDisk(Object.fromEntries(Array.from({ length: n }, (_, i) => [2 * i, fill(i % 255 + 1)])), new ZeroBase(2 * n * B));
+	const e = await d.openExport();
+	const before = store.log.length;
+	const reader = exportStream(e).getReader();
+	await reader.read(); // the header
+	await reader.read();
+	await tick();
+	assert.equal(store.log.length - before, 1, "one store read for the one chunk taken");
+	await reader.cancel();
+	const gz = await gzipBlob(exportStream(await d.openExport()));
+	const img = await readKwsparse(await gz.arrayBuffer());
+	assert.equal(img.indices.length, n);
+	assert.ok(img.indices.every((b, i) => b === 2 * i && img.block(i)[0] === i % 255 + 1));
 });
 
 test("zero blocks: aligned and unaligned views only examine their own bytes", () => {

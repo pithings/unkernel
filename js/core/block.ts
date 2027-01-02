@@ -51,7 +51,8 @@
 // differs, since the restored kernel's caches would not match it.
 
 import type { Kernel } from "./kernel.ts";
-import { isZeroBlock, kwsparseHeader, type KwsparseImage } from "./kwsparse.ts";
+import { EXPORT_CHUNK, ExportState, diskExport, exportParts, type DiskExport } from "./disk-export.ts";
+import { isZeroBlock, type KwsparseImage } from "./kwsparse.ts";
 
 export const IRQ_BLOCK = 3;
 
@@ -497,7 +498,7 @@ export interface DiskBase {
 	snapshotIdentity?(): string;
 	/** The base reads as all zeros (ZeroBase): discarding a block deletes its record instead of storing zeros. */
 	zero?: boolean;
-	/** Block indices with content, ascending (SparseBase; used by exportParts). */
+	/** Block indices with content, ascending (SparseBase; used by openExport). */
 	keys?(): number[];
 	read(off: number, len: number): MaybePromise<Uint8Array>;
 	/**
@@ -809,6 +810,18 @@ export class CowDisk implements BlockDevice {
 	storeIdentity?: string;
 	/** The next write starts a new generation. */
 	#sealed = true;
+	/** The export being read (openExport), what it sees of the disk, and the store reads for it in flight. */
+	#export: {
+		state: ExportState;
+		/** The blocks in memory when it started, shared (SHARED) rather than copied. */
+		mem: Map<number, Uint8Array>;
+		/** The blocks that were in the store then. */
+		stored: Set<number>;
+		/** Its read of the store. */
+		reading?: Promise<unknown>;
+		/** A save's read of the blocks it is about to replace. */
+		keeping?: Promise<void>;
+	} | null = null;
 
 	constructor(base: DiskBase, { store = null, log, onError }: CowDiskOptions = {}) {
 		this.base = base;
@@ -1270,6 +1283,7 @@ export class CowDisk implements BlockDevice {
 			if (v === ZERO && this.base.zero) dels.push(b); // zeros = no record
 			else puts.push([b, v]);                         // (ZERO on another base: an empty record)
 		}
+		if (this.#export) await this.#keepForExport(entries);
 		try {
 			await this.store.save(puts, dels, gen !== this.storedGen ? { gen } : undefined);
 		} catch (e) {
@@ -1387,10 +1401,12 @@ export class CowDisk implements BlockDevice {
 	/** Stop saving to the store (before replacing or clearing it); the running kernel's further writes stay in memory. */
 	detach(): void {
 		this.saveDisabled = true;
+		this.#export?.state.fail(new Error("the disk was detached while it was exported"));
 	}
 
 	/** Drop all local changes (memory and persisted). Only while the kernel is not running. */
 	async reset(): Promise<void> {
+		this.#export?.state.fail(new Error("the disk was reset while it was exported"));
 		this.mem.clear();
 		this.dirty.clear();
 		this.stored.clear();
@@ -1402,38 +1418,109 @@ export class CowDisk implements BlockDevice {
 	// --- export --------------------------------------------------------------
 
 	/**
-	 * The disk's current content as a kwsparse image (uncompressed), in
-	 * parts (Blobs, so a browser can keep large exports out of the JS heap;
-	 * gzipBlob() compresses them). Reads the store in batches. The base must
-	 * be a ZeroBase or a SparseBase.
+	 * Read the disk's content, as it is now, as a kwsparse image, `batch`
+	 * blocks at a time and never more in memory (disk-export.ts): the guest
+	 * may go on writing. One export at a time. The base must be a ZeroBase
+	 * or a SparseBase.
 	 */
-	async exportParts({ batch = 256 }: { batch?: number } = {}): Promise<{ size: number; blocks: number; parts: BlobPart[] }> {
+	async openExport({ batch = EXPORT_CHUNK / BLOCK }: { batch?: number } = {}): Promise<DiskExport> {
 		if (!this.base.zero && !this.base.keys) throw new Error("export needs a zero or sparse base");
-		const keys = new Set([...(this.base.keys?.() ?? []), ...this.stored, ...this.mem.keys()]);
-		const sorted = [...keys].sort((a, b) => a - b);
-		const indices: number[] = [], parts: BlobPart[] = [];
-		for (let i = 0; i < sorted.length; i += batch) {
-			const part = sorted.slice(i, i + batch);
-			const vals = new Map<number, Uint8Array>();
-			const fromStore: number[] = [];
-			for (const b of part) {
-				const m = this.mem.get(b);
-				if (m) vals.set(b, m === ZERO ? m : m.slice());
-				else if (this.stored.has(b)) fromStore.push(b);
-				else vals.set(b, this.base.read(b * BLOCK, BLOCK) as Uint8Array); // zero or sparse: synchronous
+		if (this.#export) throw new Error("the disk is being exported already");
+		const mem = new Map(this.mem);
+		for (const v of mem.values()) if (v !== ZERO) SHARED.add(v); // the next write to it makes a copy
+		const state = new ExportState();
+		const ex = this.#export = { state, mem, stored: new Set(this.stored) };
+		const end = () => { if (this.#export === ex) this.#export = null; };
+		try {
+			const keys = [...new Set([...(this.base.keys?.() ?? []), ...ex.stored, ...mem.keys()])].sort((a, b) => a - b);
+			for (let i = 0; i < keys.length; i += batch) {
+				const part = keys.slice(i, i + batch);
+				const vals = await this.#exportRead(part);
+				if (state.error) throw state.error;
+				for (const b of part) {
+					if (isZeroBlock(vals.get(b)!)) state.kept.delete(b);
+					else state.indices.push(b);
+				}
+				state.bound = part.at(-1)! + 1;
 			}
-			if (fromStore.length) for (const [b, v] of await this.#load(fromStore)) vals.set(b, v);
-			const list: Uint8Array<ArrayBuffer>[] = [];
-			for (const b of part) {
-				const v = vals.get(b);
-				if (!v || v === ZERO || !v.length || isZeroBlock(v)) continue;
-				indices.push(b);
-				list.push(v as Uint8Array<ArrayBuffer>);
-			}
-			if (list.length) parts.push(new Blob(list));
+			state.bound = Infinity;
+		} catch (e) {
+			end();
+			throw e;
 		}
-		const head = kwsparseHeader(this.size, BLOCK, indices) as Uint8Array<ArrayBuffer>;
-		return { size: this.size, blocks: indices.length, parts: [head, ...parts] };
+		return diskExport(state, this.size, BLOCK, async () => {
+			const part = state.indices.slice(state.pos, state.pos + batch);
+			const vals = await this.#exportRead(part);
+			const out = new Uint8Array(part.length * BLOCK);
+			part.forEach((b, i) => {
+				out.set(vals.get(b)!, i * BLOCK);
+				state.kept.delete(b);
+				mem.delete(b);
+			});
+			state.pos += part.length;
+			return out;
+		}, end);
+	}
+
+	/** The blocks as they were when the export started (an empty one: zeros). */
+	async #exportRead(blocks: number[]): Promise<Map<number, Uint8Array>> {
+		const ex = this.#export!;
+		await ex.keeping;
+		const vals = new Map<number, Uint8Array>();
+		const fromStore: number[] = [];
+		for (const b of blocks) {
+			const v = ex.mem.get(b) ?? ex.state.kept.get(b);
+			if (v) vals.set(b, v);
+			else if (ex.stored.has(b)) fromStore.push(b);
+			else vals.set(b, this.base.read(b * BLOCK, BLOCK) as Uint8Array); // zero or sparse: synchronous
+		}
+		if (fromStore.length) {
+			const read = this.#storeRead(fromStore);
+			ex.reading = read;
+			try {
+				for (const [b, v] of await read) vals.set(b, v);
+			} finally {
+				ex.reading = undefined;
+			}
+		}
+		return vals;
+	}
+
+	/** Records from the store, past the readahead and the guest's reads; every block must be there. */
+	async #storeRead(blocks: number[]): Promise<Map<number, Uint8Array>> {
+		this.stats.storeReads++;
+		this.stats.storeBlocksRead += blocks.length;
+		const m = await this.store!.getBlocks(blocks);
+		for (const b of blocks) if (!m.has(b)) throw new Error(`block ${b} is missing from the store`);
+		return m;
+	}
+
+	/**
+	 * Before a save replaces these blocks' records: those the export has yet
+	 * to read from the store are read now, and its read in flight finishes.
+	 * If that fails, so does the export, not the save.
+	 */
+	async #keepForExport(entries: Array<[number, Uint8Array]>): Promise<void> {
+		const ex = this.#export!;
+		const blocks = entries.map(([b]) => b).filter((b) => ex.stored.has(b) && !ex.mem.has(b) && ex.state.needs(b));
+		const keep = async () => {
+			try {
+				await ex.reading;
+			} catch {} // the export sees it
+			if (!blocks.length || ex.state.error) return;
+			try {
+				const m = await this.#storeRead(blocks);
+				for (const [b, v] of m) if (ex.state.needs(b)) ex.state.kept.set(b, v);
+			} catch (e) {
+				ex.state.fail(e as Error);
+			}
+		};
+		await (ex.keeping = keep());
+	}
+
+	/** openExport(), read to its end: the image in parts (gzipBlob() compresses them), all of it held at once. */
+	async exportParts(opts: { batch?: number } = {}): Promise<{ size: number; blocks: number; parts: BlobPart[] }> {
+		return exportParts(await this.openExport(opts));
 	}
 }
 

@@ -312,6 +312,11 @@ http); `?datastore=idb|opfs` overrides it for one load (`web/src/config.ts`).
   and the file then ends in zeros. ext4 uses that other path, without a
   word, for a disk with inline data, encryption or fs-verity turned on; the
   template has none of them.
-- An export or import of the data disk is held in memory as a whole.
+- An import of the data disk is held in memory as a whole. An export is
+  not (`openExport()` of CowDisk and OpfsDisk, `js/core/disk-export.ts`):
+  the disk is read a piece at a time as the page compresses it, twice,
+  since the image starts with the list of its blocks, and is the disk as it
+  was at the start, so the blocks the guest overwrites meanwhile are kept
+  until they were read. The page holds the compressed file as a Blob.
 - Without a data disk the changes are in RAM (a tmpfs upper), so `apk
   add` must fit in it.

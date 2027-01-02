@@ -127,10 +127,11 @@ export async function readKwsparse(bytes: Uint8Array | ArrayBuffer): Promise<Kws
 }
 
 /**
- * gzip parts (e.g. CowDisk.exportParts()) with CompressionStream into a
+ * gzip parts, or a stream (e.g. exportStream() of CowDisk.openExport(),
+ * which is then never held uncompressed), with CompressionStream into a
  * Blob. The output is not byte-for-byte reproducible across engines; the
  * build tool uses zlib for that.
  */
-export function gzipBlob(parts: BlobPart[]): Promise<Blob> {
-	return new Response(new Blob(parts).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+export function gzipBlob(image: BlobPart[] | ReadableStream<Uint8Array<ArrayBuffer>>): Promise<Blob> {
+	return new Response((Array.isArray(image) ? new Blob(image).stream() : image).pipeThrough(new CompressionStream("gzip"))).blob();
 }

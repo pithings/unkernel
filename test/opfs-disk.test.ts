@@ -590,6 +590,59 @@ test("export: kwsparse of the blocks that are not all zeros; import replaces the
 	back.close();
 });
 
+test("export: the disk as it was at the start, whatever is written, zeroed and deleted meanwhile", async () => {
+	const { dir, d } = await fresh();
+	await d.writeZeroes(0, d.size);
+	const want = new Map<number, number>([[0, 1], [1, 2], [300, 3], [E / B + 1, 4], [(2 * E) / B, 5], [(2 * E) / B + 9, 6]]);
+	for (const [b, v] of want) await d.write(b * B, [fill(v)]);
+	const e = await d.openExport();
+	assert.equal(e.blocks, want.size);
+	await assert.rejects(d.openExport(), /exported already/);
+	const chunks = [(await e.read())!, (await e.read())!]; // the header, then blocks 0 and 1
+	assert.equal(chunks[1]!.length, 2 * B, "no more than 1 MiB of the disk a read");
+	await d.write(0, [fill(20)]);
+	await d.write(300 * B + 512, [fill(21).subarray(0, 512)]);
+	await d.writeZeroes(E, E); // the whole extent: its file goes
+	assert.equal(dir.files.has("e1"), false);
+	await d.write(E + B, [fill(22)]);
+	await d.writeZeroes(2 * E + 9 * B, B);
+	await d.write(2 * E + 10 * B, [fill(23)]);
+	for (let c; (c = await e.read());) chunks.push(c);
+	const img = decodeKwsparse(new Uint8Array(Buffer.concat(chunks)));
+	assert.deepEqual(img.indices, [...want.keys()]);
+	[...want.values()].forEach((v, i) => assert.deepEqual(img.block(i), fill(v)));
+	assert.deepEqual(await rd(d, E + B, B), fill(22));
+	const next = await d.openExport();
+	await d.detach();
+	await assert.rejects(next.read(), /detached/);
+});
+
+test("export: every mix of writes and discards during it leaves the image alone (random)", async () => {
+	const { d } = await fresh(24 * MiB, { maxOpen: 1 });
+	let seed = 1;
+	const rand = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+	const blocks = Math.floor(d.size / B);
+	const change = async () => {
+		const b = rand(blocks), n = Math.min(1 + rand(6), blocks - b);
+		if (rand(3)) await d.write(b * B, [new Uint8Array(n * B).fill(1 + rand(255))]);
+		else await d.writeZeroes(b * B, rand(8) ? n * B : d.size - b * B);
+	};
+	for (let round = 0; round < 8; round++) {
+		for (let i = 0; i < 400; i++) await change();
+		const start = await rd(d, 0, blocks * B);
+		const opening = d.openExport();
+		await tick(); // it has its start, and looks for the blocks beside these writes
+		for (let i = 0; i < 20; i++) await change();
+		const e = await opening;
+		const chunks: Uint8Array[] = [];
+		for (let c; (c = await e.read());) { chunks.push(c); await change(); }
+		const img = decodeKwsparse(new Uint8Array(Buffer.concat(chunks)));
+		const got = new Uint8Array(blocks * B);
+		img.indices.forEach((b, i) => got.set(img.block(i), b * B));
+		assert.equal(Buffer.compare(got, start), 0, `round ${round}`);
+	}
+});
+
 test("detach: the requests in flight finish, then every request fails and the files are let go", async () => {
 	const { dir, d } = await fresh();
 	dir.holdOpens = true;
