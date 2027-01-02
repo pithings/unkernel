@@ -619,15 +619,17 @@ const MemDesc = struct {
     is_pair: bool,
 };
 
+/// The load or store that o is emitted as (o itself, or a `generic` load
+/// into XZR as its load kind, whose fields name its registers).
+fn memOp(o: Op) ?Op {
+    if (jit.family(o.h) == .mem) return o;
+    if (o.h != .generic) return null;
+    const l = ops.xzrLoad(@truncate(o.aux()), o.imm) orelse return null;
+    return if (supported(l)) l else null;
+}
+
 fn memDesc(o0: Op) ?MemDesc {
-    const o = if (jit.family(o0.h) == .mem) o0 else blk: {
-        if (o0.h == .generic) {
-            if (ops.xzrLoad(@truncate(o0.aux()), o0.imm)) |l| {
-                if (supported(l)) break :blk l;
-            }
-        }
-        return null;
-    };
+    const o = memOp(o0) orelse return null;
     const imm_s: i64 = @bitCast(o.imm);
     const w: u8 = @intCast(width(o.h));
     return switch (o.h) {
@@ -743,7 +745,8 @@ fn stepSym(syms: *[32]SymVal, o: Op, next_id: *u16) void {
     if (memDesc(o)) |mi| {
         var wm = jit.usage(o).write;
         if (mi.is_wb and mi.base < 32) {
-            const loaded_into_base = !mi.is_write and ((o.a == mi.base) or (mi.is_pair and o.c == mi.base));
+            const l = memOp(o).?;
+            const loaded_into_base = !mi.is_write and ((l.a == mi.base) or (mi.is_pair and l.c == mi.base));
             if (!loaded_into_base) {
                 const sv = &syms[mi.base];
                 if (sv.kind == .constant) {

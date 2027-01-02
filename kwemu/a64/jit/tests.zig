@@ -2629,6 +2629,60 @@ test "a64 jit: a strided copy loop runs on page windows: misses fill the TLB and
     }
 }
 
+test "a64 jit: accesses through a base that a writeback load also loads (or XZR beside it) match the reference" {
+    // Rn among the registers of an access with writeback is CONSTRAINED
+    // UNPREDICTABLE: the loaded value wins (ldst.zig). The access after it
+    // must use the base the reference leaves, also where its TLB check is shared or hoisted.
+    const post_pre = [_]u32{ 0, 1 << 24 };
+    const pairs = [_]u32{ 0xa8c0_0000, 0x28c0_0000, 0x68c0_0000, 0xa880_0000, 0x2880_0000 }; // ldp x, ldp w, ldpsw, stp x, stp w
+    const singles = [_]u32{ 0xf840_0400, 0xb840_0400, 0x7840_0400, 0x3840_0400, 0xb880_0400, 0xf800_0400 }; // ldr x, w, h, b, sw, str x
+    var words: [256]u32 = undefined;
+    var n: usize = 0;
+    for (post_pre) |pre| for (pairs) |op| for ([_][2]u32{ .{ 31, 1 }, .{ 1, 31 }, .{ 1, 1 }, .{ 1, 4 }, .{ 4, 1 }, .{ 31, 4 }, .{ 31, 31 } }) |r| {
+        words[n] = op | pre | (1 << 15) | (r[1] << 10) | (1 << 5) | r[0]; // [x1], #8 (x), #4 (w)
+        n += 1;
+    };
+    for (post_pre) |pre| for (singles) |op| for ([_]u32{ 1, 31 }) |r| {
+        words[n] = op | (pre >> 13) | (16 << 12) | (1 << 5) | r; // [x1], #16
+        n += 1;
+    };
+    for (words[0..n]) |word| for ([_]u64{ 1, 3 }) |passes| {
+        const prog = [_]u32{
+            0x9100_4281, // add x1, x20, #16
+            0xf900_0029, // str x9, [x1]
+            word,
+            0xf940_0025, // ldr x5, [x1]
+            0xf900_0422, // str x2, [x1, #8]
+            0xf100_0400, // subs x0, x0, #1
+            if (passes == 1) 0xd503_201f else 0x54ff_ff41, // nop, or b.ne the add
+            svc,
+        };
+        var ms = [2]Machine{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.mapData(0, 1); // what LDRB and LDRH load
+            m.mapData(0x40000, 1);
+            m.code(0x10000, &prog);
+        }
+        // The first run fills the data TLB, the next ones stay compiled.
+        for (0..4) |_| {
+            for (&ms) |*m| {
+                for (0..512) |i| std.mem.writeInt(u64, m.at(0x40000 + 8 * i)[0..8], 0x40100 + 8 * i, .little);
+                m.regs = .{};
+                m.regs.x[0] = passes;
+                m.regs.x[2] = 0x1234;
+                m.regs.x[9] = 0x40800;
+                m.regs.x[20] = 0x40200;
+                m.regs.pc = 0x10000;
+            }
+            const er = ms[1].runRef(1000);
+            try t.expectEqual(er, ms[0].run(1000));
+            try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+            for ([_]u64{ 0, 0x40000 }) |va| try t.expect(std.mem.eql(u8, ms[0].at(va)[0..4096], ms[1].at(va)[0..4096]));
+        }
+    };
+}
+
 test "a64 jit: page windows of two streams in one data-TLB set: no endless fill retries, exact results" {
     const words = [_]u32{
         0xf863_7ac6, // ldr x6, [x22, x3, lsl #3]
