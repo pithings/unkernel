@@ -42,6 +42,7 @@
 #                           scripts run the base's busybox
 #                           (#!/run/kw-lower/bin/busybox sh)
 #   /etc, /usr              the base shell's inittab, profile and passwd,
+#                           its poweroff, reboot and halt (usr/local/sbin),
 #                           and links into /kw/layer
 #
 # The kernel tests and benchmark (base/src/test/) come as a second

@@ -5,8 +5,8 @@
 # base shell) runs at poweroff and reboot, before reboot(2): with /data
 # mounted, stop every process but init and this script first, so that
 # nothing keeps /data busy (busybox init would only do that after this),
-# then leave /data clean (data-stop) and sync. When the image's poweroff,
-# reboot or halt left its name in /run/kw-shutdown (Alpine's, in
+# then leave /data clean (data-stop) and sync. When poweroff, reboot or halt
+# left its name in /run/kw-shutdown (Alpine's and the base shell's, in
 # /usr/local/sbin), it stops every process in any case and ends with that
 # reboot(2) itself: busybox init would pause 1 s after its SIGTERM to every
 # process and 1 s more before reboot(2).

@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+# poweroff of the base shell, and through links reboot and halt: busybox's,
+# which signals init. It leaves its name in /run/kw-shutdown first, so that
+# /usr/lib/kw/shutdown, which init runs, does it without busybox init's
+# pauses. Ahead of /bin on PATH (etc/profile, kwtty's sessions).
+
+a=${0##*/}
+echo "$a" > /run/kw-shutdown
+/bin/"$a" "$@" || { r=$?; rm -f /run/kw-shutdown; exit $r; }

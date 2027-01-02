@@ -198,11 +198,13 @@ with one floor: an image from before kwbox does not boot on a base with it
   then `/run/kw-overlay.msg` in yellow on a terminal.
 - `/usr/lib/kw/net`: lo, and eth0 by DHCP with busybox udhcpc (lease
   script `/usr/lib/kw/udhcpc`, which writes `/etc/resolv.conf` only when
-  it changes) on every distro. `net background` (the base shell, Debian's
-  kw-init; not Alpine's inittab) leaves DHCP to a job holding
-  `/run/kw-net.lock`, so the console's prompt can come before the lease;
-  `net wait` waits for that job (with its failure, kept in
-  `/run/kw-net.msg` instead of the console, it prints it and exits 1).
+  it changes) on every distro. `net background` (Debian's kw-init; not
+  Alpine's inittab) leaves DHCP to a job holding `/run/kw-net.lock`, `net
+  later` (the base shell) to the first `net wait`, so the console's prompt
+  can come before the lease; `net wait` waits for DHCP (with its failure,
+  kept in `/run/kw-net.msg` instead of the console, it prints it and exits
+  1). Busybox init sleeps 1 s after each child that ends, orphans included,
+  and hears no `poweroff` meanwhile: hence no job in the base shell.
   `kwtty serve` starts after `net wait`, so programs the host starts find
   the network; a command typed at the console the moment the prompt shows
   may not (`/usr/lib/kw/net wait` first). It listens once every CPU is
@@ -210,8 +212,8 @@ with one floor: an image from before kwbox does not boot on a base with it
   kernel/smp.md), so they find every CPU too.
 - `/usr/lib/kw/shutdown`: with `/data` mounted, stop every process, then
   `/usr/lib/kw/data-stop` (../.agents/data-disk.md); then sync. When
-  `/run/kw-shutdown` names the action (Alpine's `poweroff`, `reboot` and
-  `halt` in `/usr/local/sbin` write it before they signal busybox init),
+  `/run/kw-shutdown` names the action (Alpine's and the base shell's
+  `poweroff`, `reboot` and `halt` in `/usr/local/sbin` write it before they signal busybox init),
   it stops every process in any case and ends with that reboot(2) itself,
   skipping busybox init's two 1 s pauses.
 - `/usr/lib/kw/shim` and `/usr/lib/kw/bin/{fx,claude,opencode,node,npm,npx,bun,bunx}`
